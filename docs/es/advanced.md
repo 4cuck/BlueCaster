@@ -91,6 +91,7 @@ En la pestaña **Códecs**, **Fabricantes** define si BlueCaster usa los protoco
 - Nothing (y CMF): al elegir LDAC o LHDC V5, BlueCaster selecciona ese códec en el ajuste de alta resolución de los auriculares. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
 - Soundcore: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
 - EarFun: al elegir LDAC o un códec aptX, BlueCaster adapta el ajuste de códec de los auriculares. Si los auriculares no indican EarFun como fabricante, elija **Siempre**. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
+- Technics, Edifier, Audio-Technica y UGREEN: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. De Audio-Technica, solo algunos modelos lo admiten. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
 - Los cambios se aplican al iniciarse la siguiente transmisión. Mientras haya algún ajuste cambiado, un aviso lo indica, y **Desactivar todo** los restablece.
 - Estos ajustes no se usan mientras el modo de desarrollador está desactivado.
 

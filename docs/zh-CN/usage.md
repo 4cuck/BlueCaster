@@ -713,7 +713,7 @@ flowchart TD
 
 - 如果电脑的内置蓝牙仍与耳机配对，也算作其他设备。
 - Sony 耳机（例如 WH-1000XM4）在开启**同时连接 2 台设备**时不提供 LDAC。请在 Sony Sound Connect 应用中将其关闭。部分型号（例如 WH-1000XM6）支持 LDAC 与多点连接同时使用。
-- 某些厂商的耳机只有在厂商应用中开启后，或只连接一台设备时，才会提供某个编解码器。对于 Sony、Soundcore、Nothing、EarFun 和小米耳机，**主页**的设备卡片上方会显示需要检查的应用。
+- 某些厂商的耳机只有在厂商应用中开启后，或只连接一台设备时，才会提供某个编解码器。对于 Sony、Soundcore、Nothing、EarFun、小米、Technics、Audio-Technica、Edifier、Cambridge Audio、UGREEN、Baseus、realme 和 FiiO 耳机，**主页**的设备卡片上方会显示需要检查的应用。
 - 耳机自带的应用需要一条独立的链路，这条链路来自手机或这台电脑的内置蓝牙。该链路连接期间，切换编解码器可能会变慢或失败。[EncoDeck](works-with) 则使用 BlueCaster 自己的链路。
 
 ### 采样率

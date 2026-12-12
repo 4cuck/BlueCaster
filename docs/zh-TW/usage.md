@@ -713,7 +713,7 @@ flowchart TD
 
 - 若電腦的內建藍牙仍與耳機配對，該電腦也算是其他裝置。
 - Sony 耳機（例如 WH-1000XM4）在開啟 **同時連接 2 台裝置** 時不提供 LDAC。請在 Sony Sound Connect 應用程式中將其關閉。部分型號（例如 WH-1000XM6）可同時使用 LDAC 與多點連線。
-- 部分廠商的耳機只有在廠商 App 中開啟後，或只連線到一部裝置時，才會提供某個編解碼器。對於 Sony、Soundcore、Nothing、EarFun 和小米耳機，**首頁**的裝置卡片上方會顯示需要檢查的 App。
+- 部分廠商的耳機只有在廠商 App 中開啟後，或只連線到一部裝置時，才會提供某個編解碼器。對於 Sony、Soundcore、Nothing、EarFun、小米、Technics、Audio-Technica、Edifier、Cambridge Audio、UGREEN、Baseus、realme 和 FiiO 耳機，**首頁**的裝置卡片上方會顯示需要檢查的 App。
 - 耳機專用的應用程式需要另一條來自手機或這台電腦內建藍牙的連線。這條連線存在期間，切換編解碼器可能會較慢或失敗。[EncoDeck](works-with) 則是使用 BlueCaster 自己的連線。
 
 ### 取樣率

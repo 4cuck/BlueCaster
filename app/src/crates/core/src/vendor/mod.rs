@@ -15,13 +15,17 @@
 //! app may hide a codec, for the hint shown when one falls back.
 
 pub mod apple;
+pub mod audio_technica;
 mod channel;
 pub mod earfun;
+pub mod edifier;
 pub mod huawei;
 pub mod nothing;
 pub mod oppo;
 pub mod sony;
 pub mod soundcore;
+pub mod technics;
+pub mod ugreen;
 pub mod vivo;
 
 use std::collections::BTreeMap;
@@ -91,6 +95,10 @@ pub const SONY: &str = "sony";
 pub const NOTHING: &str = "nothing";
 pub const SOUNDCORE: &str = "soundcore";
 pub const EARFUN: &str = "earfun";
+pub const TECHNICS: &str = "technics";
+pub const EDIFIER: &str = "edifier";
+pub const AUDIO_TECHNICA: &str = "audio_technica";
+pub const UGREEN: &str = "ugreen";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -122,7 +130,13 @@ pub const VENDORS: &[Vendor] = &[
     Vendor {
         id: OPPO,
         name: "OPPO",
-        ids: &[(ID_SOURCE_BLUETOOTH, 0x079A), (ID_SOURCE_USB, 0x22D9)],
+        // OPPO and OnePlus (the same app, HeyMelody, and the same service)
+        ids: &[
+            (ID_SOURCE_BLUETOOTH, 0x079A),
+            (ID_SOURCE_BLUETOOTH, 0x072F),
+            (ID_SOURCE_USB, 0x22D9),
+            (ID_SOURCE_USB, 0x2A70),
+        ],
         // HeyMelody's own service, named after OPPO's company id: OnePlus
         // Buds 4 list it and no Device ID record (issue #663)
         services: &[oppo::OWN_SERVICE],
@@ -193,6 +207,56 @@ pub const VENDORS: &[Vendor] = &[
         switch: Some(earfun::SWITCH),
         untested: true,
     },
+    // Panasonic's Technics: LDAC with the connection mode that includes it.
+    // Their control service is their chip maker's, shared with other makers;
+    // the model the earbuds report decides whether it is written.
+    Vendor {
+        id: TECHNICS,
+        name: "Technics",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x003A), (ID_SOURCE_USB, 0x04DA)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(technics::SWITCH),
+        untested: true,
+    },
+    // Edifier: LDAC turned on as in their app. Their control service is their
+    // own.
+    Vendor {
+        id: EDIFIER,
+        name: "Edifier",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x07E0)],
+        services: &[edifier::SERVICE],
+        service_over_device_id: true,
+        options: &[],
+        switch: Some(edifier::SWITCH),
+        untested: true,
+    },
+    // Audio-Technica: LDAC with the app's codec preference (models on a
+    // Realtek chip). Their control service is Realtek's or the common serial
+    // port one.
+    Vendor {
+        id: AUDIO_TECHNICA,
+        name: "Audio-Technica",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0618), (ID_SOURCE_USB, 0x0909)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(audio_technica::SWITCH),
+        untested: true,
+    },
+    // UGREEN: LDAC with the app's Hi-Res setting. Their control service is
+    // the common serial port one.
+    Vendor {
+        id: UGREEN,
+        name: "UGREEN",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0FA6)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(ugreen::SWITCH),
+        untested: true,
+    },
 ];
 
 /// A maker whose app may hide codecs behind a setting, or turn them off
@@ -219,6 +283,42 @@ pub const APP_HINTS: &[AppHint] = &[
         codecs: &[CodecKind::Ldac, CodecKind::Aptx, CodecKind::AptxHd, CodecKind::AptxLl, CodecKind::AptxAdaptive],
     },
     AppHint { ids: &[(ID_SOURCE_BLUETOOTH, 0x038F)], app: "Xiaomi", codecs: &[CodecKind::Ldac, CodecKind::LhdcV5] },
+    // Panasonic: LDAC is off until turned on in Technics' app, and may be
+    // off while connected to two devices
+    AppHint {
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x003A), (ID_SOURCE_USB, 0x04DA)],
+        app: "Technics",
+        codecs: &[CodecKind::Ldac],
+    },
+    // The codec is chosen in the app
+    AppHint {
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0618), (ID_SOURCE_USB, 0x0909)],
+        app: "Audio-Technica",
+        codecs: &[CodecKind::Ldac, CodecKind::Aptx, CodecKind::AptxHd, CodecKind::AptxAdaptive],
+    },
+    AppHint { ids: &[(ID_SOURCE_BLUETOOTH, 0x07E0)], app: "Edifier", codecs: &[CodecKind::Ldac, CodecKind::LhdcV5] },
+    // Audio Partnership: no LDAC while connected to two devices
+    AppHint {
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0B9E), (ID_SOURCE_USB, 0x22E8)],
+        app: "Cambridge Audio",
+        codecs: &[CodecKind::Ldac],
+    },
+    AppHint { ids: &[(ID_SOURCE_BLUETOOTH, 0x0FA6)], app: "UGREEN", codecs: &[CodecKind::Ldac] },
+    AppHint { ids: &[(ID_SOURCE_BLUETOOTH, 0x0E66)], app: "Baseus", codecs: &[CodecKind::Ldac] },
+    AppHint { ids: &[(ID_SOURCE_BLUETOOTH, 0x08A4)], app: "realme", codecs: &[CodecKind::Ldac, CodecKind::LhdcV5] },
+    // Its receivers turn off each codec not chosen in its app
+    AppHint {
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x04A5), (ID_SOURCE_USB, 0x2972)],
+        app: "FiiO Control",
+        codecs: &[
+            CodecKind::Ldac,
+            CodecKind::Aptx,
+            CodecKind::AptxHd,
+            CodecKind::AptxLl,
+            CodecKind::AptxAdaptive,
+            CodecKind::LhdcV5,
+        ],
+    },
 ];
 
 /// The maker whose app may hide `codec` on headphones of this Device ID
@@ -389,9 +489,10 @@ mod tests {
         assert!(!vivo.lists_own_service(&[record(oppo::OWN_SERVICE)]));
         // Only vivo's service counts over another maker's Device ID among
         // the tested vendors: the TWS 5 Pro's names Bestechnic (issue #814).
-        // Sony's, Nothing's and Soundcore's too (developer mode only)
+        // Sony's, Nothing's, Soundcore's and Edifier's too (developer mode
+        // only)
         let over: Vec<&str> = VENDORS.iter().filter(|v| v.service_over_device_id).map(|v| v.id).collect();
-        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE]);
+        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER]);
         // Either of Sony's two control services
         let sony = vendor(SONY).unwrap();
         assert!(sony.lists_own_service(&[record("956C7B26-D49A-4BA8-B03F-B17D393CB6E2")]));
@@ -423,7 +524,7 @@ mod tests {
     #[test]
     fn own_service_over_a_chip_makers_device_id() {
         let id = |vendor| Some(DeviceId { source: ID_SOURCE_BLUETOOTH, vendor, product: 1 });
-        for v in [VIVO, SONY, NOTHING, SOUNDCORE] {
+        for v in [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER] {
             let v = vendor(v).unwrap();
             let own = Some(DeviceId { source: v.ids[0].0, vendor: v.ids[0].1, product: 1 });
             assert_eq!(v.claim(own, false), Claim::DeviceId, "{}", v.id);
@@ -442,7 +543,7 @@ mod tests {
         assert_eq!(oppo.claim(id(0x000A), true), Claim::Neither);
         assert_eq!(oppo.claim(None, true), Claim::ServiceWithoutDeviceId);
         assert_eq!(oppo.claim(id(0x079A), false), Claim::DeviceId);
-        for v in [HUAWEI, APPLE, EARFUN] {
+        for v in [HUAWEI, APPLE, EARFUN, TECHNICS, AUDIO_TECHNICA, UGREEN] {
             assert!(vendor(v).unwrap().services.is_empty());
         }
         assert!(Claim::ServiceOverDeviceId.theirs() && !Claim::Neither.theirs());
@@ -452,7 +553,19 @@ mod tests {
     fn switches_and_hints() {
         // Untested switches so far
         let switched: Vec<_> = VENDORS.iter().filter(|v| v.switch.is_some()).map(|v| (v.id, v.untested)).collect();
-        assert_eq!(switched, [(SONY, true), (NOTHING, true), (SOUNDCORE, true), (EARFUN, true)]);
+        assert_eq!(
+            switched,
+            [
+                (SONY, true),
+                (NOTHING, true),
+                (SOUNDCORE, true),
+                (EARFUN, true),
+                (TECHNICS, true),
+                (EDIFIER, true),
+                (AUDIO_TECHNICA, true),
+                (UGREEN, true)
+            ]
+        );
         let id = |source, vendor| DeviceId { source, vendor, product: 0 };
         assert_eq!(app_hint(id(1, 0x012D), CodecKind::Ldac), Some("Sony"));
         assert_eq!(app_hint(id(2, 0x054C), CodecKind::Ldac), Some("Sony"));
@@ -461,6 +574,17 @@ mod tests {
         assert_eq!(app_hint(id(1, 0x0CCB), CodecKind::LhdcV5), Some("Nothing"));
         assert_eq!(app_hint(id(1, 0x0CC2), CodecKind::Ldac), Some("Soundcore"));
         assert_eq!(app_hint(id(1, 0x038F), CodecKind::LhdcV5), Some("Xiaomi"));
+        assert_eq!(app_hint(id(1, 0x003A), CodecKind::Ldac), Some("Technics"));
+        assert_eq!(app_hint(id(2, 0x04DA), CodecKind::Ldac), Some("Technics"));
+        assert_eq!(app_hint(id(1, 0x003A), CodecKind::AptxAdaptive), None);
+        assert_eq!(app_hint(id(1, 0x0618), CodecKind::AptxAdaptive), Some("Audio-Technica"));
+        assert_eq!(app_hint(id(1, 0x07E0), CodecKind::LhdcV5), Some("Edifier"));
+        assert_eq!(app_hint(id(2, 0x22E8), CodecKind::Ldac), Some("Cambridge Audio"));
+        assert_eq!(app_hint(id(1, 0x04A5), CodecKind::AptxHd), Some("FiiO Control"));
+        // Each maker once, under one source each
+        for h in APP_HINTS {
+            assert_eq!(APP_HINTS.iter().filter(|x| x.ids.iter().any(|i| h.ids.contains(i))).count(), 1, "{}", h.app);
+        }
         // The chip's maker (Qualcomm, Airoha, BES), another source, Huawei: none
         assert_eq!(app_hint(id(1, 0x000A), CodecKind::Ldac), None);
         assert_eq!(app_hint(id(1, 0x0094), CodecKind::Ldac), None);
@@ -476,6 +600,7 @@ mod tests {
         }
         let id = |source, vendor| DeviceId { source, vendor, product: 0 };
         assert_eq!(of(id(1, 0x079A)).map(|v| v.id), Some(OPPO));
+        assert_eq!(of(id(1, 0x072F)).map(|v| v.id), Some(OPPO));
         assert_eq!(of(id(1, 0x027D)).map(|v| v.id), Some(HUAWEI));
         assert_eq!(of(id(1, 0x09C6)).map(|v| v.id), Some(HUAWEI));
         assert_eq!(of(id(1, 0x004C)).map(|v| v.id), Some(APPLE));
@@ -488,6 +613,14 @@ mod tests {
         assert_eq!(of(id(1, 0x0CCB)).map(|v| v.id), Some(NOTHING));
         assert_eq!(of(id(1, 0x0CC2)).map(|v| v.id), Some(SOUNDCORE));
         assert_eq!(of(id(1, 0x0D72)).map(|v| v.id), Some(EARFUN));
+        assert_eq!(of(id(1, 0x003A)).map(|v| v.id), Some(TECHNICS));
+        assert_eq!(of(id(2, 0x04DA)).map(|v| v.id), Some(TECHNICS));
+        assert_eq!(of(id(1, 0x07E0)).map(|v| v.id), Some(EDIFIER));
+        assert_eq!(of(id(1, 0x0618)).map(|v| v.id), Some(AUDIO_TECHNICA));
+        assert_eq!(of(id(1, 0x0FA6)).map(|v| v.id), Some(UGREEN));
+        // Airoha, Realtek: the chip makers these build on tell no maker
+        assert_eq!(of(id(1, 0x0094)).map(|v| v.id), None);
+        assert_eq!(of(id(1, 0x005D)).map(|v| v.id), None);
         // A chip maker's id (Qualcomm)
         assert_eq!(of(id(1, 0x000A)).map(|v| v.id), None);
         for v in VENDORS {

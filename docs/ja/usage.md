@@ -713,7 +713,7 @@ flowchart TD
 
 - PC 内蔵の Bluetooth がヘッドホンとペアリングされたままの場合も、別のデバイスとして数えられます。
 - Sony の WH-1000XM4 などのヘッドホンは、**2台の機器と同時接続** がオンの間は LDAC を提示しません。Sony Sound Connect アプリでオフにしてください。WH-1000XM6 など、マルチポイントと LDAC を同時に使える機種もあります。
-- メーカーによっては、ヘッドホンのアプリでオンにした場合や、1 台の機器だけに接続している場合にしか使えないコーデックがあります。Sony、Soundcore、Nothing、EarFun、Xiaomi のヘッドホンでは、確認するアプリが **ホーム** のデバイス カードの上に表示されます。
+- メーカーによっては、ヘッドホンのアプリでオンにした場合や、1 台の機器だけに接続している場合にしか使えないコーデックがあります。Sony、Soundcore、Nothing、EarFun、Xiaomi、Technics、Audio-Technica、Edifier、Cambridge Audio、UGREEN、Baseus、realme、FiiO のヘッドホンでは、確認するアプリが **ホーム** のデバイス カードの上に表示されます。
 - ヘッドホンの純正アプリは、スマートフォンかこの PC の内蔵 Bluetooth からの専用の接続を必要とします。この接続がある間は、コーデックの変更に時間がかかったり、失敗したりすることがあります。[EncoDeck](works-with) は、BlueCaster 自身の接続を使います。
 
 ### サンプルレート

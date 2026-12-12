@@ -713,7 +713,7 @@ Puede faltar un códec porque los auriculares también están conectados a un te
 
 - Un PC cuyo Bluetooth integrado siga emparejado con los auriculares también cuenta como otro dispositivo.
 - Los auriculares Sony como los WH-1000XM4 no ofrecen LDAC mientras **Conectar a 2 dispositivos simultáneamente** está activado. Desactívelo en la aplicación Sony Sound Connect. Algunos modelos, como los WH-1000XM6, admiten LDAC junto con multipunto.
-- Los auriculares de algunos fabricantes solo ofrecen un códec después de activarlo en la aplicación del fabricante, o solo mientras están conectados a un único dispositivo. Con auriculares Sony, Soundcore, Nothing, EarFun y Xiaomi, **Inicio** muestra encima de las tarjetas de dispositivos qué aplicación conviene revisar.
+- Los auriculares de algunos fabricantes solo ofrecen un códec después de activarlo en la aplicación del fabricante, o solo mientras están conectados a un único dispositivo. Con auriculares de Sony, Soundcore, Nothing, EarFun, Xiaomi, Technics, Audio-Technica, Edifier, Cambridge Audio, UGREEN, Baseus, realme y FiiO, **Inicio** muestra encima de las tarjetas de dispositivos qué aplicación conviene revisar.
 - La aplicación de los auriculares necesita su propio enlace, desde el teléfono o desde el Bluetooth integrado de este PC. Mientras ese enlace está activo, los cambios de códec pueden tardar más o fallar. [EncoDeck](works-with) usa en su lugar el propio enlace de BlueCaster.
 
 ### Frecuencia de muestreo
