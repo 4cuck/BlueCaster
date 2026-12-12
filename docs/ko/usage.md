@@ -713,7 +713,7 @@ flowchart TD
 
 - 내장 Bluetooth가 아직 헤드폰과 페어링되어 있는 PC도 다른 장치로 간주됩니다.
 - WH-1000XM4 같은 Sony 헤드폰은 **2대의 기기와 동시 연결**이 켜져 있으면 LDAC을 제공하지 않습니다. Sony Sound Connect 앱에서 이 기능을 끄세요. WH-1000XM6 등 일부 모델은 멀티포인트와 LDAC을 함께 지원합니다.
-- 일부 제조사의 헤드폰은 제조사 앱에서 켠 후에만, 또는 기기 한 대에만 연결되어 있을 때만 코덱을 제공합니다. Sony, Soundcore, Nothing, EarFun, Xiaomi 헤드폰에서는 **홈**의 기기 카드 위에 확인할 앱이 표시됩니다.
+- 일부 제조사의 헤드폰은 제조사 앱에서 켠 후에만, 또는 기기 한 대에만 연결되어 있을 때만 코덱을 제공합니다. Sony, Soundcore, Nothing, EarFun, Xiaomi, Technics, Audio-Technica, Edifier, Cambridge Audio, UGREEN, Baseus, realme, FiiO 헤드폰에서는 **홈**의 기기 카드 위에 확인할 앱이 표시됩니다.
 - 헤드폰 전용 앱은 휴대폰이나 이 PC의 내장 Bluetooth에서 별도의 연결이 필요합니다. 이 연결이 있는 동안에는 코덱을 바꾸는 데 오래 걸리거나 실패할 수 있습니다. [EncoDeck](works-with)는 대신 BlueCaster 자체 연결을 사용합니다.
 
 ### 샘플링 속도

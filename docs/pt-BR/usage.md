@@ -713,7 +713,7 @@ Um codec pode estar ausente porque os fones também estão conectados a um celul
 
 - Um PC cujo Bluetooth integrado ainda está pareado com os fones também conta como outro dispositivo.
 - Fones Sony como o WH-1000XM4 não oferecem LDAC enquanto **Conectar a 2 dispositivos simultaneamente** está ativado. Desative essa opção no aplicativo Sony Sound Connect. Alguns modelos, como o WH-1000XM6, suportam LDAC junto com multiponto.
-- Fones de alguns fabricantes só oferecem um codec depois que você o ativa no app do fabricante, ou só enquanto estão conectados a um único dispositivo. Em fones Sony, Soundcore, Nothing, EarFun e Xiaomi, **Início** mostra qual app verificar, acima dos cartões dos dispositivos.
+- Fones de alguns fabricantes só oferecem um codec depois que você o ativa no app do fabricante, ou só enquanto estão conectados a um único dispositivo. Em fones Sony, Soundcore, Nothing, EarFun, Xiaomi, Technics, Audio-Technica, Edifier, Cambridge Audio, UGREEN, Baseus, realme e FiiO, **Início** mostra qual app verificar, acima dos cartões dos dispositivos.
 - O aplicativo dos próprios fones precisa de uma conexão própria a partir do celular ou do Bluetooth integrado deste PC. Enquanto essa conexão está ativa, as trocas de codec podem demorar mais ou falhar. O [EncoDeck](works-with) usa a conexão do próprio BlueCaster no lugar.
 
 ### Taxa de amostragem

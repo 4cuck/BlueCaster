@@ -1,6 +1,6 @@
 //! Audio-Technica's app has a codec preference: auto, AAC, SBC or LDAC.
 //! Headphones set to AAC or SBC no longer offer LDAC. A profile that asks
-//! for LDAC or AAC sets the preference the same way ([`super::CodecSwitch`]);
+//! for LDAC sets the preference the same way ([`super::CodecSwitch`]);
 //! headphones that had another preference get it back when the codec did not
 //! come of it. The headphones use a new preference from their next
 //! connection.
@@ -59,7 +59,7 @@ const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
 const PLACES: [Place; 2] = [Place::Service(REALTEK_SERVICE), Place::Service(SERIAL_PORT)];
 
 /// What the generic codec switch calls ([`super::Vendor::switch`])
-pub const SWITCH: CodecSwitch = CodecSwitch { codecs: &[CodecKind::Ldac, CodecKind::Aac], ask, set_back };
+pub const SWITCH: CodecSwitch = CodecSwitch { codecs: &[CodecKind::Ldac], ask, set_back };
 
 const START: u8 = 0xAA;
 const ACK: u16 = 0x0000;
@@ -231,6 +231,7 @@ fn status_name(status: u8) -> &'static str {
 fn value_for(codec: CodecKind) -> Option<u8> {
     match codec {
         CodecKind::Ldac => Some(LDAC),
+        // Not asked for: whether an LDAC preference hides AAC is not known
         CodecKind::Aac => Some(AAC),
         _ => None,
     }

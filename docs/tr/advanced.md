@@ -91,6 +91,7 @@ Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başla
 - Nothing (ve CMF): LDAC veya LHDC V5'i seçtiğinizde BlueCaster kulaklığın yüksek çözünürlüklü codec ayarında bu codec'i seçer. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
 - Soundcore: LDAC'ı seçtiğinizde BlueCaster kulaklığın LDAC ayarını açar. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
 - EarFun: LDAC'ı veya bir aptX codec'ini seçtiğinizde BlueCaster kulak içi kulaklığın codec ayarını buna göre değiştirir. Üreticisi olarak EarFun'ı bildirmeyen kulak içi kulaklıklar için **Her zaman**'ı seçin. Bu henüz gerçek kulak içi kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
+- Technics, Edifier, Audio-Technica ve UGREEN: LDAC'ı seçtiğinizde BlueCaster kulaklığın LDAC ayarını açar. Audio-Technica'da yalnızca bazı modeller desteklenir. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
 - Değişiklikler bir sonraki akış başladığında etkinleşir. Değiştirilmiş bir ayar olduğu sürece bunu bildiren bir başlık görünür; **Tümünü kapat** ayarları sıfırlar.
 - Geliştirici modu kapalıyken bu ayarlar kullanılmaz.
 

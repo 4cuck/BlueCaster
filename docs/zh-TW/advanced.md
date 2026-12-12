@@ -91,6 +91,7 @@ nav_order: 2.3
 - Nothing（含 CMF）：選擇 LDAC 或 LHDC V5 時，BlueCaster 會將耳機的高解析度編解碼器設定切換為該編解碼器。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
 - Soundcore：選擇 LDAC 時，BlueCaster 會開啟耳機的 LDAC 設定。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
 - EarFun：選擇 LDAC 或 aptX 系列編解碼器時，BlueCaster 會相應變更耳機的編解碼器設定。如果耳機未回報製造商為 EarFun，請選擇 **一律**。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
+- Technics、Edifier、Audio-Technica 和 UGREEN：選擇 LDAC 時，BlueCaster 會開啟耳機的 LDAC 設定。Audio-Technica 僅支援部分型號。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
 - 變更會在下次開始串流時生效。只要有任何一項變更，就會顯示橫幅提示，**全部關閉** 可將它們全部還原。
 - 開發人員模式關閉時不會使用這些設定。
 
