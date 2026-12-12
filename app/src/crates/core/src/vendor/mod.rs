@@ -103,6 +103,10 @@ pub const TECHNICS: &str = "technics";
 pub const EDIFIER: &str = "edifier";
 pub const AUDIO_TECHNICA: &str = "audio_technica";
 pub const UGREEN: &str = "ugreen";
+pub const FIIO: &str = "fiio";
+pub const SOUNDPEATS: &str = "soundpeats";
+pub const QCY: &str = "qcy";
+pub const MOONDROP: &str = "moondrop";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -259,6 +263,58 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(ugreen::SWITCH),
+        untested: true,
+    },
+    // FiiO's receivers: the codec list of their app, which turns off every
+    // codec not on it. Their control service is their chip maker's; the
+    // device type the receiver reports decides whether it is written.
+    Vendor {
+        id: FIIO,
+        name: "FiiO",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x04A5), (ID_SOURCE_USB, 0x2972)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(fiio::SWITCH),
+        untested: true,
+    },
+    // No Device ID and no service of their own known for these: only
+    // developer mode's "Always" uses them, and what the device answers
+    // decides whether it is theirs.
+    // SoundPEATS: LDAC with the app's LDAC setting, over the serial port
+    // service; the firmware string the earbuds report must have their shape
+    Vendor {
+        id: SOUNDPEATS,
+        name: "SoundPEATS",
+        ids: &[],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(soundpeats::SWITCH),
+        untested: true,
+    },
+    // QCY: LDAC with the app's LDAC setting, over Bluetooth LE; found by
+    // their advert, which carries the classic address
+    Vendor {
+        id: QCY,
+        name: "QCY",
+        ids: &[],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(qcy::SWITCH),
+        untested: true,
+    },
+    // Moondrop: LDAC with the app's codec setting; their feature list must
+    // have Moondrop's codec feature
+    Vendor {
+        id: MOONDROP,
+        name: "Moondrop",
+        ids: &[],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(moondrop::SWITCH),
         untested: true,
     },
 ];
@@ -562,7 +618,7 @@ mod tests {
         assert_eq!(oppo.claim(id(0x000A), true), Claim::Neither);
         assert_eq!(oppo.claim(None, true), Claim::ServiceWithoutDeviceId);
         assert_eq!(oppo.claim(id(0x079A), false), Claim::DeviceId);
-        for v in [HUAWEI, APPLE, EARFUN, TECHNICS, AUDIO_TECHNICA, UGREEN] {
+        for v in [HUAWEI, APPLE, EARFUN, TECHNICS, AUDIO_TECHNICA, UGREEN, FIIO, SOUNDPEATS, QCY, MOONDROP] {
             assert!(vendor(v).unwrap().services.is_empty());
         }
         assert!(Claim::ServiceOverDeviceId.theirs() && !Claim::Neither.theirs());
@@ -582,7 +638,11 @@ mod tests {
                 (TECHNICS, true),
                 (EDIFIER, true),
                 (AUDIO_TECHNICA, true),
-                (UGREEN, true)
+                (UGREEN, true),
+                (FIIO, true),
+                (SOUNDPEATS, true),
+                (QCY, true),
+                (MOONDROP, true)
             ]
         );
         let id = |source, vendor| DeviceId { source, vendor, product: 0 };
@@ -647,13 +707,20 @@ mod tests {
         assert_eq!(of(id(1, 0x07E0)).map(|v| v.id), Some(EDIFIER));
         assert_eq!(of(id(1, 0x0618)).map(|v| v.id), Some(AUDIO_TECHNICA));
         assert_eq!(of(id(1, 0x0FA6)).map(|v| v.id), Some(UGREEN));
+        assert_eq!(of(id(1, 0x04A5)).map(|v| v.id), Some(FIIO));
         // Airoha, Realtek: the chip makers these build on tell no maker
         assert_eq!(of(id(1, 0x0094)).map(|v| v.id), None);
         assert_eq!(of(id(1, 0x005D)).map(|v| v.id), None);
         // A chip maker's id (Qualcomm)
         assert_eq!(of(id(1, 0x000A)).map(|v| v.id), None);
-        for v in VENDORS {
+        for v in VENDORS.iter().filter(|v| !v.ids.is_empty()) {
             assert_eq!(VENDORS.iter().filter(|x| x.ids.iter().any(|i| v.ids.contains(i))).count(), 1, "{}", v.id);
+        }
+        // Those without ids are claimed in Auto by nothing at all
+        for v in VENDORS.iter().filter(|v| v.ids.is_empty()) {
+            assert!(v.services.is_empty() && v.untested, "{}", v.id);
+            assert_eq!(v.claim(Some(id(1, 0x000A)), false), Claim::Neither, "{}", v.id);
+            assert_eq!(v.claim(None, false), Claim::Neither, "{}", v.id);
         }
     }
 }
