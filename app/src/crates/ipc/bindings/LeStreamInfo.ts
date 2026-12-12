@@ -42,4 +42,14 @@ presentation_delay_us: number,
  * LC3's algorithmic delay (a frame and its look-ahead), us; 0 from an
  * older core
  */
-codec_delay_us: number, };
+codec_delay_us: number, 
+/**
+ * The shift between the channels set for this stream
+ * (stream.set_channel_shift), us: positive, the left one later. 0
+ * again for the next stream
+ */
+channel_shift_us: number, 
+/**
+ * Both channels play the mix of the two (stream.set_mono)
+ */
+mono: boolean, };

@@ -490,6 +490,8 @@ impl Render for DeviceSettings {
             .flex()
             .flex_col()
             .gap(theme::S1)
+            // Their text in line with the part above, as on the input side
+            .mx(-theme::S2)
             .child(super::media_eq::media_eq_line(&self.device, cx))
             .child(super::le_channels::channels_line(&self.device, cx));
         let [input_source, processing] = self.input.clone();

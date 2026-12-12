@@ -2176,10 +2176,10 @@ fn assumed_refused(taken: bool, failure: &ConfigFailure) -> bool {
 const SWITCH_RECONNECT: Duration = Duration::from_secs(15);
 
 /// The hint when `wanted` falls back on headphones whose maker's app may
-/// hide it ([`vendor::app_hint`]): by the Device ID record only
+/// hide it ([`vendor::app_hint_for`]): by the Device ID record, or by a
+/// service only that maker's headphones list
 fn app_hint_text(listed: Option<&[SdpRecord]>, wanted: CodecKind) -> Option<Msg> {
-    let d = listed.and_then(bt_host::device_id)?;
-    let app = vendor::app_hint(d, wanted)?;
+    let app = vendor::app_hint_for(listed?, wanted)?;
     tracing::info!("codec fallback: {app}'s app may have {} turned off", wanted.name());
     Some(Msg::with("status.connected_fallback_app", &[&wanted.name(), &app]))
 }

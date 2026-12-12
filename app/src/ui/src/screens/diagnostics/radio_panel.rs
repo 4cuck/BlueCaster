@@ -4,7 +4,8 @@
 //! contacts) in the charts and the link card, the channels the host's
 //! classification leaves usable, and the stream's share of the theoretical
 //! maximum. The device card: the maker of the device's Bluetooth chip for
-//! everyone; the chip's version and fastest packet type, the link's role,
+//! everyone; the chip's version and fastest packet type, the maker its
+//! Device ID record gives, the link's role,
 //! mode, key size and supervision timeout in developer mode. (The adapter's
 //! backlog is on the
 //! Stream tab, next to the send queue it follows.) Below them the channel
@@ -232,6 +233,13 @@ impl Render for RadioPanel {
                         cx,
                     ),
                     row(t("ui.diag.chip_packet"), chip_packet_text(chip), None, None, cx),
+                    row(
+                        t("ui.diag.device_id"),
+                        chip.and_then(|c| c.device_id.clone()).unwrap_or_else(|| DASH.into()),
+                        None,
+                        None,
+                        cx,
+                    ),
                     row(t("ui.diag.role"), detail(role_text), None, None, cx),
                     row(t("ui.diag.mode"), detail(mode_text), None, None, cx),
                     row(t("ui.diag.key_size"), detail(key_size_text), None, None, cx),

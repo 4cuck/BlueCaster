@@ -164,6 +164,7 @@ pub fn new_profile() -> Profile {
         mic_default_input: true,
         voice_codec: String::new(),
         mic_rate: 0,
+        le_mic_side: String::new(),
         mic_processing: MIC_PROCESSING_OFF,
         sbc_bitpool: 0,
         sbcxq_bitpool: 0,

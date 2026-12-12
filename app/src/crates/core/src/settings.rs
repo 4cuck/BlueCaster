@@ -495,6 +495,9 @@ pub struct DevDebug {
     /// Game Mode's flush timeout C->P: the ISO intervals an SDU may be sent
     /// in (1..=8); 0: the default (bt_host::GAME_FLUSH_TIMEOUT_DEFAULT)
     pub le_game_flush_timeout: u8,
+    /// Game Mode's presentation delay in ms, the time the headphones have
+    /// to decode a frame (kept within what they take); 0: the preset's
+    pub le_game_presentation_ms: u8,
 }
 
 impl DevDebug {

@@ -91,7 +91,9 @@ En la pestaña **Códecs**, **Fabricantes** define si BlueCaster usa los protoco
 - Nothing (y CMF): al elegir LDAC o LHDC V5, BlueCaster selecciona ese códec en el ajuste de alta resolución de los auriculares. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
 - Soundcore: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
 - EarFun: al elegir LDAC o un códec aptX, BlueCaster adapta el ajuste de códec de los auriculares. Si los auriculares no indican EarFun como fabricante, elija **Siempre**. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
-- Technics, Edifier, Audio-Technica y UGREEN: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. De Audio-Technica, solo algunos modelos lo admiten. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
+- Technics, Edifier, Audio-Technica, UGREEN y Cambridge Audio: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. De Audio-Technica, solo algunos modelos lo admiten. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
+- Receptores FiiO (serie BTR): al elegir LDAC, aptX, aptX HD o AAC, si el receptor no ofrece ese códec, BlueCaster lo activa en el receptor. FiiO Control desactiva todos los códecs que no estén marcados. BlueCaster nunca desactiva un códec. Si el códec sigue sin aparecer, BlueCaster restaura la lista de códecs anterior. Solo se modifican los modelos que BlueCaster conoce. Todavía no se ha probado con receptores reales, así que solo funciona en el modo de desarrollador.
+- SoundPEATS, QCY y Moondrop: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. BlueCaster no puede reconocer estos auriculares por su fabricante, así que **Automático** nunca lo aplica. En su lugar, elija **Siempre** para ese fabricante. Así, BlueCaster solo modifica los auriculares que responden como los de ese fabricante y no toca los demás dispositivos. En los auriculares SoundPEATS no se cambia nada mientras la conexión multipunto está activada. Para QCY, LE Audio o los audífonos deben estar activados, porque BlueCaster encuentra los auriculares QCY mediante Bluetooth LE. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
 - Los cambios se aplican al iniciarse la siguiente transmisión. Mientras haya algún ajuste cambiado, un aviso lo indica, y **Desactivar todo** los restablece.
 - Estos ajustes no se usan mientras el modo de desarrollador está desactivado.
 
@@ -333,6 +335,8 @@ En el modo de desarrollador, **Escanear** pide a Windows un nuevo escaneo Wi-Fi 
 
 - En Windows 11 24H2 y versiones posteriores, la lista cuenta como datos de ubicación. Windows puede pedir acceso a la ubicación y, si **Permitir que las aplicaciones de escritorio accedan a la ubicación** está desactivado, Windows no devuelve ninguna lista.
 - El escaneo no cambia AFH: Automático sigue evitando solo el canal del propio PC (el motivo se explica en [Evitar canales Wi-Fi](usage#avoid-wifi)).
+
+En el modo de desarrollador, la tarjeta del dispositivo también muestra **Fabricante indicado**: el fabricante que indican los auriculares. Suele ser el fabricante de su chip Bluetooth y no la marca. El registro lo anota en cada conexión. Si nos lo comunica, BlueCaster podrá reconocer más auriculares.
 
 ### Combinado {#afh-blend}
 

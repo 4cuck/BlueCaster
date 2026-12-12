@@ -91,7 +91,9 @@ Auf der Registerkarte **Codecs** legen Sie unter **Hersteller** fest, ob BlueCas
 - Nothing (und CMF): Wenn Sie LDAC oder LHDC V5 wählen, stellt BlueCaster die Hi-Res-Codec-Einstellung der Ohrhörer auf diesen Codec um. Das wurde noch nicht mit echten Ohrhörern getestet und funktioniert daher nur im Entwicklermodus.
 - Soundcore: Wenn Sie LDAC wählen, schaltet BlueCaster die LDAC-Einstellung der Ohrhörer ein. Das wurde noch nicht mit echten Ohrhörern getestet und funktioniert daher nur im Entwicklermodus.
 - EarFun: Wenn Sie LDAC oder einen aptX-Codec wählen, stellt BlueCaster die Codec-Einstellung der Ohrhörer passend um. Für Ohrhörer, die sich nicht als EarFun-Geräte melden, wählen Sie **Immer**. Das wurde noch nicht mit echten Ohrhörern getestet und funktioniert daher nur im Entwicklermodus.
-- Technics, Edifier, Audio-Technica und UGREEN: Wenn Sie LDAC wählen, schaltet BlueCaster die LDAC-Einstellung der Kopfhörer ein. Bei Audio-Technica unterstützen das nur einige Modelle. Das wurde noch nicht mit echten Kopfhörern getestet und funktioniert daher nur im Entwicklermodus.
+- Technics, Edifier, Audio-Technica, UGREEN und Cambridge Audio: Wenn Sie LDAC wählen, schaltet BlueCaster die LDAC-Einstellung der Kopfhörer ein. Bei Audio-Technica unterstützen das nur einige Modelle. Das wurde noch nicht mit echten Kopfhörern getestet und funktioniert daher nur im Entwicklermodus.
+- FiiO-Empfänger (BTR-Serie): Wenn Sie LDAC, aptX, aptX HD oder AAC wählen und der Empfänger diesen Codec nicht anbietet, schaltet BlueCaster den Codec im Empfänger ein. FiiO Control schaltet jeden Codec aus, der dort nicht angehakt ist. BlueCaster schaltet nie einen Codec aus. Erscheint der Codec trotzdem nicht, stellt BlueCaster die vorherige Codec-Liste wieder her. Geändert werden nur Modelle, die BlueCaster kennt. Das wurde noch nicht mit echten Empfängern getestet und funktioniert daher nur im Entwicklermodus.
+- SoundPEATS, QCY und Moondrop: Wenn Sie LDAC wählen, schaltet BlueCaster die LDAC-Einstellung der Ohrhörer ein. BlueCaster kann diese Ohrhörer nicht am Hersteller erkennen, daher greift **Automatisch** hier nie. Wählen Sie stattdessen für diesen Hersteller **Immer**. BlueCaster ändert dann nur Ohrhörer, die wie die Geräte dieses Herstellers antworten, und lässt andere Geräte unverändert. Bei SoundPEATS-Ohrhörern ändert BlueCaster nichts, solange Multipoint eingeschaltet ist. Für QCY muss LE Audio oder die Hörgeräte-Funktion eingeschaltet sein, weil BlueCaster QCY-Ohrhörer über Bluetooth LE findet. Das wurde noch nicht mit echten Ohrhörern getestet und funktioniert daher nur im Entwicklermodus.
 - Änderungen gelten ab dem nächsten Streamstart. Solange eine Einstellung geändert ist, weist ein Banner darauf hin, und **Alle ausschalten** setzt sie zurück.
 - Ohne Entwicklermodus werden diese Einstellungen nicht verwendet.
 
@@ -333,6 +335,8 @@ Im Entwicklermodus fordert **Suchen** bei Windows eine neue WLAN-Suche an und ze
 
 - Ab Windows 11 24H2 gilt die Liste als Standortdaten. Windows fragt womöglich nach Standortzugriff und liefert keine Liste, wenn **Desktop-Apps Zugriff auf Ihren Standort gewähren** ausgeschaltet ist.
 - Die Suche ändert AFH nicht: Automatisch meidet weiterhin nur den Kanal des PCs selbst (Gründe siehe [WLAN-Kanäle meiden](usage#avoid-wifi)).
+
+Im Entwicklermodus zeigt die Gerätekarte zusätzlich **Gemeldeter Hersteller**: den Hersteller, den die Kopfhörer melden. Das ist oft der Hersteller ihres Bluetooth-Chips statt der Marke. Das Protokoll hält diesen Hersteller bei jeder Verbindung fest. Wenn Sie ihn uns mitteilen, kann BlueCaster mehr Kopfhörer erkennen.
 
 ### Kombiniert {#afh-blend}
 

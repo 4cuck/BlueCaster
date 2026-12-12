@@ -91,7 +91,9 @@ nav_order: 2.3
 - Nothing（含 CMF）：選擇 LDAC 或 LHDC V5 時，BlueCaster 會將耳機的高解析度編解碼器設定切換為該編解碼器。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
 - Soundcore：選擇 LDAC 時，BlueCaster 會開啟耳機的 LDAC 設定。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
 - EarFun：選擇 LDAC 或 aptX 系列編解碼器時，BlueCaster 會相應變更耳機的編解碼器設定。如果耳機未回報製造商為 EarFun，請選擇 **一律**。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
-- Technics、Edifier、Audio-Technica 和 UGREEN：選擇 LDAC 時，BlueCaster 會開啟耳機的 LDAC 設定。Audio-Technica 僅支援部分型號。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
+- Technics、Edifier、Audio-Technica、UGREEN 和 Cambridge Audio：選擇 LDAC 時，BlueCaster 會開啟耳機的 LDAC 設定。Audio-Technica 僅支援部分型號。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
+- FiiO 接收器（BTR 系列）：選擇 LDAC、aptX、aptX HD 或 AAC 時，如果接收器未提供該編解碼器，BlueCaster 會在接收器中開啟它。FiiO Control 會關閉所有未勾選的編解碼器。BlueCaster 絕不會關閉編解碼器。如果編解碼器仍未出現，BlueCaster 會還原先前的編解碼器清單。BlueCaster 只會變更已知的型號。此功能尚未在實際接收器上試過，因此只在開發人員模式下有效。
+- SoundPEATS、QCY 和 Moondrop：選擇 LDAC 時，BlueCaster 會開啟耳機的 LDAC 設定。BlueCaster 無法依製造商辨識這些耳機，因此 **自動** 永遠不會使用此功能。請改為對該廠商選擇 **一律**。這樣 BlueCaster 只會變更回應方式與該廠商耳機相同的耳機，不會動到其他裝置。SoundPEATS 耳機在開啟多點連線時不會變更。QCY 需要開啟 LE Audio 或助聽器功能，因為 BlueCaster 是透過藍牙 LE 找到 QCY 耳機。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
 - 變更會在下次開始串流時生效。只要有任何一項變更，就會顯示橫幅提示，**全部關閉** 可將它們全部還原。
 - 開發人員模式關閉時不會使用這些設定。
 
@@ -333,6 +335,8 @@ bluecaster_decode "%APPDATA%\BlueCaster\hci_20260925_120000.pklg" -o C:\temp\che
 
 - 在 Windows 11 24H2 及更新版本中，此清單屬於位置資料。Windows 可能會要求位置存取權限；關閉 **讓傳統型應用程式存取您的位置** 時，Windows 不會提供清單。
 - 掃描不會改變 AFH：「自動」仍只避開這台電腦自己的通道（原因請參閱 [避開 Wi-Fi 通道](usage#avoid-wifi)）。
+
+在開發人員模式下，裝置卡片還會顯示 **裝置回報的製造商**：也就是耳機自己回報的製造商。這通常是耳機藍牙晶片的製造商，而不是品牌。每次連線時，記錄也會寫下這個製造商。回報給我們，有助於 BlueCaster 辨識更多耳機。
 
 ### 綜合 {#afh-blend}
 

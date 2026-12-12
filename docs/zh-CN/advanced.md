@@ -91,7 +91,9 @@ nav_order: 2.3
 - Nothing（含 CMF）：选择 LDAC 或 LHDC V5 时，BlueCaster 会将耳机的高清编解码器设置切换为该编解码器。此功能尚未在真实耳机上试过，因此只在开发者模式下有效。
 - Soundcore：选择 LDAC 时，BlueCaster 会开启耳机的 LDAC 设置。此功能尚未在真实耳机上试过，因此只在开发者模式下有效。
 - EarFun：选择 LDAC 或 aptX 系列编解码器时，BlueCaster 会相应地更改耳塞的编解码器设置。如果耳塞未报告 EarFun 为制造商，请选择**始终**。此功能尚未在真实耳塞上试过，因此只在开发者模式下有效。
-- Technics、Edifier、Audio-Technica 和 UGREEN：选择 LDAC 时，BlueCaster 会开启耳机的 LDAC 设置。Audio-Technica 仅支持部分型号。此功能尚未在真实耳机上试过，因此只在开发者模式下有效。
+- Technics、Edifier、Audio-Technica、UGREEN 和 Cambridge Audio：选择 LDAC 时，BlueCaster 会开启耳机的 LDAC 设置。Audio-Technica 仅支持部分型号。此功能尚未在真实耳机上试过，因此只在开发者模式下有效。
+- FiiO 接收器（BTR 系列）：选择 LDAC、aptX、aptX HD 或 AAC 时，如果接收器未提供该编解码器，BlueCaster 会在接收器中开启它。FiiO Control 会关闭所有未勾选的编解码器。BlueCaster 从不关闭编解码器。如果编解码器仍未出现，BlueCaster 会恢复之前的编解码器列表。BlueCaster 只更改已知的型号。此功能尚未在真实接收器上试过，因此只在开发者模式下有效。
+- SoundPEATS、QCY 和 Moondrop：选择 LDAC 时，BlueCaster 会开启耳塞的 LDAC 设置。BlueCaster 无法按制造商识别这些耳塞，因此**自动**永远不会使用此功能。请改为对该厂商选择**始终**。这样，BlueCaster 只会更改应答方式与该厂商耳塞一致的耳塞，不会改动其他设备。SoundPEATS 耳塞在开启多点连接时不会被更改。QCY 需要开启 LE Audio 或助听器功能，因为 BlueCaster 通过蓝牙 LE 查找 QCY 耳塞。此功能尚未在真实耳塞上试过，因此只在开发者模式下有效。
 - 更改在下一次串流开始时生效。只要有一项被更改，就会显示横幅提示，**全部关闭**可将它们重置。
 - 关闭开发者模式后不会使用这些设置。
 
@@ -333,6 +335,8 @@ bluecaster_decode "%APPDATA%\BlueCaster\hci_20260925_120000.pklg" -o C:\temp\che
 
 - 在 Windows 11 24H2 及更高版本中，该列表属于位置信息。Windows 可能会请求位置访问权限；如果关闭了**允许桌面应用访问你的位置**，Windows 不会返回列表。
 - 扫描不会改变 AFH：“自动”仍只避开本机所用的信道（原因请参阅[避开 Wi-Fi 信道](usage#avoid-wifi)）。
+
+在开发者模式下，设备卡片还会显示**设备报告的制造商**：即耳机自己报告的制造商。这通常是耳机蓝牙芯片的制造商，而不是品牌。每次连接时，日志也会记录该制造商。向我们报告它，可以帮助 BlueCaster 识别更多耳机。
 
 ### 综合 {#afh-blend}
 

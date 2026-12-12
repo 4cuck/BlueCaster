@@ -54,6 +54,8 @@ pub fn access(m: &Method) -> Access {
         | Method::StreamSetVolume { .. }
         | Method::StreamVolumeStep { .. }
         | Method::StreamSetNoiseControl { .. }
+        | Method::StreamSetChannelShift { .. }
+        | Method::StreamSetMono { .. }
         | Method::StreamResync => Open,
         Method::DeviceScan { .. }
         | Method::DeviceScanStop
