@@ -491,6 +491,11 @@ pub enum Claim {
     /// maker (often the chip's): only for vendors with
     /// [`Vendor::service_over_device_id`]
     ServiceOverDeviceId,
+    /// It gives no Device ID this time and lists no service of the
+    /// vendor's, and an earlier connection gave the vendor's Device ID:
+    /// Huawei FreeClip 2 leave their Device ID record out now and then
+    /// (issue #842)
+    EarlierDeviceId,
     /// Neither: another maker's Device ID, or no Device ID and no service of
     /// the vendor's
     Neither,
@@ -509,11 +514,13 @@ impl Vendor {
     /// Device ID is one of the vendor's; or it gives no Device ID and lists
     /// the vendor's own service; or, for a vendor with
     /// [`Vendor::service_over_device_id`], it lists that service whatever
-    /// maker its Device ID names
-    pub fn claim(&self, d: Option<DeviceId>, lists_own_service: bool) -> Claim {
+    /// maker its Device ID names; or it gives no Device ID and gave the
+    /// vendor's before (`gave_before`)
+    pub fn claim(&self, d: Option<DeviceId>, lists_own_service: bool, gave_before: bool) -> Claim {
         match d {
             Some(d) if self.made(d) => Claim::DeviceId,
             None if lists_own_service => Claim::ServiceWithoutDeviceId,
+            None if gave_before => Claim::EarlierDeviceId,
             Some(_) if lists_own_service && self.service_over_device_id => Claim::ServiceOverDeviceId,
             _ => Claim::Neither,
         }
@@ -652,28 +659,34 @@ mod tests {
         for v in [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER] {
             let v = vendor(v).unwrap();
             let own = Some(DeviceId { source: v.ids[0].0, vendor: v.ids[0].1, product: 1 });
-            assert_eq!(v.claim(own, false), Claim::DeviceId, "{}", v.id);
-            assert_eq!(v.claim(None, true), Claim::ServiceWithoutDeviceId, "{}", v.id);
+            assert_eq!(v.claim(own, false, false), Claim::DeviceId, "{}", v.id);
+            assert_eq!(v.claim(None, true, false), Claim::ServiceWithoutDeviceId, "{}", v.id);
             // The chip's maker (Qualcomm, Airoha, Bestechnic), or another
             // vendor's id: the service tells them
             for other in [0x000A, 0x0094, 0x02B0, 0x027D] {
-                assert_eq!(v.claim(id(other), true), Claim::ServiceOverDeviceId, "{}", v.id);
-                assert_eq!(v.claim(id(other), false), Claim::Neither, "{}", v.id);
+                assert_eq!(v.claim(id(other), true, false), Claim::ServiceOverDeviceId, "{}", v.id);
+                assert_eq!(v.claim(id(other), false, false), Claim::Neither, "{}", v.id);
             }
-            assert_eq!(v.claim(None, false), Claim::Neither, "{}", v.id);
+            assert_eq!(v.claim(None, false, false), Claim::Neither, "{}", v.id);
         }
         // OPPO goes by the Device ID when there is one (and Huawei, Apple
         // and EarFun list no service of their own)
         let oppo = vendor(OPPO).unwrap();
-        assert_eq!(oppo.claim(id(0x000A), true), Claim::Neither);
-        assert_eq!(oppo.claim(None, true), Claim::ServiceWithoutDeviceId);
-        assert_eq!(oppo.claim(id(0x079A), false), Claim::DeviceId);
+        assert_eq!(oppo.claim(id(0x000A), true, false), Claim::Neither);
+        assert_eq!(oppo.claim(None, true, false), Claim::ServiceWithoutDeviceId);
+        assert_eq!(oppo.claim(id(0x079A), false, false), Claim::DeviceId);
         for v in
             [HUAWEI, APPLE, EARFUN, TECHNICS, AUDIO_TECHNICA, UGREEN, FIIO, CAMBRIDGE_AUDIO, SOUNDPEATS, QCY, MOONDROP]
         {
             assert!(vendor(v).unwrap().services.is_empty());
         }
         assert!(Claim::ServiceOverDeviceId.theirs() && !Claim::Neither.theirs());
+        // No Device ID this time, the vendor's one before: theirs; another
+        // maker's Device ID now is not (issue #842)
+        let huawei = vendor(HUAWEI).unwrap();
+        assert_eq!(huawei.claim(None, false, true), Claim::EarlierDeviceId);
+        assert!(Claim::EarlierDeviceId.theirs());
+        assert_eq!(huawei.claim(id(0x000A), false, true), Claim::Neither);
     }
 
     #[test]
@@ -825,8 +838,8 @@ mod tests {
         // Those without ids are claimed in Auto by nothing at all
         for v in VENDORS.iter().filter(|v| v.ids.is_empty()) {
             assert!(v.services.is_empty() && v.untested, "{}", v.id);
-            assert_eq!(v.claim(Some(id(1, 0x000A)), false), Claim::Neither, "{}", v.id);
-            assert_eq!(v.claim(None, false), Claim::Neither, "{}", v.id);
+            assert_eq!(v.claim(Some(id(1, 0x000A)), false, false), Claim::Neither, "{}", v.id);
+            assert_eq!(v.claim(None, false, false), Claim::Neither, "{}", v.id);
         }
     }
 }
