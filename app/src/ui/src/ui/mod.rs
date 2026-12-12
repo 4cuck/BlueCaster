@@ -424,14 +424,18 @@ pub fn hint(s: impl Into<SharedString>, cx: &App) -> Div {
     div().min_w_0().text_size(theme::FS_SMALL).text_color(cx.palette().text_2).child(text(s))
 }
 
-/// A label with its hint on one line under it, cut off where it has no room
-/// (the whole hint as its tooltip). Two of them side by side are as high
-/// whatever their texts, so what follows them lines up (Audio Devices).
+/// A section's label with its hint right after it, in one line that
+/// wraps in a narrow window
 pub fn label_hint(label: impl Into<SharedString>, hint_text: impl Into<SharedString>, cx: &App) -> Div {
-    let hint_text: SharedString = hint_text.into();
-    div().flex().flex_col().min_w_0().child(div().child(text(label))).child(
-        div().id("label-hint").min_w_0().tooltip(stream::tip(hint_text.clone())).child(hint(hint_text, cx).truncate()),
-    )
+    div()
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .gap_x(theme::S3)
+        .child(div().child(text(label)))
+        // Narrower than the hint, the line puts it under the label and
+        // wraps it there
+        .child(hint(hint_text, cx))
 }
 
 /// Dimmed text (`.muted`)

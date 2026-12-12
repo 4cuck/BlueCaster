@@ -421,10 +421,18 @@ impl Render for DeviceSettings {
                     )
                     .children(default_out),
             );
-        // What the capture source does, under its label
+        // What the capture source does, in line with its label (each line of
+        // the text a part of its own: no separator to get wrong in a language)
         let about = capture_hint(&mode);
-        let about: Vec<&str> = about.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
-        let head = super::label_hint(t("capture.mode"), about.join(" "), cx);
+        let head = div()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap_x(theme::S3)
+            .child(div().child(super::text(t("capture.mode"))))
+            .children(
+                about.split('\n').map(str::trim).filter(|l| !l.is_empty()).map(|l| super::hint(l.to_owned(), cx)),
+            );
         // Output on the left, input on the right, line by line, so that the
         // two halves of a line are as high; one under the other where the
         // page has no room for both (the navigation opened in a narrow

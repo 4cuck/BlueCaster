@@ -867,6 +867,11 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             stream_request(&LeRequest { preferred_preset: le.preferred_call_preset.clone(), ..le.clone() });
         call_request.conversational = true;
         call_request.duplex_sinks = profile_game_duplex(le);
+        // The microphone's earbud: a setting of developer mode, Auto outside it
+        if !inner.developer() {
+            request.source_side = le_audio::plan::MicSide::Auto;
+            call_request.source_side = le_audio::plan::MicSide::Auto;
+        }
         // The headphones' own presets (their profile) win over the ones every
         // device takes (the LC3 cards' Developer tab)
         apply_debug(

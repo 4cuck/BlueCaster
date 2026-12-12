@@ -2353,8 +2353,11 @@ fn apply_dev_overrides(settings: &Settings) {
     bt_host::set_game_mode(cfg!(feature = "le-game-codec") && debug.le_game_mode);
     bt_host::set_game_flush_timeout(debug.le_game_flush_timeout);
     bt_host::set_game_presentation_delay(debug.le_game_presentation_ms);
-    // and its developer A/B file (game_codec.json), watched from then on
-    if cfg!(feature = "le-game-codec") && debug.le_game_mode {
+    // and its developer A/B file (game_codec.json), watched from then on;
+    // the file's earbud delays count only while Game Mode is turned on here
+    let game_tuning = cfg!(feature = "le-game-codec") && debug.le_game_mode;
+    crate::game_tuning::set_in_force(game_tuning);
+    if game_tuning {
         crate::game_tuning::start();
     }
     crate::le_stream::set_debug(crate::le_stream::LeDebug {

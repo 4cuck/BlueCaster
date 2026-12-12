@@ -5,10 +5,7 @@
 //! profile (`le_swap_channels`, `le_alone_channel`); a stream of it takes a
 //! change in place, from the next frame.
 
-use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div,
-};
+use gpui_kit::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, div};
 use ipc::{Device, Profile};
 use ui_model::i18n::t;
 use ui_model::profile::{AudioEntry, audio_entries, device_key, dual_mode_on, twin_of};
@@ -102,19 +99,21 @@ impl MicSide {
 }
 
 /// Audio Devices: which earbud's microphone is used, under the microphone's
-/// adjustments (LE Audio only; in Both modes the LE Audio side's). Headphones
-/// with one microphone play on as before.
+/// adjustments (LE Audio only; in Both modes the LE Audio side's; developer
+/// mode only, as the core uses it). Headphones with one microphone play on
+/// as before.
 pub fn mic_side_field(device: &Device, disabled: bool, cx: &App) -> Option<AnyElement> {
+    if !app::core(cx).read(cx).snap()?.settings.developer_mode {
+        return None;
+    }
     let le = if device.le_audio { Some(device.clone()) } else { other_side(device, cx) };
     let le = le.filter(|d| d.le_audio && !d.hearing_aid)?;
     let key = device_key(&le.address, true);
     let side = MicSide::of(entry_of(&key, cx)?.profile.as_ref());
     let choices = MicSide::ALL.iter().map(|&c| Choice::new(c, c.label()).disabled(disabled)).collect();
-    // One line, the choice under its label when narrow; what it is for as
-    // a tooltip, so that the card stays low
+    // One line, the choice under its label when narrow
     Some(
         div()
-            .id("mic-side-row")
             .flex()
             .flex_wrap()
             .items_center()
@@ -123,7 +122,6 @@ pub fn mic_side_field(device: &Device, disabled: bool, cx: &App) -> Option<AnyEl
             // As a nav_line, which it stands under
             .px(theme::S2)
             .min_h(gpui_kit::px(40.))
-            .tooltip(super::stream::tip(t("ui.mic_side_hint")))
             .child(t("ui.mic_side"))
             .child(super::segmented("mic-side", &side, choices, move |v: &MicSide, _, cx| {
                 let v = *v;

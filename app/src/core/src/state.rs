@@ -4476,6 +4476,21 @@ impl CoreState {
         Ok(())
     }
 
+    /// The earbud shift and Mono of Developer > TWS back at 0 and off, in
+    /// the stream's info too
+    fn end_channel_shift(&self) {
+        pipeline::le::set_channel_shift(0);
+        pipeline::le::set_mono(false);
+        let mut stream = self.with_snapshot(|s| s.stream.clone());
+        if let Some(le) = stream.info.as_mut().and_then(|i| i.le.as_mut())
+            && (le.channel_shift_us != 0 || le.mono)
+        {
+            tracing::debug!("Developer > TWS off: the earbud shift and Mono end");
+            (le.channel_shift_us, le.mono) = (0, false);
+            self.publish(Event::Stream(stream));
+        }
+    }
+
     /// Error developer.off while developer mode is off
     fn developer_only(&self) -> Result<(), ErrorInfo> {
         if self.service.settings().debug_mode { Ok(()) } else { Err(err("developer.off", "ipc.error.developer_only")) }
@@ -5611,6 +5626,8 @@ impl CoreState {
                 Ok(serde_json::Value::Null)
             }
             Method::StreamSetMono { mono } => {
+                // Developer > TWS, where its switch is
+                self.feature_only(CoreSettings::tws_mixer)?;
                 let mut stream = self.with_snapshot(|s| s.stream.clone());
                 let le = playing_le(&mut stream)?;
                 pipeline::le::set_mono(mono);
@@ -5622,6 +5639,7 @@ impl CoreState {
                 Ok(Value::Null)
             }
             Method::StreamSetChannelShift { shift_us } => {
+                self.feature_only(CoreSettings::tws_mixer)?;
                 let mut stream = self.with_snapshot(|s| s.stream.clone());
                 let le = playing_le(&mut stream)?;
                 let us = pipeline::le::set_channel_shift(shift_us);
@@ -6090,6 +6108,7 @@ impl CoreState {
                     let developer_off = base.developer_codecs() && !merged.developer_codecs();
                     let developer_toggled = base.debug_mode != merged.debug_mode;
                     let measure_toggled = base.measurements() != merged.measurements();
+                    let tws_off = base.tws_mixer() && !merged.tws_mixer();
                     let sync_toggled =
                         base.volume_sync != merged.volume_sync || base.mutes_output() != merged.mutes_output();
                     // A device's equalizers switched off or on: the stream's
@@ -6136,6 +6155,11 @@ impl CoreState {
                                 tracing::warn!("measurements off: {}", e.message.key);
                             }
                         }
+                    }
+                    // Developer > TWS gone (developer mode or its feature
+                    // off): the earbud shift and Mono, its tools, end
+                    if tws_off {
+                        me.end_channel_shift();
                     }
                     // Developer mode on / off: a classic stream of a profile
                     // saved as On switches between On and Auto in place
@@ -9980,6 +10004,12 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let set = |shift_us| rt.block_on(state.handle(Method::StreamSetChannelShift { shift_us }));
         let shown = || state.snapshot().1.stream.info.and_then(|i| i.le).map(|l| l.channel_shift_us);
+        // A tool of Developer > TWS: refused without that feature
+        let mut tws = CoreSettings { debug_mode: true, ..CoreSettings::default() };
+        state.service.set_settings(tws.clone());
+        assert_eq!(set(1000).unwrap_err().code, "developer.off");
+        tws.dev_features.tws = true;
+        state.service.set_settings(tws);
         assert_eq!(set(1000).unwrap_err().code, "stream.not_streaming");
         let playing = |with_le: bool, broadcast: Option<String>| {
             let le = serde_json::json!({"preset": "48_4_2", "frame_us": 10000, "octets": 120, "cis": 2, "devices": 1,
@@ -10007,6 +10037,12 @@ mod tests {
         assert!(mono(true).unwrap());
         assert!(state.snapshot().1.stream.info.unwrap().le.unwrap().mono);
         assert!(!mono(false).unwrap());
+        // Ended with Developer > TWS
+        set(-5300).unwrap();
+        mono(true).unwrap();
+        state.end_channel_shift();
+        assert_eq!((shown(), pipeline::le::channel_shift(), pipeline::le::mono()), (Some(0), 0, false));
+        assert!(!state.snapshot().1.stream.info.unwrap().le.unwrap().mono);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
