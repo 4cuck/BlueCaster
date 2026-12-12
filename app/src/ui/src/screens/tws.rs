@@ -3,7 +3,8 @@
 //! from then on takes it instead of the fixed downmix; while one runs with
 //! it, a change is heard at once. The device's own channel settings (Audio
 //! Devices) apply after it. Above it, the signal chain as blocks (see
-//! [`crate::ui::signal_chain`]).
+//! [`crate::ui::signal_chain`]), then the shift between the earbuds of the
+//! stream that plays ([`crate::ui::channel_shift`]), matrix or not.
 
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div,
@@ -16,10 +17,12 @@ use crate::core::Core;
 use crate::screens::auracast_mixer::{AuracastMixer, MixTarget};
 use crate::theme;
 use crate::ui;
+use crate::ui::channel_shift::ChannelShift;
 
 pub struct Tws {
     core: Entity<Core>,
     mixer: Entity<AuracastMixer>,
+    shift: Entity<ChannelShift>,
     _subs: Vec<Subscription>,
 }
 
@@ -31,7 +34,8 @@ impl Tws {
             cx.observe_in(&core, window, |this, _, window, cx| this.sync(window, cx)),
             cx.observe(&mixer, |_, _, cx| cx.notify()),
         ];
-        let mut this = Tws { core, mixer, _subs: subs };
+        let shift = cx.new(ChannelShift::new);
+        let mut this = Tws { core, mixer, shift, _subs: subs };
         this.sync(window, cx);
         this
     }
@@ -54,6 +58,6 @@ impl Render for Tws {
             cx,
         );
         let chain = ui::section(t("ui.dev.chain"), None, cx).child(ui::hint(t("ui.dev.chain_hint"), cx)).child(chain);
-        div().flex().flex_col().gap(theme::S4).child(chain).children(section)
+        div().flex().flex_col().gap(theme::S4).child(chain).child(self.shift.clone()).children(section)
     }
 }

@@ -1899,6 +1899,9 @@ impl DeviceCodecs {
                             cx,
                         ))
                     })
+                    .when(cfg!(feature = "le-game-codec") && card.id == "game", |d| {
+                        d.children(codec_dev::game_settings(&snap.settings, cx))
+                    })
                     .children(call)
                     .into_any_element()
             },

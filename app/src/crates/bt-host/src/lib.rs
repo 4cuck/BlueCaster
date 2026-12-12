@@ -169,8 +169,8 @@ pub use l2cap::{L2capAccept, L2capCloseReason, L2capError, L2capEvent, L2capOpen
 pub use le::api::{LE_NO_ANSWER, LE_NO_LINK, LE_SECURING_CUT};
 pub use le::bap::{
     CigOverrides, GAME_FLUSH_TIMEOUT_DEFAULT, SEND_LEAD_MAX, game_mic, set_buffer_margin, set_buffer_trim,
-    set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode, set_realign_off,
-    set_send_lead,
+    set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,
+    set_game_presentation_delay, set_realign_off, set_send_lead,
 };
 pub use le::core::LeLinkParams;
 pub use le::gatt_cache as le_gatt_cache;

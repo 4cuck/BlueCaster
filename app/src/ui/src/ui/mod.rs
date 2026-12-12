@@ -6,6 +6,7 @@
 
 pub mod cable_notes;
 pub mod capture_picker;
+pub mod channel_shift;
 pub mod charts;
 pub mod codec_cards;
 pub mod codec_details;

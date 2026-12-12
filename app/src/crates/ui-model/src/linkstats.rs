@@ -219,6 +219,8 @@ mod tests {
             summary: String::new(),
             presentation_delay_us,
             codec_delay_us,
+            channel_shift_us: 0,
+            mono: false,
         }
     }
 
