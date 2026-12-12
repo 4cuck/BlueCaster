@@ -39,8 +39,8 @@ members = [
 ]
 # Vendored aptX Adaptive encoder: a path dependency of codec, kept out of the
 # workspace (its unit tests read upstream's reference vectors, not vendored).
-# Vendored nusb: patched in below, built as from crates.io.
-exclude = ["app/src/crates/aptx-adaptive", "app/src/crates/nusb"]
+# Vendored nusb and gpui-pre-windows: patched in below, built as from crates.io.
+exclude = ["app/src/crates/aptx-adaptive", "app/src/crates/nusb", "app/src/crates/gpui-pre-windows"]
 
 [workspace.package]
 version = "3.1.5-beta.3"
@@ -97,6 +97,7 @@ undocumented_unsafe_blocks = "deny"
 # isochronous pipes): app/src/crates/nusb/SOURCE.txt
 [patch.crates-io]
 nusb = { path = "app/src/crates/nusb" }
+gpui-pre-windows = { path = "app/src/crates/gpui-pre-windows" }
 
 [profile.release]
 debug = "line-tables-only"
