@@ -105,6 +105,7 @@ pub const EDIFIER: &str = "edifier";
 pub const AUDIO_TECHNICA: &str = "audio_technica";
 pub const UGREEN: &str = "ugreen";
 pub const FIIO: &str = "fiio";
+pub const CAMBRIDGE_AUDIO: &str = "cambridge_audio";
 pub const SOUNDPEATS: &str = "soundpeats";
 pub const QCY: &str = "qcy";
 pub const MOONDROP: &str = "moondrop";
@@ -277,6 +278,20 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(fiio::SWITCH),
+        untested: true,
+    },
+    // Cambridge Audio: LDAC added to the earbuds' codec list as in their app
+    // (LDAC turns multipoint off). Their control service is the common
+    // serial port one; a well-formed answer under their own GAIA vendor id
+    // decides.
+    Vendor {
+        id: CAMBRIDGE_AUDIO,
+        name: "Cambridge Audio",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0B9E), (ID_SOURCE_USB, 0x22E8)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(cambridge::SWITCH),
         untested: true,
     },
     // No Device ID and no service of their own known for these: only
@@ -653,7 +668,9 @@ mod tests {
         assert_eq!(oppo.claim(id(0x000A), true), Claim::Neither);
         assert_eq!(oppo.claim(None, true), Claim::ServiceWithoutDeviceId);
         assert_eq!(oppo.claim(id(0x079A), false), Claim::DeviceId);
-        for v in [HUAWEI, APPLE, EARFUN, TECHNICS, AUDIO_TECHNICA, UGREEN, FIIO, SOUNDPEATS, QCY, MOONDROP] {
+        for v in
+            [HUAWEI, APPLE, EARFUN, TECHNICS, AUDIO_TECHNICA, UGREEN, FIIO, CAMBRIDGE_AUDIO, SOUNDPEATS, QCY, MOONDROP]
+        {
             assert!(vendor(v).unwrap().services.is_empty());
         }
         assert!(Claim::ServiceOverDeviceId.theirs() && !Claim::Neither.theirs());
@@ -675,6 +692,7 @@ mod tests {
                 (AUDIO_TECHNICA, true),
                 (UGREEN, true),
                 (FIIO, true),
+                (CAMBRIDGE_AUDIO, true),
                 (SOUNDPEATS, true),
                 (QCY, true),
                 (MOONDROP, true)
@@ -795,6 +813,7 @@ mod tests {
         assert_eq!(of(id(1, 0x0618)).map(|v| v.id), Some(AUDIO_TECHNICA));
         assert_eq!(of(id(1, 0x0FA6)).map(|v| v.id), Some(UGREEN));
         assert_eq!(of(id(1, 0x04A5)).map(|v| v.id), Some(FIIO));
+        assert_eq!(of(id(1, 0x0B9E)).map(|v| v.id), Some(CAMBRIDGE_AUDIO));
         // Airoha, Realtek: the chip makers these build on tell no maker
         assert_eq!(of(id(1, 0x0094)).map(|v| v.id), None);
         assert_eq!(of(id(1, 0x005D)).map(|v| v.id), None);

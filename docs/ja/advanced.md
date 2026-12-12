@@ -91,7 +91,7 @@ nav_order: 2.3
 - Nothing（CMF を含む）: LDAC または LHDC V5 を選ぶと、BlueCaster がイヤホンのハイレゾコーデック設定をそのコーデックに切り替えます。実機ではまだ試していないため、開発者モードでのみ動作します。
 - Soundcore: LDAC を選ぶと、BlueCaster がイヤホンの LDAC 設定をオンにします。実機ではまだ試していないため、開発者モードでのみ動作します。
 - EarFun: LDAC か aptX 系のコーデックを選ぶと、BlueCaster がイヤホンのコーデック設定をそれに合わせて切り替えます。EarFun 製と報告しないイヤホンでは **常に** を選んでください。実機ではまだ試していないため、開発者モードでのみ動作します。
-- Technics、Edifier、Audio-Technica、UGREEN: LDAC を選ぶと、BlueCaster がヘッドホンの LDAC 設定をオンにします。Audio-Technica は一部のモデルのみ対応しています。実機ではまだ試していないため、開発者モードでのみ動作します。
+- Technics、Edifier、Audio-Technica、UGREEN、Cambridge Audio: LDAC を選ぶと、BlueCaster がヘッドホンの LDAC 設定をオンにします。Audio-Technica は一部のモデルのみ対応しています。実機ではまだ試していないため、開発者モードでのみ動作します。
 - FiiO のレシーバー（BTR シリーズ）: LDAC、aptX、aptX HD、AAC のいずれかを選び、レシーバーがそのコーデックを提供していない場合は、BlueCaster がレシーバー側でそのコーデックをオンにします。FiiO Control はチェックの入っていないコーデックをすべてオフにするためです。BlueCaster がコーデックをオフにすることはありません。それでもコーデックが現れない場合は、BlueCaster が元のコーデック一覧に戻します。変更するのは BlueCaster が把握しているモデルだけです。実機ではまだ試していないため、開発者モードでのみ動作します。
 - SoundPEATS、QCY、Moondrop: LDAC を選ぶと、BlueCaster がイヤホンの LDAC 設定をオンにします。これらのイヤホンはメーカーで見分けられないため、**自動** では使われません。そのメーカーで **常に** を選んでください。その場合、BlueCaster が変更するのはそのメーカーのイヤホンと同じ応答を返すイヤホンだけで、ほかのデバイスはそのままです。SoundPEATS のイヤホンは、マルチポイントがオンの間は変更しません。QCY では、LE Audio か補聴器をオンにしておく必要があります。BlueCaster は QCY のイヤホンを Bluetooth LE で見つけるためです。実機ではまだ試していないため、開発者モードでのみ動作します。
 - 変更は、次にストリームを開始したときから反映されます。どれかを変えている間はバナーが表示され、**すべてオフ** で元に戻せます。
