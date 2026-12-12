@@ -2001,6 +2001,13 @@ impl Inner {
         }
     }
 
+    /// The vendor of the Device ID a device gave last
+    /// ([`stream::KnownCodecs::vendor`])
+    pub fn kept_vendor(&self, addr: &str) -> Option<String> {
+        let known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
+        known.get(&addr.to_uppercase()).and_then(|k| k.vendor.clone())
+    }
+
     /// OPPO earbuds took the Hi-Res request already (issue #237)
     pub fn hi_res_asked(&self, addr: &str) -> bool {
         let known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
