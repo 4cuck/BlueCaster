@@ -92,6 +92,8 @@ Dans l'onglet **Codecs**, **Fabricants** définit si BlueCaster utilise les prot
 - Soundcore : quand vous choisissez LDAC, BlueCaster active le réglage LDAC des écouteurs. Cette fonction n'a pas encore été testée avec de vrais écouteurs, elle ne fonctionne donc qu'en mode développeur.
 - EarFun : quand vous choisissez LDAC ou un codec aptX, BlueCaster règle le codec des écouteurs en conséquence. Pour les écouteurs qui ne s'identifient pas comme des appareils EarFun, choisissez **Toujours**. Ce réglage n'a pas encore été essayé avec de vrais écouteurs, il ne fonctionne donc qu'en mode développeur.
 - Technics, Edifier, Audio-Technica et UGREEN : quand vous choisissez LDAC, BlueCaster active le réglage LDAC du casque. Chez Audio-Technica, seuls certains modèles sont pris en charge. Ce réglage n'a pas encore été essayé avec un vrai casque, il ne fonctionne donc qu'en mode développeur.
+- Récepteurs FiiO (série BTR) : quand vous choisissez LDAC, aptX, aptX HD ou AAC et que le récepteur ne le propose pas, BlueCaster active ce codec dans le récepteur. FiiO Control désactive tous les codecs qui n'y sont pas cochés. BlueCaster ne désactive jamais de codec. Si le codec n'apparaît toujours pas, BlueCaster rétablit la liste de codecs précédente. Seuls les modèles connus de BlueCaster sont modifiés. Ce réglage n'a pas encore été essayé avec de vrais récepteurs, il ne fonctionne donc qu'en mode développeur.
+- SoundPEATS, QCY et Moondrop : quand vous choisissez LDAC, BlueCaster active le réglage LDAC des écouteurs. BlueCaster ne peut pas reconnaître ces écouteurs par leur fabricant, donc **Automatique** ne s'applique jamais. Choisissez plutôt **Toujours** pour ce fabricant. BlueCaster ne modifie alors que les écouteurs qui répondent comme ceux de ce fabricant, et ne touche pas aux autres appareils. Les écouteurs SoundPEATS ne sont pas modifiés tant que le multipoint est activé. Pour QCY, LE Audio ou les appareils auditifs doivent être activés, car BlueCaster trouve les écouteurs QCY en Bluetooth LE. Ce réglage n'a pas encore été essayé avec de vrais écouteurs, il ne fonctionne donc qu'en mode développeur.
 - Les modifications s'appliquent au démarrage du flux suivant. Tant que l'un de ces réglages est modifié, un bandeau le signale, et **Tout désactiver** les réinitialise.
 - Ces réglages ne sont pas utilisés tant que le mode développeur est désactivé.
 
@@ -333,6 +335,8 @@ En mode développeur, **Analyser** demande à Windows une nouvelle analyse Wi-Fi
 
 - Depuis Windows 11 24H2, cette liste compte comme une donnée de localisation. Windows peut demander l'accès à la position et, si **Autoriser les applications de bureau à accéder à votre position** est désactivé, ne renvoie aucune liste.
 - L'analyse ne change pas l'AFH : Auto n'évite toujours que le canal du PC lui-même (voir [Éviter les canaux Wi-Fi](usage#avoid-wifi) pour savoir pourquoi).
+
+En mode développeur, la fiche de l'appareil affiche aussi **Fabricant indiqué** : le fabricant que le casque indique. Il s'agit souvent du fabricant de sa puce Bluetooth plutôt que de la marque. Le journal l'enregistre à chaque connexion. En nous le signalant, vous aidez BlueCaster à reconnaître plus de casques.
 
 ### Combiné {#afh-blend}
 

@@ -91,6 +91,8 @@ On the **Codecs** tab, **Vendors** sets whether BlueCaster uses earbuds' own pro
 - Soundcore: when you choose LDAC, BlueCaster turns on the earbuds' LDAC setting. This hasn't been tried with real earbuds yet, so it works only in developer mode.
 - EarFun: when you choose LDAC or an aptX codec, BlueCaster changes the earbuds' codec setting to match. For earbuds that don't report EarFun as their maker, choose **Always**. This hasn't been tried with real earbuds yet, so it works only in developer mode.
 - Technics, Edifier, Audio-Technica and UGREEN: when you choose LDAC, BlueCaster turns on the headphones' LDAC setting. Only some Audio-Technica models support this. This hasn't been tried with real headphones yet, so it works only in developer mode.
+- FiiO receivers (BTR series): when you choose LDAC, aptX, aptX HD or AAC and the receiver doesn't offer it, BlueCaster adds that codec to the receiver's codec list. This is needed because FiiO Control turns off every codec that isn't ticked in the app. BlueCaster never turns a codec off. If the codec still doesn't appear, BlueCaster restores the earlier codec list. BlueCaster changes only the models it knows. This hasn't been tried with real receivers yet, so it works only in developer mode.
+- SoundPEATS, QCY and Moondrop: when you choose LDAC, BlueCaster turns on the earbuds' LDAC setting. BlueCaster can't recognize these earbuds by their maker, so **Auto** never changes them. Choose **Always** for the maker instead. BlueCaster then changes only earbuds that respond the way that maker's earbuds do. SoundPEATS earbuds are left alone while multipoint is on. For QCY, turn on LE Audio or hearing aids, because BlueCaster finds QCY earbuds over Bluetooth LE. This hasn't been tried with real earbuds yet, so it works only in developer mode.
 - Changes take effect when the next stream starts. While any setting is changed, a banner says so, and **Turn all off** resets them.
 - These settings are not used while developer mode is off.
 
@@ -344,6 +346,8 @@ In developer mode, **Scan** asks Windows for a fresh Wi-Fi scan, and draws each 
 
 - On Windows 11 24H2 and later, the list counts as location data. Windows may ask for location access, and with **Let desktop apps access your location** off, Windows returns no list.
 - The scan does not change AFH: Auto still avoids only the PC's own channel (see [Avoiding Wi-Fi channels](usage#avoid-wifi) for why).
+
+In developer mode, the device card also shows **Reported maker**: the maker that the headphones report. This is often the maker of their Bluetooth chip rather than the brand. The log records it on every connection. Include it when you report a problem, so BlueCaster can learn to recognize more headphones.
 
 ### Blend {#afh-blend}
 

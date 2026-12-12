@@ -321,8 +321,10 @@ pub const VENDORS: &[Vendor] = &[
 
 /// A maker whose app may hide codecs behind a setting, or turn them off
 /// while the headphones are connected to two devices: the hint when one of
-/// them falls back ([`app_hint`]). By the maker's id in the Device ID
-/// record only; headphones that give their chip's maker get no hint.
+/// them falls back ([`app_hint_for`]). By the maker's id in the Device ID
+/// record, or by a service only that maker's headphones list
+/// ([`HINT_SERVICES`]): headphones that give their chip's maker and list
+/// no such service get no hint.
 pub struct AppHint {
     /// (source, vendor id) as in [`Vendor::ids`]
     pub ids: &'static [(u16, u16)],
@@ -384,6 +386,38 @@ pub const APP_HINTS: &[AppHint] = &[
 /// The maker whose app may hide `codec` on headphones of this Device ID
 pub fn app_hint(d: DeviceId, codec: CodecKind) -> Option<&'static str> {
     APP_HINTS.iter().find(|h| h.ids.contains(&(d.source, d.vendor)) && h.codecs.contains(&codec)).map(|h| h.app)
+}
+
+/// Services only one maker's headphones list, with the [`AppHint::app`]
+/// they stand for. Many earbuds give their chip maker's default Device ID
+/// record (Bestechnic's on Nothing, Soundcore, realme and Redmi earbuds), so
+/// their own service is what tells their maker. Ending in `*`: a prefix.
+pub const HINT_SERVICES: &[(&str, &str)] = &[
+    (sony::SERVICE_V2, "Sony"),
+    (sony::SERVICE_V1, "Sony"),
+    (nothing::SERVICE, "Nothing"),
+    (soundcore::SERVICES, "Soundcore"),
+    (edifier::SERVICE, "Edifier"),
+    // Xiaomi's member service (0xFD2D), and its older one
+    ("0000fd2d-0000-1000-8000-00805f9b34fb", "Xiaomi"),
+    ("00001101-0000-1000-8000-008584d01810", "Xiaomi"),
+    // realme's company id as a 16-bit service
+    ("000008a4-0000-1000-8000-00805f9b34fb", "realme"),
+];
+
+/// The maker whose app may hide `codec` on headphones with these SDP
+/// records: by their Device ID, else by a service only that maker's
+/// headphones list ([`HINT_SERVICES`])
+pub fn app_hint_for(records: &[bt_host::SdpRecord], codec: CodecKind) -> Option<&'static str> {
+    if let Some(app) = bt_host::device_id(records).and_then(|d| app_hint(d, codec)) {
+        return Some(app);
+    }
+    let listed = |service: &str| records.iter().flat_map(|r| &r.classes).any(|c| service_matches(service, c));
+    HINT_SERVICES
+        .iter()
+        .filter(|(service, _)| listed(service))
+        .map(|&(_, app)| app)
+        .find(|&app| APP_HINTS.iter().any(|h| h.app == app && h.codecs.contains(&codec)))
 }
 
 /// A Device ID as a line of the log and of Diagnostics: "Sony (0x012D),
@@ -670,6 +704,58 @@ mod tests {
         assert_eq!(app_hint(id(1, 0x02B0), CodecKind::Ldac), None);
         assert_eq!(app_hint(id(2, 0x012D), CodecKind::Ldac), None);
         assert_eq!(app_hint(id(1, 0x027D), CodecKind::Ldac), None);
+    }
+
+    #[test]
+    fn hints_by_a_makers_own_service() {
+        let records = |classes: &[&str], id: Option<(u16, u16)>| {
+            let mut r = vec![bt_host::SdpRecord {
+                classes: classes.iter().map(|c| c.to_string()).collect(),
+                ..Default::default()
+            }];
+            if let Some((source, vendor)) = id {
+                r.push(bt_host::SdpRecord {
+                    device_id: Some(DeviceId { source, vendor, product: 0 }),
+                    ..Default::default()
+                });
+            }
+            r
+        };
+        // Bestechnic's default record, as on Nothing, Soundcore and realme
+        // earbuds: their own service tells the maker
+        let bes = Some((ID_SOURCE_BLUETOOTH, 0x02B0));
+        assert_eq!(app_hint_for(&records(&[nothing::SERVICE], bes), CodecKind::LhdcV5), Some("Nothing"));
+        assert_eq!(
+            app_hint_for(&records(&["0CF12D31-FAC3-4553-BD80-D6832E7B3957"], bes), CodecKind::Ldac),
+            Some("Soundcore")
+        );
+        assert_eq!(
+            app_hint_for(&records(&["0000FD2D-0000-1000-8000-00805F9B34FB"], None), CodecKind::Ldac),
+            Some("Xiaomi")
+        );
+        assert_eq!(
+            app_hint_for(&records(&["000008a4-0000-1000-8000-00805f9b34fb"], bes), CodecKind::LhdcV5),
+            Some("realme")
+        );
+        assert_eq!(app_hint_for(&records(&[sony::SERVICE_V1], None), CodecKind::Ldac), Some("Sony"));
+        // A codec that maker's app does not hide
+        assert_eq!(app_hint_for(&records(&[sony::SERVICE_V2], bes), CodecKind::LhdcV5), None);
+        // The Device ID comes first
+        assert_eq!(app_hint_for(&records(&[], Some((ID_SOURCE_USB, 0x054C))), CodecKind::Ldac), Some("Sony"));
+        // Services many makers' earbuds list tell nothing: Fast Pair's, the
+        // serial port, Qualcomm's GAIA, OPPO's (also on realme earbuds)
+        for shared in [
+            "df21fe2c-2515-4fdb-8886-f12c4d67927c",
+            "00001101-0000-1000-8000-00805f9b34fb",
+            "00001107-d102-11e1-9b23-00025b00a5a5",
+            oppo::OWN_SERVICE,
+        ] {
+            assert_eq!(app_hint_for(&records(&[shared], bes), CodecKind::Ldac), None, "{shared}");
+        }
+        // Each service's app has a hint
+        for (_, app) in HINT_SERVICES {
+            assert!(APP_HINTS.iter().any(|h| h.app == *app), "{app}");
+        }
     }
 
     #[test]

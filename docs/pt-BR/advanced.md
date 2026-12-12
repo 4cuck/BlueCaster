@@ -92,6 +92,8 @@ Na guia **Codecs**, em **Fabricantes**, você define se o BlueCaster usa os prot
 - Soundcore: ao escolher LDAC, o BlueCaster ativa a opção LDAC dos fones. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
 - EarFun: ao escolher LDAC ou um codec aptX, o BlueCaster ajusta a configuração de codec dos fones de acordo. Para fones que não se identificam como da EarFun, escolha **Sempre**. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
 - Technics, Edifier, Audio-Technica e UGREEN: ao escolher LDAC, o BlueCaster ativa a opção LDAC dos fones. Da Audio-Technica, só alguns modelos são compatíveis. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
+- Receptores FiiO (série BTR): ao escolher LDAC, aptX, aptX HD ou AAC, se o receptor não oferecer esse codec, o BlueCaster ativa o codec no receptor. O FiiO Control desativa todos os codecs que não estão marcados. O BlueCaster nunca desativa um codec. Se o codec continuar sem aparecer, o BlueCaster restaura a lista de codecs anterior. Só os modelos que o BlueCaster conhece são alterados. Isso ainda não foi testado com receptores reais, por isso só funciona no modo de desenvolvedor.
+- SoundPEATS, QCY e Moondrop: ao escolher LDAC, o BlueCaster ativa a opção LDAC dos fones. O BlueCaster não consegue reconhecer esses fones pelo fabricante, então o **Automático** nunca aplica essa opção. Em vez disso, escolha **Sempre** para esse fabricante. Assim, o BlueCaster só altera fones que respondem como os desse fabricante e não mexe nos outros dispositivos. Nos fones SoundPEATS, nada é alterado enquanto o multipoint estiver ativado. Para QCY, o LE Audio ou os aparelhos auditivos precisam estar ativados, porque o BlueCaster encontra os fones QCY pelo Bluetooth LE. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
 - As alterações entram em vigor quando a próxima transmissão começa. Enquanto alguma configuração estiver alterada, a tela mostra um aviso, e **Desativar tudo** redefine todas.
 - Essas configurações não são usadas enquanto o modo de desenvolvedor estiver desativado.
 
@@ -333,6 +335,8 @@ No modo de desenvolvedor, **Buscar** pede ao Windows uma nova busca de redes Wi-
 
 - No Windows 11 24H2 e posterior, a lista conta como dados de localização. O Windows pode pedir acesso à localização e, com **Permitir que aplicativos da área de trabalho acessem sua localização** desativado, o Windows não retorna nenhuma lista.
 - A busca não altera o AFH: o modo Automático continua evitando apenas o canal do próprio PC (consulte [Evitar canais Wi-Fi](usage#avoid-wifi) para entender o motivo).
+
+No modo de desenvolvedor, o cartão do dispositivo também mostra **Fabricante informado**: o fabricante que os fones informam. Muitas vezes é o fabricante do chip Bluetooth, e não a marca. O registro anota esse fabricante a cada conexão. Se você nos enviar esse fabricante, o BlueCaster poderá reconhecer mais fones.
 
 ### Combinado {#afh-blend}
 

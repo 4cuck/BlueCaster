@@ -92,6 +92,8 @@ Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başla
 - Soundcore: LDAC'ı seçtiğinizde BlueCaster kulaklığın LDAC ayarını açar. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
 - EarFun: LDAC'ı veya bir aptX codec'ini seçtiğinizde BlueCaster kulak içi kulaklığın codec ayarını buna göre değiştirir. Üreticisi olarak EarFun'ı bildirmeyen kulak içi kulaklıklar için **Her zaman**'ı seçin. Bu henüz gerçek kulak içi kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
 - Technics, Edifier, Audio-Technica ve UGREEN: LDAC'ı seçtiğinizde BlueCaster kulaklığın LDAC ayarını açar. Audio-Technica'da yalnızca bazı modeller desteklenir. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
+- FiiO alıcıları (BTR serisi): LDAC, aptX, aptX HD veya AAC'yi seçtiğinizde alıcı bu codec'i sunmuyorsa BlueCaster codec'i alıcıda açar. FiiO Control, işaretlenmemiş her codec'i kapatır. BlueCaster hiçbir codec'i kapatmaz. Codec yine de görünmezse BlueCaster önceki codec listesini geri yükler. Yalnızca BlueCaster'ın tanıdığı modeller değiştirilir. Bu henüz gerçek alıcılarla denenmediği için yalnızca geliştirici modunda çalışır.
+- SoundPEATS, QCY ve Moondrop: LDAC'ı seçtiğinizde BlueCaster kulak içi kulaklığın LDAC ayarını açar. BlueCaster bu kulak içi kulaklıkları üreticisine göre tanıyamaz, bu nedenle **Otomatik** bunu hiçbir zaman kullanmaz. Bunun yerine o üretici için **Her zaman**'ı seçin. BlueCaster bu durumda yalnızca o üreticinin kulaklıkları gibi yanıt veren kulak içi kulaklıkları değiştirir, diğer cihazlara dokunmaz. SoundPEATS kulak içi kulaklıklarda Multipoint açıkken hiçbir şey değiştirilmez. QCY için LE Audio veya işitme cihazları açık olmalıdır, çünkü BlueCaster QCY kulak içi kulaklıklarını Bluetooth LE üzerinden bulur. Bu henüz gerçek kulak içi kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
 - Değişiklikler bir sonraki akış başladığında etkinleşir. Değiştirilmiş bir ayar olduğu sürece bunu bildiren bir başlık görünür; **Tümünü kapat** ayarları sıfırlar.
 - Geliştirici modu kapalıyken bu ayarlar kullanılmaz.
 
@@ -333,6 +335,8 @@ Geliştirici modunda **Tara**, Windows'tan yeni bir Wi-Fi taraması ister ve her
 
 - Windows 11 24H2 ve sonraki sürümlerde bu liste konum verisi sayılır. Windows konum erişimi isteyebilir. **Masaüstü uygulamalarının konumunuza erişmesine izin ver** kapalıysa Windows liste döndürmez.
 - Tarama AFH'yi değiştirmez: Otomatik yine yalnızca bilgisayarın kendi kanalından kaçınır (nedeni için bkz. [Wi-Fi kanallarından kaçınma](usage#avoid-wifi)).
+
+Geliştirici modunda cihaz kartı ayrıca **Bildirilen üretici** satırını gösterir: kulaklığın bildirdiği üretici. Bu genellikle markanın değil, kulaklığın Bluetooth yongasının üreticisidir. Günlük bu üreticiyi her bağlantıda kaydeder. Bize bildirirseniz BlueCaster daha fazla kulaklığı tanıyabilir.
 
 ### Birleşik mod {#afh-blend}
 
