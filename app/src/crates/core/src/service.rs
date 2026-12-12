@@ -2343,7 +2343,8 @@ fn apply_dev_overrides(settings: &Settings) {
     bt_host::set_buffer_trim(debug.le_buffer_trim);
     bt_host::set_send_lead(debug.le_send_lead);
     bt_host::set_realign_off(debug.le_realign_off);
-    bt_host::set_fast_realign(settings.le_fast_realign);
+    // Developer > Debug like the switch above: on outside developer mode
+    bt_host::set_fast_realign(!settings.debug_mode || settings.le_fast_realign);
     bt_host::set_mic_game_any_chip(debug.le_mic_game_any_chip);
     // Game Mode (vendor codec, experimental): only with its encoder built in
     bt_host::set_game_mode(cfg!(feature = "le-game-codec") && debug.le_game_mode);

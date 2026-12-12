@@ -2277,7 +2277,7 @@ pub struct Settings {
     #[serde(default)]
     pub le_audio_low_latency: bool,
     /// Check stereo timing more often for all LC3 unicast streams.
-    #[serde(default)]
+    #[serde(default = "yes")]
     pub le_fast_realign: bool,
     /// Codecs > "Auto-select the codec with the highest quality", for every
     /// device (on by default): on, every A2DP profile streams as Auto; off,
@@ -5253,7 +5253,11 @@ mod tests {
             "bt_chip_fw_stem": "", "afh": "auto", "remote_sink": ""}))
         .unwrap();
         assert!(!settings.le_audio_experimental && !settings.le_audio_low_latency);
+        assert!(settings.le_fast_realign);
         assert!(settings.volume_sync);
+        let off = Settings { le_fast_realign: false, ..settings.clone() };
+        let off = serde_json::from_value::<Settings>(serde_json::to_value(&off).unwrap()).unwrap();
+        assert!(!off.le_fast_realign);
         let on = Settings { le_audio_experimental: true, le_audio_low_latency: true, volume_sync: false, ..settings };
         assert_eq!(serde_json::from_value::<Settings>(serde_json::to_value(&on).unwrap()).unwrap(), on);
 

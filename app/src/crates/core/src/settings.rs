@@ -627,7 +627,7 @@ impl Default for Settings {
             hearing_aids: false,
             adapter_filter: true,
             le_audio_low_latency: false,
-            le_fast_realign: false,
+            le_fast_realign: true,
             auto_codec: true,
             max_media_payload: None,
             other: BTreeMap::new(),
@@ -1228,6 +1228,17 @@ mod tests {
         // A saved choice stays
         let s: Settings = serde_json::from_str(r#"{"include_prereleases":false}"#).unwrap();
         assert!(!s.include_prereleases);
+    }
+
+    #[test]
+    fn le_fast_realign_defaults_on_and_an_explicit_off_round_trips() {
+        assert!(Settings::default().le_fast_realign);
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().le_fast_realign);
+
+        let off = Settings { le_fast_realign: false, ..Settings::default() };
+        let saved = serde_json::to_string(&off).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert!(!loaded.le_fast_realign);
     }
 
     #[test]

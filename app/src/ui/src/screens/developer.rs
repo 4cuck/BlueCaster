@@ -1482,6 +1482,16 @@ fn debug_sections() -> Vec<Section> {
                     |s| !s.dev_debug.le_realign_off,
                     |s, v| s.dev_debug.le_realign_off = !v,
                 ),
+                Row::Switch(
+                    FeatureSwitch {
+                        id: "lc3-fast-realign",
+                        label: "ui.codecs.fast_realign",
+                        hint: Some("ui.codecs.fast_realign_hint"),
+                        get: |s| s.le_fast_realign,
+                        set: |s, v| s.le_fast_realign = v,
+                    },
+                    |s| s.dev_debug.le_realign_off,
+                ),
                 switch(
                     "dev-le-mic-retry",
                     "ui.dev.le_mic_retry_same_link",

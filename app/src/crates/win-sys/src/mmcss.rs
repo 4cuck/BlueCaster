@@ -7,7 +7,10 @@
 //! reverts on the same thread when it is dropped.
 
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW};
+use windows::Win32::System::Threading::{
+    AVRT_PRIORITY_CRITICAL, AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority,
+    GetCurrentThreadId,
+};
 use windows::core::PCWSTR;
 
 /// MMCSS task names (keys under HKLM\...\Multimedia\SystemProfile\Tasks)
@@ -52,6 +55,18 @@ impl MmcssGuard {
             unsafe { AvSetMmThreadCharacteristicsW(PCWSTR(name.as_ptr()), &mut task_index) }.inspect_err(|e| {
                 tracing::debug!("MMCSS: registering {:?} as \"{}\" failed: {e}", thread_name(), task.name())
             })?;
+        if task == MmcssTask::ProAudio {
+            // SAFETY: this thread owns the live MMCSS registration. Keep
+            // the task's normal scheduling if the priority request fails.
+            match unsafe { AvSetMmThreadPriority(handle, AVRT_PRIORITY_CRITICAL) } {
+                Ok(()) => {
+                    // SAFETY: querying the calling thread requires no handle.
+                    let tid = unsafe { GetCurrentThreadId() };
+                    tracing::info!("MMCSS Pro Audio Critical: {} (thread {tid})", thread_name());
+                }
+                Err(e) => tracing::warn!("MMCSS: cannot raise {} to Critical: {e}", thread_name()),
+            }
+        }
         tracing::debug!("MMCSS: {:?} registered as \"{}\", task index {task_index}", thread_name(), task.name());
         Ok(MmcssGuard { handle, task_index })
     }
@@ -89,6 +104,17 @@ mod tests {
         // means the service is stopped, which is not this code's fault.
         match MmcssGuard::register(MmcssTask::Audio) {
             Ok(guard) => drop(guard),
+            Err(e) => eprintln!("MMCSS unavailable: {e}"),
+        }
+    }
+
+    #[test]
+    fn register_and_revert_pro_audio() {
+        match MmcssGuard::register(MmcssTask::ProAudio) {
+            Ok(guard) => {
+                assert_ne!(guard.task_index(), 0);
+                drop(guard);
+            }
             Err(e) => eprintln!("MMCSS unavailable: {e}"),
         }
     }
