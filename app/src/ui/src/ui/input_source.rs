@@ -69,7 +69,7 @@ pub enum InputPart {
     /// Its label, the microphone's output, mode and Default switch, the
     /// note under them
     Source,
-    /// Microphone adjustments
+    /// Microphone adjustments, and which earbud's microphone (LE Audio)
     Processing,
 }
 
@@ -290,14 +290,16 @@ impl Render for InputSource {
             InputPart::Processing => {
                 // Its text in line with the lines above it (the line pads
                 // its own text for its hover), inside the half
-                return div().flex().mx(-theme::S2).child(mic_processing_row(
-                    "mic-processing",
-                    &processing,
-                    off,
-                    source,
-                    on_change,
-                    cx,
-                ));
+                // The earbud under it, as "More settings" is under the
+                // equalizer on the output's side
+                let side = super::le_channels::mic_side_field(&self.props.device, busy || off, cx);
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::S1)
+                    .mx(-theme::S2)
+                    .child(mic_processing_row("mic-processing", &processing, off, source, on_change, cx))
+                    .children(side);
             }
         }
         div()

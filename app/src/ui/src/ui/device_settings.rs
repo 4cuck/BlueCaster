@@ -421,18 +421,10 @@ impl Render for DeviceSettings {
                     )
                     .children(default_out),
             );
-        // What the capture source does, in line with its label (each line of
-        // the text a part of its own: no separator to get wrong in a language)
+        // What the capture source does, under its label
         let about = capture_hint(&mode);
-        let head = div()
-            .flex()
-            .flex_wrap()
-            .items_baseline()
-            .gap_x(theme::S3)
-            .child(div().child(super::text(t("capture.mode"))))
-            .children(
-                about.split('\n').map(str::trim).filter(|l| !l.is_empty()).map(|l| super::hint(l.to_owned(), cx)),
-            );
+        let about: Vec<&str> = about.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
+        let head = super::label_hint(t("capture.mode"), about.join(" "), cx);
         // Output on the left, input on the right, line by line, so that the
         // two halves of a line are as high; one under the other where the
         // page has no room for both (the navigation opened in a narrow
@@ -490,6 +482,8 @@ impl Render for DeviceSettings {
             .flex()
             .flex_col()
             .gap(theme::S1)
+            // Their text in line with the part above, as on the input side
+            .mx(-theme::S2)
             .child(super::media_eq::media_eq_line(&self.device, cx))
             .child(super::le_channels::channels_line(&self.device, cx));
         let [input_source, processing] = self.input.clone();

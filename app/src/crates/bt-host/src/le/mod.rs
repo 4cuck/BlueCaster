@@ -154,6 +154,8 @@ pub struct LeRequest {
     /// The microphone's sampling rate chosen (Hz, `--mic-rate`); None:
     /// Auto. One the headphones do not allow falls back to Auto's.
     pub mic_rate: Option<u32>,
+    /// The earbud whose microphone is used (the profile's `le_mic_side`)
+    pub mic_side: le_audio::plan::MicSide,
 }
 
 pub use le_audio::broadcast::{BroadcastLatency, BroadcastLayout, SingleMode};

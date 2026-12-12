@@ -914,6 +914,14 @@ pub struct LeStreamInfo {
     /// older core
     #[serde(default)]
     pub codec_delay_us: u32,
+    /// The shift between the channels set for this stream
+    /// (stream.set_channel_shift), us: positive, the left one later. 0
+    /// again for the next stream
+    #[serde(default)]
+    pub channel_shift_us: i32,
+    /// Both channels play the mix of the two (stream.set_mono)
+    #[serde(default)]
+    pub mono: bool,
 }
 
 /// The audio source of a stream
@@ -1570,6 +1578,10 @@ pub struct Profile {
     /// (Hz). No longer used. The core saves 0.
     #[serde(default)]
     pub mic_rate: u32,
+    /// LE Audio earbuds: the one whose microphone is used: "left" | "right";
+    /// "" = auto
+    #[serde(default)]
+    pub le_mic_side: String,
     /// The headset microphone's processing (all off by default); a change
     /// applies to the running microphone in place
     #[serde(default)]
@@ -1968,6 +1980,10 @@ pub struct DevDebug {
     /// default ([`LE_GAME_FLUSH_TIMEOUT_DEFAULT`])
     #[serde(default)]
     pub le_game_flush_timeout: u8,
+    /// Game Mode's presentation delay in ms, kept within what the
+    /// headphones take; 0: the preset's (10 ms, 13 for true wireless)
+    #[serde(default)]
+    pub le_game_presentation_ms: u8,
 }
 
 /// Game Mode's flush timeout when [`DevDebug::le_game_flush_timeout`] is 0,
@@ -3247,6 +3263,19 @@ pub enum Method {
     /// "stream_resync".
     #[serde(rename = "stream.resync")]
     StreamResync,
+    /// Delays one channel of the LE Audio stream to a device that plays, by
+    /// `shift_us` (positive: the left one, negative: the right one, at most
+    /// 100 ms): earbuds that play out of step, corrected by ear. Not saved:
+    /// 0 again when the stream is set up anew. -> number: the shift in
+    /// force. Error stream.not_streaming when no such stream streams.
+    #[serde(rename = "stream.set_channel_shift")]
+    StreamSetChannelShift { shift_us: i32 },
+    /// The LE Audio stream to a device that plays: both channels play the
+    /// mix of the two, so the centre is easy to hear while the shift is
+    /// set. Not saved: off again with the next connection. -> null. Error
+    /// as stream.set_channel_shift.
+    #[serde(rename = "stream.set_mono")]
+    StreamSetMono { mono: bool },
     /// -> Device[] (also as an event). `seconds` from 3 to
     /// [`MAX_SCAN_SECONDS`] (the setup looks until a device is added)
     #[serde(rename = "device.scan")]
@@ -5276,6 +5305,8 @@ mod tests {
                 summary: "LC3 48 kHz 10 ms 120 octets (96 kbps/ch), 2 ch over 2 CIS, 48_4_2".into(),
                 presentation_delay_us: 40000,
                 codec_delay_us: 12500,
+                channel_shift_us: -300,
+                mono: true,
             }),
             ..info
         };

@@ -5,7 +5,10 @@
 //! profile (`le_swap_channels`, `le_alone_channel`); a stream of it takes a
 //! change in place, from the next frame.
 
-use gpui_kit::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, div};
+use gpui_kit::{
+    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, div,
+};
 use ipc::{Device, Profile};
 use ui_model::i18n::t;
 use ui_model::profile::{AudioEntry, audio_entries, device_key, dual_mode_on, twin_of};
@@ -57,6 +60,77 @@ impl AloneChannel {
             AloneChannel::Mono => "ui.profile.le_alone_mono",
         })
     }
+}
+
+/// The earbud whose microphone is used, as `le_mic_side` keeps it
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicSide {
+    Auto,
+    Left,
+    Right,
+}
+
+impl MicSide {
+    pub const ALL: [MicSide; 3] = [MicSide::Auto, MicSide::Left, MicSide::Right];
+
+    /// The profile's choice: "" and anything unknown are Auto, as the core
+    /// reads them
+    pub fn of(p: Option<&Profile>) -> MicSide {
+        match p.map(|p| p.le_mic_side.as_str()) {
+            Some("left") => MicSide::Left,
+            Some("right") => MicSide::Right,
+            _ => MicSide::Auto,
+        }
+    }
+
+    /// As saved: Auto, the default, as none
+    pub fn saved(self) -> &'static str {
+        match self {
+            MicSide::Auto => "",
+            MicSide::Left => "left",
+            MicSide::Right => "right",
+        }
+    }
+
+    fn label(self) -> String {
+        t(match self {
+            MicSide::Auto => "ui.mic_side_auto",
+            MicSide::Left => "ui.mic_side_left",
+            MicSide::Right => "ui.mic_side_right",
+        })
+    }
+}
+
+/// Audio Devices: which earbud's microphone is used, under the microphone's
+/// adjustments (LE Audio only; in Both modes the LE Audio side's). Headphones
+/// with one microphone play on as before.
+pub fn mic_side_field(device: &Device, disabled: bool, cx: &App) -> Option<AnyElement> {
+    let le = if device.le_audio { Some(device.clone()) } else { other_side(device, cx) };
+    let le = le.filter(|d| d.le_audio && !d.hearing_aid)?;
+    let key = device_key(&le.address, true);
+    let side = MicSide::of(entry_of(&key, cx)?.profile.as_ref());
+    let choices = MicSide::ALL.iter().map(|&c| Choice::new(c, c.label()).disabled(disabled)).collect();
+    // One line, the choice under its label when narrow; what it is for as
+    // a tooltip, so that the card stays low
+    Some(
+        div()
+            .id("mic-side-row")
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(theme::S2)
+            // As a nav_line, which it stands under
+            .px(theme::S2)
+            .min_h(gpui_kit::px(40.))
+            .tooltip(super::stream::tip(t("ui.mic_side_hint")))
+            .child(t("ui.mic_side"))
+            .child(super::segmented("mic-side", &side, choices, move |v: &MicSide, _, cx| {
+                let v = *v;
+                save(&key, move |p| p.le_mic_side = v.saved().to_owned(), cx);
+            }))
+            .into_any_element(),
+    )
 }
 
 fn entry_of(key: &str, cx: &App) -> Option<AudioEntry> {
@@ -188,6 +262,19 @@ mod tests {
         p.le_alone_channel = "both".into();
         assert_eq!(AloneChannel::of(Some(&p)), AloneChannel::Mono);
         assert_eq!(AloneChannel::Mono.saved(), "");
+    }
+
+    #[test]
+    fn an_unknown_microphone_side_is_auto_and_auto_is_saved_as_none() {
+        let mut p = ui_model::profile::new_profile();
+        assert_eq!(MicSide::of(None), MicSide::Auto);
+        for c in MicSide::ALL {
+            p.le_mic_side = c.saved().to_owned();
+            assert_eq!(MicSide::of(Some(&p)), c);
+        }
+        p.le_mic_side = "both".into();
+        assert_eq!(MicSide::of(Some(&p)), MicSide::Auto);
+        assert_eq!(MicSide::Auto.saved(), "");
     }
 
     const ADDR: &str = "0A:00:00:00:00:02";

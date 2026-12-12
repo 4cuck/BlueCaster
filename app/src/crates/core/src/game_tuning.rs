@@ -19,6 +19,11 @@
 //! "mic_dump": true (or "microphone": true, as before) records its SDUs
 //! raw into the logs folder (game-mic-*.bin); "mic_octets": octets per SDU
 //! (default 50 at 6.25 ms, 40 at 5 ms).
+//!
+//! For every LE Audio codec, to find out how far apart the earbuds of a
+//! headset play: "mic_own_cis": true puts the microphone on a CIS of its own
+//! instead of one with playback (from the next stream on); "left_delay_ms" /
+//! "right_delay_ms": that channel later by so much (0 to 60, at once).
 
 use std::path::Path;
 use std::sync::Once;
@@ -34,6 +39,9 @@ struct Tuning {
     microphone: Option<bool>,
     mic_dump: bool,
     mic_octets: u16,
+    mic_own_cis: bool,
+    left_delay_ms: f32,
+    right_delay_ms: f32,
 }
 
 /// The file in the configuration folder (logged by this name only: the
@@ -102,6 +110,16 @@ fn apply(path: &Path, exists: bool) {
     let filters = pick(&tuning.filters, "measured", "fitted");
     pipeline::set_game_tuning(quantiser == "floor", filters == "fitted");
     tracing::info!("Game Mode encoder: quantiser {quantiser}, filters {filters} (game_codec.json)");
+    le_audio::plan::set_own_mic_cis(tuning.mic_own_cis);
+    // NaN and negative values: 0
+    let us = |ms: f32| (ms.max(0.0) * 1000.0) as u32;
+    pipeline::le::set_side_delay(us(tuning.left_delay_ms), us(tuning.right_delay_ms));
+    tracing::info!(
+        "LE Audio: microphone on a CIS of its own {}, left {} ms and right {} ms later (game_codec.json)",
+        tuning.mic_own_cis,
+        tuning.left_delay_ms,
+        tuning.right_delay_ms
+    );
     let mic = tuning.microphone != Some(false);
     let dump = mic && (tuning.mic_dump || tuning.microphone == Some(true));
     bt_host::set_game_mic(mic, tuning.mic_octets);

@@ -698,6 +698,7 @@ pub(crate) fn stream_request(le: &LeRequest) -> (LeStreamRequest, bool) {
     }
     request.conversational = le.headset_mic == bt_host::HeadsetMic::On;
     request.source_rate = le.mic_rate;
+    request.source_side = le.mic_side;
     // The profile's choice (or --le-low-latency); a preset chosen wins
     let low_latency = le.low_latency && le.preset.is_none() && preferred.is_none();
     (request, low_latency)
@@ -714,6 +715,7 @@ pub(crate) fn take_codec_choice(le: &mut LeRequest, next: &LeRequest) {
     le.preferred_call_preset = next.preferred_call_preset.clone();
     le.call_game = next.call_game;
     le.preferred_mic_preset = next.preferred_mic_preset.clone();
+    le.mic_side = next.mic_side;
 }
 
 /// How long nobody must record (after [`crate::voice::AutoWatch`]'s own
@@ -951,6 +953,12 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     let mic_live = std::cell::Cell::new(asks.borrow().0.conversational);
     // `skip`: members of the set on their way off, left out (they join later)
     let connect_and_stream = |how: SetUp, skip: &[[u8; 6]]| -> Result<LeStreamStarted, Msg> {
+        // The earbuds start anew: the shift set by ear was the last stream's.
+        // Mono, the help for setting it, stays until the next connection
+        pipeline::le::set_channel_shift(0);
+        if how == SetUp::First {
+            pipeline::le::set_mono(false);
+        }
         // (a rejoin keeps the status "earbud back" its caller shows)
         if how != SetUp::Rejoin {
             inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
@@ -1054,6 +1062,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     // member back failed to join, or all of it again): nothing is looked
     // for or connected
     let stream_to = |ids: Vec<LeDeviceId>| -> Result<LeStreamStarted, Msg> {
+        pipeline::le::set_channel_shift(0);
         host.le_set_member_wait(Some(Duration::ZERO));
         let mut asked = ask(mic_live.get() && !mic_refused.get());
         let mut r = host.le_start_stream(ids.clone(), asked.clone(), &le_silence_set);

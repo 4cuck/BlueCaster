@@ -277,6 +277,7 @@ pub(crate) mod mock {
             mic_default_input: true,
             voice_codec: String::new(),
             mic_rate: 0,
+            le_mic_side: String::new(),
             mic_processing: MicProcessing::default(),
             sbc_bitpool: 0,
             sbcxq_bitpool: 0,
