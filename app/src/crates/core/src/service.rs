@@ -46,11 +46,10 @@ const SCAN_END_WAIT: Duration = Duration::from_secs(5);
 /// ... once the LE core is ready (HCI works, so at once or a moment later)
 const LE_SCAN_READY_WAIT: Duration = Duration::from_secs(1);
 
-/// Prefer fixed real-time scheduling where available, otherwise use MMCSS.
+/// MMCSS "Pro Audio" for the calling thread (the priority hooks). Said in
+/// the log either way: a thread that runs without it is one place a
+/// stutter can come from (issue #84).
 fn pro_audio(thread: &str) -> Box<dyn std::any::Any> {
-    if let Some(guard) = win_sys::mmcss::TimeCritical::acquire(thread) {
-        return Box::new(guard);
-    }
     let guard = match win_sys::mmcss::MmcssGuard::register(win_sys::mmcss::MmcssTask::ProAudio) {
         Ok(g) => {
             tracing::info!("{thread}: MMCSS Pro Audio (task {})", g.task_index());
@@ -2344,7 +2343,8 @@ fn apply_dev_overrides(settings: &Settings) {
     bt_host::set_buffer_trim(debug.le_buffer_trim);
     bt_host::set_send_lead(debug.le_send_lead);
     bt_host::set_realign_off(debug.le_realign_off);
-    bt_host::set_fast_realign(settings.le_fast_realign);
+    // Developer > Debug like the switch above: on outside developer mode
+    bt_host::set_fast_realign(!settings.debug_mode || settings.le_fast_realign);
     bt_host::set_mic_game_any_chip(debug.le_mic_game_any_chip);
     // Game Mode (vendor codec, experimental): only with its encoder built in
     bt_host::set_game_mode(cfg!(feature = "le-game-codec") && debug.le_game_mode);

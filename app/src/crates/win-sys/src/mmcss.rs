@@ -9,49 +9,9 @@
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Threading::{
     AVRT_PRIORITY_CRITICAL, AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority,
-    GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, GetPriorityClass, GetThreadPriority,
-    REALTIME_PRIORITY_CLASS, SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_TIME_CRITICAL,
+    GetCurrentThreadId,
 };
 use windows::core::PCWSTR;
-
-/// A fixed priority for audio workers in a real-time process. The
-/// pseudo-handle is valid only on the calling thread, so this guard is !Send.
-pub struct TimeCritical {
-    thread: HANDLE,
-    previous: THREAD_PRIORITY,
-}
-
-impl TimeCritical {
-    pub fn acquire(role: &str) -> Option<Self> {
-        // SAFETY: these pseudo-handles refer to the caller and are never closed.
-        let (class, thread, tid) =
-            unsafe { (GetPriorityClass(GetCurrentProcess()), GetCurrentThread(), GetCurrentThreadId()) };
-        if class != REALTIME_PRIORITY_CLASS.0 {
-            return None;
-        }
-        // SAFETY: the pseudo-handle is used on the calling thread.
-        let previous = unsafe { GetThreadPriority(thread) };
-        if previous == i32::MAX {
-            return None;
-        }
-        // SAFETY: the calling thread owns its priority for the worker lifetime.
-        if let Err(e) = unsafe { SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL) } {
-            tracing::warn!("{role}: cannot set TimeCritical: {e}");
-            return None;
-        }
-        tracing::info!("{role}: TimeCritical (thread {tid})");
-        Some(Self { thread, previous: THREAD_PRIORITY(previous) })
-    }
-}
-
-impl Drop for TimeCritical {
-    fn drop(&mut self) {
-        // SAFETY: the guard stays on the thread whose priority it saved.
-        if let Err(e) = unsafe { SetThreadPriority(self.thread, self.previous) } {
-            tracing::warn!("Cannot restore audio thread priority: {e}");
-        }
-    }
-}
 
 /// MMCSS task names (keys under HKLM\...\Multimedia\SystemProfile\Tasks)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

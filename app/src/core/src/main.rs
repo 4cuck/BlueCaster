@@ -116,7 +116,6 @@ fn main() {
     // read after Windows started takes a while; the kept list of the
     // store's USB INFs shortens it while the store is unchanged)
     if !cli_mode {
-        win_sys::process::raise_process_priority(win_sys::process::Priority::RealTime);
         bt_host::driver_package::set_kept_file(bluecaster_core::paths::driver_packages_file(&config));
         bt_host::driver_package::start_reading();
     }

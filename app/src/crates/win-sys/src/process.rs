@@ -19,47 +19,6 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR, s, w};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Priority {
-    AboveNormal,
-    RealTime,
-}
-
-/// Request a process class and verify what Windows granted.
-/// An unprivileged request for RealTime may succeed at High instead.
-pub fn raise_process_priority(priority: Priority) {
-    use windows::Win32::System::Threading::{
-        ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, HIGH_PRIORITY_CLASS, REALTIME_PRIORITY_CLASS,
-        SetPriorityClass,
-    };
-
-    // SAFETY: the pseudo-handle refers to this process for its lifetime.
-    let process = unsafe { GetCurrentProcess() };
-    let classes: &[_] = match priority {
-        Priority::AboveNormal => &[(ABOVE_NORMAL_PRIORITY_CLASS, "AboveNormal")],
-        Priority::RealTime => &[(REALTIME_PRIORITY_CLASS, "RealTime"), (HIGH_PRIORITY_CLASS, "High")],
-    };
-    for &(class, name) in classes {
-        // SAFETY: all classes are valid for the current process.
-        if let Err(e) = unsafe { SetPriorityClass(process, class) } {
-            tracing::warn!("Cannot set process priority to {name}: {e}");
-            continue;
-        }
-        // SAFETY: the current process can query its own priority class.
-        match unsafe { GetPriorityClass(process) } {
-            value if value == class.0 => {
-                tracing::info!("Process priority: {name}");
-                return;
-            }
-            value if priority == Priority::RealTime && value == HIGH_PRIORITY_CLASS.0 => {
-                tracing::warn!("RealTime unavailable, using High process priority");
-                return;
-            }
-            value => tracing::warn!("Requested {name} process priority, Windows reported {value:#x}"),
-        }
-    }
-}
-
 /// One running process, from a Toolhelp snapshot
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessEntry {

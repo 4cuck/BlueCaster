@@ -62,7 +62,6 @@ fn main() {
     }
     tracing::info!("bluecaster {} starting ({launch:?})", host::VERSION);
     if primary.is_some() {
-        win_sys::process::raise_process_priority(win_sys::process::Priority::AboveNormal);
         ui_host::webview_data::remove_in_background(&single_instance::identifier());
     }
     let launches = primary.as_mut().and_then(|p| p.launches());
