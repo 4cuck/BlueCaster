@@ -1887,7 +1887,7 @@ pub fn link_totals(s: &LinkStats) -> (LinkTotals, LinkTotals, u32) {
 /// The remote device's chip of the A2DP link (None before its controller
 /// answered)
 pub fn remote_chip(d: &bt_host::LinkDetails) -> Option<ipc::RemoteChip> {
-    if d.remote_version.is_none() && d.remote_features.is_none() {
+    if d.remote_version.is_none() && d.remote_features.is_none() && d.device_id.is_none() {
         return None;
     }
     let v = d.remote_version;
@@ -1908,6 +1908,7 @@ pub fn remote_chip(d: &bt_host::LinkDetails) -> Option<ipc::RemoteChip> {
             edr_five_slot: f.edr_five_slot(),
             largest_packet: bt_host::link_details::best_packet(&f).to_owned(),
         }),
+        device_id: d.device_id.map(bluecaster_core::vendor::device_id_text),
     })
 }
 
@@ -8867,6 +8868,12 @@ mod tests {
         assert!(chip.features.is_none());
         d.remote_features = Some(bt_host::RemoteFeatures([0x03, 0, 0, 0x02, 0x80, 0x01, 0, 0]));
         assert_eq!(remote_chip(&d).unwrap().features.unwrap().largest_packet, "2-DH5");
+        // The maker its Device ID record gives, once read
+        assert_eq!(remote_chip(&d).unwrap().device_id, None);
+        d.device_id = Some(bt_host::DeviceId { source: 1, vendor: 0x0094, product: 0x0107 });
+        assert_eq!(remote_chip(&d).unwrap().device_id.as_deref(), Some("Airoha (0x0094), product 0x0107"));
+        let only_id = bt_host::LinkDetails { device_id: d.device_id, ..Default::default() };
+        assert!(remote_chip(&only_id).is_some_and(|c| c.company.is_none() && c.device_id.is_some()));
         d.central = Some(true);
         d.mode = Some(bt_host::LinkMode::Sniff);
         d.sniff_interval_slots = Some(80);

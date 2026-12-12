@@ -1259,6 +1259,7 @@
   "ui.diag.chip_version": "Bluetooth sürümü",
   "ui.diag.chip_packet": "En hızlı paket türü",
   "ui.diag.chip_packet_value": "%s (%u Mbps)",
+  "ui.diag.device_id": "Bildirilen üretici",
   "ui.diag.role": "Rol",
   "ui.diag.role_central": "Merkezi",
   "ui.diag.role_peripheral": "Çevre birimi",

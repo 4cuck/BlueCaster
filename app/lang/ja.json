@@ -1259,6 +1259,7 @@
   "ui.diag.chip_version": "Bluetooth バージョン",
   "ui.diag.chip_packet": "最速のパケット形式",
   "ui.diag.chip_packet_value": "%s（%u Mbps）",
+  "ui.diag.device_id": "機器が示すメーカー",
   "ui.diag.role": "ロール",
   "ui.diag.role_central": "セントラル",
   "ui.diag.role_peripheral": "ペリフェラル",

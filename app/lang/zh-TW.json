@@ -1259,6 +1259,7 @@
   "ui.diag.chip_version": "藍牙版本",
   "ui.diag.chip_packet": "最快的封包類型",
   "ui.diag.chip_packet_value": "%s（%u Mbps）",
+  "ui.diag.device_id": "裝置回報的製造商",
   "ui.diag.role": "角色",
   "ui.diag.role_central": "中央裝置",
   "ui.diag.role_peripheral": "周邊裝置",

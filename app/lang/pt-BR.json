@@ -1259,6 +1259,7 @@
   "ui.diag.chip_version": "Versão do Bluetooth",
   "ui.diag.chip_packet": "Tipo de pacote mais rápido",
   "ui.diag.chip_packet_value": "%s (%u Mbps)",
+  "ui.diag.device_id": "Fabricante informado",
   "ui.diag.role": "Função",
   "ui.diag.role_central": "Central",
   "ui.diag.role_peripheral": "Periférico",

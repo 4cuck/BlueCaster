@@ -1259,6 +1259,7 @@
   "ui.diag.chip_version": "Bluetooth-Version",
   "ui.diag.chip_packet": "Schnellster Pakettyp",
   "ui.diag.chip_packet_value": "%s (%u Mbit/s)",
+  "ui.diag.device_id": "Gemeldeter Hersteller",
   "ui.diag.role": "Rolle",
   "ui.diag.role_central": "Central",
   "ui.diag.role_peripheral": "Peripheral",

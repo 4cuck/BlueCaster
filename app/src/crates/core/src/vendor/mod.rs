@@ -26,8 +26,8 @@ pub mod nothing;
 pub mod oppo;
 pub mod qcy;
 pub mod sony;
-pub mod soundpeats;
 pub mod soundcore;
+pub mod soundpeats;
 pub mod technics;
 pub mod ugreen;
 pub mod vivo;
@@ -330,6 +330,21 @@ pub fn app_hint(d: DeviceId, codec: CodecKind) -> Option<&'static str> {
     APP_HINTS.iter().find(|h| h.ids.contains(&(d.source, d.vendor)) && h.codecs.contains(&codec)).map(|h| h.app)
 }
 
+/// A Device ID as a line of the log and of Diagnostics: "Sony (0x012D),
+/// product 0x0CD3" for a Bluetooth company id, "USB 0x054C, product 0x0CD3"
+/// for a USB vendor id
+pub fn device_id_text(d: DeviceId) -> String {
+    let maker = match d.source {
+        ID_SOURCE_BLUETOOTH => match bt_host::chips::company_name(d.vendor) {
+            Some(name) => format!("{name} (0x{:04X})", d.vendor),
+            None => format!("company 0x{:04X}", d.vendor),
+        },
+        ID_SOURCE_USB => format!("USB 0x{:04X}", d.vendor),
+        other => format!("source {other}, 0x{:04X}", d.vendor),
+    };
+    format!("{maker}, product 0x{:04X}", d.product)
+}
+
 pub fn vendor(id: &str) -> Option<&'static Vendor> {
     VENDORS.iter().find(|v| v.id == id)
 }
@@ -595,6 +610,16 @@ mod tests {
         assert_eq!(app_hint(id(1, 0x02B0), CodecKind::Ldac), None);
         assert_eq!(app_hint(id(2, 0x012D), CodecKind::Ldac), None);
         assert_eq!(app_hint(id(1, 0x027D), CodecKind::Ldac), None);
+    }
+
+    #[test]
+    fn device_id_as_text() {
+        let id = |source, vendor, product| DeviceId { source, vendor, product };
+        assert_eq!(device_id_text(id(1, 0x012D, 0x0CD3)), "Sony (0x012D), product 0x0CD3");
+        assert_eq!(device_id_text(id(1, 0x0094, 1)), "Airoha (0x0094), product 0x0001");
+        assert_eq!(device_id_text(id(1, 0xFFFE, 2)), "company 0xFFFE, product 0x0002");
+        assert_eq!(device_id_text(id(2, 0x054C, 0x0CD3)), "USB 0x054C, product 0x0CD3");
+        assert_eq!(device_id_text(id(7, 0x0001, 0)), "source 7, 0x0001, product 0x0000");
     }
 
     #[test]

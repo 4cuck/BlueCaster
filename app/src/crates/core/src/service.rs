@@ -1965,8 +1965,19 @@ impl Inner {
                         "services: {} listed after connecting (kept list changed: {changed})",
                         services.len()
                     );
-                    if let Some(d) = bt_host::device_id(&records) {
-                        inner.record_vendor(&addr, crate::vendor::of(d).map(|v| v.id));
+                    // Which makers' headphones give their own id here, and
+                    // which their chip's, is what the vendor table rests on
+                    match bt_host::device_id(&records) {
+                        Some(d) => {
+                            let vendor = crate::vendor::of(d);
+                            tracing::info!(
+                                "services: Device ID {} ({})",
+                                crate::vendor::device_id_text(d),
+                                vendor.map_or("no vendor of BlueCaster's", |v| v.name)
+                            );
+                            inner.record_vendor(&addr, vendor.map(|v| v.id));
+                        }
+                        None => tracing::info!("services: no Device ID record"),
                     }
                     let _ = tx.send(Some(records));
                 }
