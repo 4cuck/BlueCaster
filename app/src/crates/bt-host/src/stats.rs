@@ -355,6 +355,9 @@ pub struct LinkDetails {
     /// What the remote device's controller supports (LMP features page 0,
     /// read by BTstack itself)
     pub remote_features: Option<RemoteFeatures>,
+    /// The maker its Device ID record gives (SDP), once its services were
+    /// read on this link
+    pub device_id: Option<crate::sdp_services::DeviceId>,
     /// true: this adapter is central (BTstack's role, then Role Change)
     pub central: Option<bool>,
     /// Role changes since the stream started

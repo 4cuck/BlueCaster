@@ -2660,7 +2660,13 @@ impl BtHost {
         let (tx, rx) = mpsc::sync_channel(1);
         self.post(move |app, s| app.sdp_services.start(s, addr, tx));
         match rx.recv_timeout(sdp_services::DEADLINE + Duration::from_secs(2)) {
-            Ok(r) => r,
+            Ok(r) => {
+                if let Ok(records) = &r {
+                    let id = device_id(records);
+                    self.post(move |app, _| app.device_id_read(addr, id));
+                }
+                r
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => Err(ServicesError::NoAnswer),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(ServicesError::NotConnected),
         }

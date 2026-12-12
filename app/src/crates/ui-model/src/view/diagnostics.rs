@@ -430,6 +430,7 @@ mod tests {
 
     fn features(edr_2m: bool, edr_3m: bool, largest: &str) -> RemoteChip {
         RemoteChip {
+            device_id: None,
             company_id: None,
             company: None,
             version: None,

@@ -1269,6 +1269,7 @@
   "ui.diag.chip_version": "蓝牙版本",
   "ui.diag.chip_packet": "最快的数据包类型",
   "ui.diag.chip_packet_value": "%s（%u Mbps）",
+  "ui.diag.device_id": "设备报告的制造商",
   "ui.diag.role": "角色",
   "ui.diag.role_central": "中心设备",
   "ui.diag.role_peripheral": "外围设备",

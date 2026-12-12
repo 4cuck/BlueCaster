@@ -2763,6 +2763,13 @@ pub struct RemoteChip {
     /// What the chip supports; None before its features were read
     #[ts(optional = nullable)]
     pub features: Option<RemoteChipFeatures>,
+    /// The maker the device's Device ID record gives ("Sony (0x012D),
+    /// product 0x0CD3", "USB 0x054C, product 0x0CD3"); None before its
+    /// services were read, or without that record. Often the chip's maker
+    /// rather than the brand.
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub device_id: Option<String>,
 }
 
 /// Packet types the remote chip supports
