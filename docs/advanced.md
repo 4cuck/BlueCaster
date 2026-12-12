@@ -27,6 +27,7 @@ Tools for testing devices, tuning the link and checking what BlueCaster sends. M
 - the [Developer](#developer) screen
 - the SBC **Frame setup** in the codec settings (see [Codec options](#developer-codec-options))
 - more details in the log
+- the **Microphone earbud** setting for LE Audio earbuds (see [Microphone earbud](#mic-earbud))
 
 The following also need their own switch on **Developer > Features**:
 
@@ -118,6 +119,21 @@ Plays the stream on more headphones at the same time (see [More Headphones](#mor
 ### PC audio link {#developer-pc-link}
 
 Plays other PCs' audio on this PC's headphones over your home network. The PCs pair once with a code (see [PC Audio Link](#pc-audio-link)).
+
+### TWS {#developer-tws}
+
+This tool appears on the **Tools** screen when **Developer > Features > TWS** is on. It contains the **TWS matrix mixer** and **Earbud shift**.
+
+**Earbud shift** re-centres the sound on true wireless earbuds whose left and right sides play out of step over LE Audio.
+
+- Works during LE Audio playback (not Auracast).
+- Drag the slider towards the side you want the sound to move to. The buttons change the shift by 0.1 ms or one codec frame. The earbuds' offset is often a whole number of frames.
+- Turn on **Mono** to play the same sound on both sides. This makes the centre easier to find.
+- The shift applies to the current stream only and resets to 0 when the stream is set up again, because the offset usually changes. **Mono** stays on until the next connection.
+- Changing the shift may cause a click.
+- Turning off **TWS** or developer mode resets the shift and turns off **Mono**.
+
+If a shift centres the sound, please report it on GitHub with your earbuds, adapter, codec and the number of frames. These reports help us build automatic correction.
 
 ### Chip {#developer-chip}
 
@@ -220,6 +236,14 @@ With **Developer > Features > Crossfeed** on, each device on **Audio Devices** h
 - **Very strong** (1000 Hz, 2 dB) and **Strong** (700 Hz, 3 dB) mix in more of the other channel than any bs2b preset.
 - The flyout has a **Crossfeed** switch for the device in use. Turning it off keeps the preset.
 - Crossfeed only affects stereo streams. Changes apply immediately, even during playback.
+
+### Microphone earbud {#mic-earbud}
+
+In developer mode, LE Audio earbuds have a **Microphone earbud** setting on **Audio Devices**, under **Microphone adjustments**: **Auto**, **Left** or **Right**.
+
+- **Left** or **Right** uses that earbud's microphone. If that earbud has no microphone or is not connected, BlueCaster uses the other one.
+- Changing this setting sets up the stream again.
+- This has not been tested on real earbuds yet. Outside developer mode, BlueCaster always uses **Auto**.
 
 ### Windows default devices {#developer-default-devices}
 
