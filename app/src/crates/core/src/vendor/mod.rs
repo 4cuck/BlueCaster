@@ -16,6 +16,7 @@
 
 pub mod apple;
 pub mod audio_technica;
+pub mod cambridge;
 mod channel;
 pub mod earfun;
 pub mod edifier;
