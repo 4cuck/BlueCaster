@@ -351,15 +351,11 @@ fn in_both_modes_the_first_cards_side_connects_first(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn fast_realign_setting_is_available_for_both_le_codec_cards(cx: &mut TestAppContext) {
+fn fast_realign_setting_is_not_in_le_codec_cards(cx: &mut TestAppContext) {
     for card in ["lc3", "lc3_ll"] {
         let (mut h, w, _view) = open_both(cx, "le");
         let more = SharedString::from(format!("fixed-{ADDR}/le-main-{card}-more"));
         h.on(cx, w, |window, cx| window.click(more, cx));
-        h.on(cx, w, |window, cx| window.click("lc3-fast-realign", cx));
-        h.settle(cx);
-
-        let saved = h.calls("settings.set").last().map(|p| p["settings"].clone()).expect("settings were saved");
-        assert_eq!(saved["le_fast_realign"], true, "card {card}");
+        assert!(!shown(&mut h, cx, w, "lc3-fast-realign"), "card {card}");
     }
 }

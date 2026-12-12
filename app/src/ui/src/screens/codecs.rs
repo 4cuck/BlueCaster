@@ -1865,20 +1865,6 @@ impl DeviceCodecs {
                     .gap(theme::S3)
                     .children(tabs)
                     .children(hide)
-                    .when(e.le_audio && matches!(card.id, "lc3" | "lc3_ll"), |d| {
-                        d.child(ui::toggle(
-                            "lc3-fast-realign",
-                            t("ui.codecs.fast_realign"),
-                            Some(t("ui.codecs.fast_realign_hint").into()),
-                            snap.settings.le_fast_realign,
-                            snap.settings.developer_mode && snap.settings.dev_debug.le_realign_off,
-                            |v, _, cx| {
-                                let enabled = *v;
-                                app::save_settings(move |s| s.le_fast_realign = enabled, cx);
-                            },
-                            cx,
-                        ))
-                    })
                     .when(!card.no_bit_rate, |d| {
                         d.child(ui::field(
                             t("connection.quality"),

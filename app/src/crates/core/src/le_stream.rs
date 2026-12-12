@@ -1339,7 +1339,8 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             }
         }
         let sinks = started.status.plan.cis.iter().filter(|c| !c.channels.is_empty()).count();
-        if recovery.observe(stats.sets_sent, stats.late_sdus, sinks)
+        let recovered = recovery.observe(stats.sets_sent, stats.late_sdus, sinks);
+        if (recovered || (sinks == 2 && stats.cis_resync_needed))
             && !lost
             && stalled == 0
             && dropped.is_empty()
@@ -1348,7 +1349,11 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             && inner.auto_reconnect()
             && last_recovery.is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
         {
-            tracing::warn!("LE Audio: delivery recovered after heavy loss, restarting the CIS together");
+            if stats.cis_resync_needed {
+                tracing::warn!("LE Audio: CIS remain out of step after loss, restarting together");
+            } else {
+                tracing::warn!("LE Audio: delivery recovered after heavy loss, restarting the CIS together");
+            }
             last_recovery = Some(Instant::now());
             rebuild = true;
             recovering = true;

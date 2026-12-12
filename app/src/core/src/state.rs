@@ -9266,16 +9266,20 @@ mod tests {
         assert_eq!((stored.mic_device_id.as_str(), stored.mic_device_name.as_str()), ("{cable}", "CABLE Input"));
         assert_eq!(to_ipc_profile(&stored, 679), mic);
 
-        // New settings: Both modes, GMAP low latency off
+        // New settings: Both modes, GMAP low latency off, fast realign on
         assert_eq!(to_ipc_settings(&CoreSettings::default()).le_mode, "both");
         let base = CoreSettings { le_mode: "classic".into(), le_audio_experimental: false, ..CoreSettings::default() };
         let ui = to_ipc_settings(&base);
         assert!(!ui.le_audio_experimental && !ui.le_audio_low_latency);
-        assert!(!ui.le_fast_realign);
+        assert!(ui.le_fast_realign);
         let on = Settings { le_audio_experimental: true, le_audio_low_latency: true, le_fast_realign: true, ..ui };
         let merged = merge_settings(&base, &on);
         assert!(merged.le_audio_experimental && merged.le_audio_low_latency);
         assert!(merged.le_fast_realign);
+        let realign_off = Settings { le_fast_realign: false, ..on.clone() };
+        let realign_off = merge_settings(&merged, &realign_off);
+        assert!(!realign_off.le_fast_realign);
+        assert!(!to_ipc_settings(&realign_off).le_fast_realign);
         // Always Both: a mode or the flag from a client is not taken
         assert_eq!(merged.le_mode, "both");
         let off = Settings { le_mode: "classic".into(), le_audio_experimental: false, ..on.clone() };

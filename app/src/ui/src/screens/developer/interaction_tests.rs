@@ -111,6 +111,24 @@ fn the_mediatek_fields_and_le_audio_values(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn fast_realign_defaults_on_and_can_be_turned_off(cx: &mut TestAppContext) {
+    let (mut h, w, d) = open(cx);
+    tab(&mut h, cx, w, &d, Tab::Debug);
+    h.on(cx, w, |_, cx| {
+        d.update(cx, |d, cx| {
+            d.debug_part = DebugPart::LeAudio;
+            cx.notify();
+        })
+    });
+
+    assert!(cx.read(|cx| d.read(cx).settings(cx).unwrap().le_fast_realign));
+    assert!(shows(&mut h, cx, w, "lc3-fast-realign"));
+    h.on(cx, w, |window, cx| window.click("lc3-fast-realign", cx));
+    h.settle(cx);
+    assert_eq!(settings(&h)["le_fast_realign"], false);
+}
+
+#[gpui_kit::test]
 fn the_log_note_is_held_to_200_characters(cx: &mut TestAppContext) {
     let (mut h, w, d) = open(cx);
     tab(&mut h, cx, w, &d, Tab::Logging);

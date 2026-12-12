@@ -91,6 +91,7 @@ Dans l'onglet **Codecs**, **Fabricants** définit si BlueCaster utilise les prot
 - Nothing (et CMF) : quand vous choisissez LDAC ou LHDC V5, BlueCaster règle l'option codec haute résolution des écouteurs sur ce codec. Ce réglage n'a pas encore été essayé avec de vrais écouteurs, il ne fonctionne donc qu'en mode développeur.
 - Soundcore : quand vous choisissez LDAC, BlueCaster active le réglage LDAC des écouteurs. Cette fonction n'a pas encore été testée avec de vrais écouteurs, elle ne fonctionne donc qu'en mode développeur.
 - EarFun : quand vous choisissez LDAC ou un codec aptX, BlueCaster règle le codec des écouteurs en conséquence. Pour les écouteurs qui ne s'identifient pas comme des appareils EarFun, choisissez **Toujours**. Ce réglage n'a pas encore été essayé avec de vrais écouteurs, il ne fonctionne donc qu'en mode développeur.
+- Technics, Edifier, Audio-Technica et UGREEN : quand vous choisissez LDAC, BlueCaster active le réglage LDAC du casque. Chez Audio-Technica, seuls certains modèles sont pris en charge. Ce réglage n'a pas encore été essayé avec un vrai casque, il ne fonctionne donc qu'en mode développeur.
 - Les modifications s'appliquent au démarrage du flux suivant. Tant que l'un de ces réglages est modifié, un bandeau le signale, et **Tout désactiver** les réinitialise.
 - Ces réglages ne sont pas utilisés tant que le mode développeur est désactivé.
 

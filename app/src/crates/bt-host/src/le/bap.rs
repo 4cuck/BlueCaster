@@ -493,7 +493,7 @@ pub(crate) fn game_flush_timeout() -> u8 {
 
 /// Developer > Debug: a CIS a frame behind the others is left as it is
 static REALIGN_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static FAST_REALIGN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FAST_REALIGN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Use shorter CIS alignment windows, including during playback.
 pub fn set_fast_realign(enabled: bool) {

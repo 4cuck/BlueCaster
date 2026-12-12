@@ -712,7 +712,7 @@ A codec can be missing because the headphones are also connected to a phone or a
 
 - A PC whose built-in Bluetooth is still paired with the headphones also counts as another device.
 - Sony headphones such as the WH-1000XM4 do not offer LDAC while **Connect to 2 devices simultaneously** is on. Turn it off in the Sony Sound Connect app. Some models, such as the WH-1000XM6, support LDAC together with multipoint.
-- Some headphones offer a codec only after you turn it on in the maker's app, or only while they are connected to a single device. For Sony, Soundcore, Nothing, EarFun and Xiaomi headphones, **Home** shows which app to check above the device cards.
+- Some headphones offer a codec only after you turn it on in the maker's app, or only while they are connected to a single device. For headphones from Sony, Soundcore, Nothing, EarFun, Xiaomi, Technics, Audio-Technica, Edifier, Cambridge Audio, UGREEN, Baseus, realme and FiiO, **Home** shows which app to check above the device cards.
 - The headphones' own app needs its own link from the phone or from this PC's built-in Bluetooth. While that link is up, codec changes may take longer or fail. [EncoDeck](works-with) uses BlueCaster's own link instead.
 
 ### Sample Rate
