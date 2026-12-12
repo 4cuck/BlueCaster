@@ -1,0 +1,28 @@
+gpui-pre-windows 0.3.14, vendored for BlueCaster
+================================================
+
+Source: the crates.io package gpui-pre-windows 0.3.14
+(https://crates.io/crates/gpui-pre-windows/0.3.14, repository
+https://github.com/zed-industries/zed). This is GPUI's Windows backend, used
+through gpui-kit.
+License: Apache-2.0 (LICENSE-APACHE, unchanged), by Zed Industries.
+
+Wired in with [patch.crates-io] in the root Cargo.toml and kept out of the
+workspace (exclude), so it builds with its own settings, as from crates.io.
+
+Copied: src/, build.rs, Cargo.toml (the normalized one of the package),
+LICENSE-APACHE. Left out: Cargo.toml.orig (ignored by .gitignore), Cargo.lock,
+.cargo-ok.
+
+Changed (the only change, marked "Changed for BlueCaster" in the source):
+- src/events.rs, handle_size_msg: also resizes the renderer on the WM_SIZE that
+  restores a minimized window. The package skipped that resize and assumed the
+  size was unchanged. But a display or DPI change while the window is
+  minimized (a monitor going to sleep, for example) restores the window at a
+  different size. The swap chain then kept the old size and showed only the
+  top-left part of the window until the user resized the window. The renderer's
+  resize returns early when the size is unchanged, so a plain restore costs
+  nothing.
+
+To update: copy the new release the same way and apply the change again (or
+drop the vendored copy once the package itself resizes on restore).

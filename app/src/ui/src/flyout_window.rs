@@ -21,7 +21,7 @@ use win_sys::window::{self as native, Area};
 
 use crate::screens;
 use crate::theme::{self, ActivePalette as _};
-use crate::windows::hwnd;
+use crate::windows::{after_update, hwnd};
 
 /// Gap between the flyout and the screen edge / taskbar (logical pixels)
 const FLYOUT_MARGIN: f32 = 12.;
@@ -86,7 +86,8 @@ pub fn toggle(cx: &mut App) {
         show(cx);
     } else if opening(cx) {
         tracing::info!("[flyout] still opening; stays");
-        native::show_active(flyout(cx).hwnd);
+        let hwnd = flyout(cx).hwnd;
+        after_update(cx, move || native::show_active(hwnd));
     } else {
         hide(cx);
     }
@@ -104,7 +105,7 @@ pub fn show(cx: &mut App) {
     flyout(cx).opened = Some(Instant::now());
     // A picture is drawn from the window without showing it
     if !crate::demo::hidden() {
-        native::show_active(hwnd);
+        after_update(cx, move || native::show_active(hwnd));
     }
     tracing::info!("[flyout] shown");
 }
@@ -200,13 +201,10 @@ fn place(cx: &mut App) {
     };
     let (x, width, height) = (x - frame_w / 2, width + frame_w, height + frame_h);
     if outer != Some(Area { left: x, top: y, right: x + width, bottom: y + height }) {
-        native::set_bounds(hwnd, x, y, width, height);
-        // The window's resize event came while the app was busy (this
-        // runs in an update) and was dropped: without this the page keeps
-        // its old size and a taller window shows nothing under it
-        if let Some(window) = flyout(cx).window {
-            let _ = window.update(cx, |_, window, cx| window.bounds_changed(cx));
-        }
+        // Outside this update, so that GPUI gets the window's resize
+        after_update(cx, move || {
+            native::set_bounds(hwnd, x, y, width, height);
+        });
     }
 }
 
@@ -297,7 +295,7 @@ pub fn show_with_quick_settings(cx: &mut App) {
 fn native_set_active(cx: &mut App) {
     let hwnd = flyout(cx).hwnd;
     if hwnd != 0 {
-        win_sys::quick_settings::set_active(hwnd);
+        after_update(cx, move || win_sys::quick_settings::set_active(hwnd));
     }
 }
 
@@ -316,7 +314,7 @@ fn follow_here(panels: Panels, cx: &mut App) {
     native::set_no_activate(hwnd, true);
     place(cx);
     // Not a plain show, which activates it
-    win_sys::quick_settings::show_inactive(hwnd);
+    after_update(cx, move || win_sys::quick_settings::show_inactive(hwnd));
     if let Some(watched) = &flyout(cx).watched {
         watched.store(hwnd, Ordering::Relaxed);
     }
@@ -388,7 +386,8 @@ impl FlyoutRoot {
             }
             if opening(cx) {
                 tracing::info!("[flyout] lost the focus while opening; taking it back");
-                native::show_active(flyout(cx).hwnd);
+                let hwnd = flyout(cx).hwnd;
+                after_update(cx, move || native::show_active(hwnd));
             } else {
                 hide(cx);
             }

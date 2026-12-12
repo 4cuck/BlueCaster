@@ -66,6 +66,15 @@ pub fn hwnd(window: &Window) -> isize {
     }
 }
 
+/// Runs a Win32 call that moves, resizes, shows or activates one of our
+/// windows right after the current update. Windows delivers that window's own
+/// messages (resize, move, activation, a frame) inside such a call, and GPUI
+/// drops them while the app is being updated: the window then kept a stale
+/// size or missed a frame. Calls queued this way run in the order queued.
+pub fn after_update(cx: &App, call: impl FnOnce() + 'static) {
+    cx.spawn(async move |_: &mut AsyncApp| call()).detach();
+}
+
 /// The main window's Win32 handle, for a system dialog to stand over (0
 /// when it is not open)
 pub fn main_hwnd(cx: &App) -> isize {
@@ -104,11 +113,12 @@ pub fn show_main(route: Option<Route>, focus: bool, cx: &mut App) {
     }
     crate::flyout_window::hide(cx);
     if let Some(main) = windows(cx).main {
-        let shown = main.update(cx, |_, window, _| window.activate_window()).is_ok();
-        if shown {
+        if main.update(cx, |_, _, _| ()).is_ok() {
+            // Queued before GPUI's own activation, which runs later too
             if focus {
-                to_front(windows(cx).main_hwnd);
+                to_front(windows(cx).main_hwnd, cx);
             }
+            let _ = main.update(cx, |_, window, _| window.activate_window());
             return;
         }
         windows(cx).main = None;
@@ -158,20 +168,26 @@ pub fn show_main(route: Option<Route>, focus: bool, cx: &mut App) {
             windows(cx).main_hwnd = main_hwnd;
             tracing::info!("[main] shown");
             if focus {
-                to_front(main_hwnd);
+                to_front(main_hwnd, cx);
             }
         }
         Err(e) => tracing::error!("[main] cannot open the window: {e}"),
     }
 }
 
-/// Brings the main window to the front now, while the click that asked for it
-/// still counts: GPUI's own activation runs later and Windows can refuse it
-/// then (issue #671, the flyout beside Quick Settings)
-fn to_front(hwnd: isize) {
-    if hwnd != 0 && !win_sys::window::bring_to_front(hwnd) {
-        tracing::warn!("[main] Windows kept another window in front");
+/// Brings the main window to the front right after this update, while the
+/// click that asked for it still counts: GPUI's own activation runs later,
+/// and Windows can refuse it then (issue #671, the flyout beside Quick
+/// Settings). Queue this before `activate_window` so that it runs first.
+fn to_front(hwnd: isize, cx: &App) {
+    if hwnd == 0 {
+        return;
     }
+    after_update(cx, move || {
+        if !win_sys::window::bring_to_front(hwnd) {
+            tracing::warn!("[main] Windows kept another window in front");
+        }
+    });
 }
 
 /// The main window's minimum: the setup's, or the normal one above it

@@ -472,8 +472,8 @@ interoperability feature.
 - **Where**: all three programs. The crates and their exact versions are in
   `Cargo.lock`; BlueCaster's own crates (`app/src/crates/*`, `app/src/core`,
   `app/src/ui`, `app/src/driver`) are `Apache-2.0 OR MIT` (§13),
-  except the vendored `app/src/crates/aptx-adaptive` (§19) and
-  `app/src/crates/nusb` (below)
+  except the vendored `app/src/crates/aptx-adaptive` (§19),
+  `app/src/crates/nusb` and `app/src/crates/gpui-pre-windows` (below)
 - **License texts**: `licenses/third-party/rust-crates.txt`, generated for each release by
   [cargo-about](https://github.com/EmbarkStudios/cargo-about)
   (`installer/build-release.ps1` with `about.toml` and `installer/about.hbs`):
@@ -494,7 +494,12 @@ capture), rtrb (lock-free rings), ureq and rustls (the update check), reqwest
 and minisign-verify (in-app updates), semver, ts-rs. `nusb` 0.2.8 (Apache-2.0 OR MIT, Kevin Mehall) is built from a vendored copy,
 `app/src/crates/nusb`, with one added accessor (the WinUSB interface handle, for the
 isochronous SCO pipes); `app/src/crates/nusb/SOURCE.txt` says what was changed, and its
-license files are unchanged. Crates under other licenses:
+license files are unchanged. GPUI's Windows backend, `gpui-pre-windows` 0.3.14
+(Apache-2.0, Zed Industries), is also built from a vendored copy,
+`app/src/crates/gpui-pre-windows`, with one change (the drawing area matches the
+window's size after a restore from the taskbar);
+`app/src/crates/gpui-pre-windows/SOURCE.txt` says what was changed, and the crate's
+license file is unchanged. Crates under other licenses:
 
 | License | Crates (at the time of writing) | Note |
 |---------|----------------------------------|------|
