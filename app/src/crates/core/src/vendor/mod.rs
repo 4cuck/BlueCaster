@@ -15,13 +15,17 @@
 //! app may hide a codec, for the hint shown when one falls back.
 
 pub mod apple;
+pub mod audio_technica;
 mod channel;
 pub mod earfun;
+pub mod edifier;
 pub mod huawei;
 pub mod nothing;
 pub mod oppo;
 pub mod sony;
 pub mod soundcore;
+pub mod technics;
+pub mod ugreen;
 pub mod vivo;
 
 use std::collections::BTreeMap;
@@ -122,7 +126,13 @@ pub const VENDORS: &[Vendor] = &[
     Vendor {
         id: OPPO,
         name: "OPPO",
-        ids: &[(ID_SOURCE_BLUETOOTH, 0x079A), (ID_SOURCE_USB, 0x22D9)],
+        // OPPO and OnePlus (the same app, HeyMelody, and the same service)
+        ids: &[
+            (ID_SOURCE_BLUETOOTH, 0x079A),
+            (ID_SOURCE_BLUETOOTH, 0x072F),
+            (ID_SOURCE_USB, 0x22D9),
+            (ID_SOURCE_USB, 0x2A70),
+        ],
         // HeyMelody's own service, named after OPPO's company id: OnePlus
         // Buds 4 list it and no Device ID record (issue #663)
         services: &[oppo::OWN_SERVICE],
@@ -219,6 +229,42 @@ pub const APP_HINTS: &[AppHint] = &[
         codecs: &[CodecKind::Ldac, CodecKind::Aptx, CodecKind::AptxHd, CodecKind::AptxLl, CodecKind::AptxAdaptive],
     },
     AppHint { ids: &[(ID_SOURCE_BLUETOOTH, 0x038F)], app: "Xiaomi", codecs: &[CodecKind::Ldac, CodecKind::LhdcV5] },
+    // Panasonic: LDAC is off until turned on in Technics' app, and may be
+    // off while connected to two devices
+    AppHint {
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x003A), (ID_SOURCE_USB, 0x04DA)],
+        app: "Technics",
+        codecs: &[CodecKind::Ldac],
+    },
+    // The codec is chosen in the app
+    AppHint {
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0618), (ID_SOURCE_USB, 0x0909)],
+        app: "Audio-Technica",
+        codecs: &[CodecKind::Ldac, CodecKind::Aptx, CodecKind::AptxHd, CodecKind::AptxAdaptive],
+    },
+    AppHint { ids: &[(ID_SOURCE_BLUETOOTH, 0x07E0)], app: "Edifier", codecs: &[CodecKind::Ldac, CodecKind::LhdcV5] },
+    // Audio Partnership: no LDAC while connected to two devices
+    AppHint {
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0B9E), (ID_SOURCE_USB, 0x22E8)],
+        app: "Cambridge Audio",
+        codecs: &[CodecKind::Ldac],
+    },
+    AppHint { ids: &[(ID_SOURCE_BLUETOOTH, 0x0FA6)], app: "UGREEN", codecs: &[CodecKind::Ldac] },
+    AppHint { ids: &[(ID_SOURCE_BLUETOOTH, 0x0E66)], app: "Baseus", codecs: &[CodecKind::Ldac] },
+    AppHint { ids: &[(ID_SOURCE_BLUETOOTH, 0x08A4)], app: "realme", codecs: &[CodecKind::Ldac, CodecKind::LhdcV5] },
+    // Its receivers turn off each codec not chosen in its app
+    AppHint {
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x04A5), (ID_SOURCE_USB, 0x2972)],
+        app: "FiiO Control",
+        codecs: &[
+            CodecKind::Ldac,
+            CodecKind::Aptx,
+            CodecKind::AptxHd,
+            CodecKind::AptxLl,
+            CodecKind::AptxAdaptive,
+            CodecKind::LhdcV5,
+        ],
+    },
 ];
 
 /// The maker whose app may hide `codec` on headphones of this Device ID
@@ -461,6 +507,17 @@ mod tests {
         assert_eq!(app_hint(id(1, 0x0CCB), CodecKind::LhdcV5), Some("Nothing"));
         assert_eq!(app_hint(id(1, 0x0CC2), CodecKind::Ldac), Some("Soundcore"));
         assert_eq!(app_hint(id(1, 0x038F), CodecKind::LhdcV5), Some("Xiaomi"));
+        assert_eq!(app_hint(id(1, 0x003A), CodecKind::Ldac), Some("Technics"));
+        assert_eq!(app_hint(id(2, 0x04DA), CodecKind::Ldac), Some("Technics"));
+        assert_eq!(app_hint(id(1, 0x003A), CodecKind::AptxAdaptive), None);
+        assert_eq!(app_hint(id(1, 0x0618), CodecKind::AptxAdaptive), Some("Audio-Technica"));
+        assert_eq!(app_hint(id(1, 0x07E0), CodecKind::LhdcV5), Some("Edifier"));
+        assert_eq!(app_hint(id(2, 0x22E8), CodecKind::Ldac), Some("Cambridge Audio"));
+        assert_eq!(app_hint(id(1, 0x04A5), CodecKind::AptxHd), Some("FiiO Control"));
+        // Each maker once, under one source each
+        for h in APP_HINTS {
+            assert_eq!(APP_HINTS.iter().filter(|x| x.ids.iter().any(|i| h.ids.contains(i))).count(), 1, "{}", h.app);
+        }
         // The chip's maker (Qualcomm, Airoha, BES), another source, Huawei: none
         assert_eq!(app_hint(id(1, 0x000A), CodecKind::Ldac), None);
         assert_eq!(app_hint(id(1, 0x0094), CodecKind::Ldac), None);
@@ -476,6 +533,7 @@ mod tests {
         }
         let id = |source, vendor| DeviceId { source, vendor, product: 0 };
         assert_eq!(of(id(1, 0x079A)).map(|v| v.id), Some(OPPO));
+        assert_eq!(of(id(1, 0x072F)).map(|v| v.id), Some(OPPO));
         assert_eq!(of(id(1, 0x027D)).map(|v| v.id), Some(HUAWEI));
         assert_eq!(of(id(1, 0x09C6)).map(|v| v.id), Some(HUAWEI));
         assert_eq!(of(id(1, 0x004C)).map(|v| v.id), Some(APPLE));
