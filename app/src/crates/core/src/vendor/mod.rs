@@ -634,8 +634,7 @@ pub enum Claim {
     /// It lists the vendor's own service and gives no Device ID
     ServiceWithoutDeviceId,
     /// It lists the vendor's own service, and its Device ID names another
-    /// maker (often the chip's): only for vendors with
-    /// [`Vendor::service_over_device_id`]
+    /// maker (often the chip's). See [`Vendor::claim_for_device`].
     ServiceOverDeviceId,
     /// It gives no Device ID this time and lists no service of the
     /// vendor's, and an earlier connection gave the vendor's Device ID:
@@ -655,6 +654,21 @@ impl Claim {
 }
 
 impl Vendor {
+    /// Apply model-specific evidence before the general Auto rules.
+    pub fn claim_for_device(&self, d: Option<DeviceId>, listed: bool, gave_before: bool, name: &str) -> Claim {
+        // Enco X3 report Bestechnic's default Device ID. Some realme earbuds
+        // also list HeyMelody, so neither the chip nor the service alone
+        // identifies OPPO when the Device ID names another maker.
+        if self.id == OPPO
+            && listed
+            && matches!(d, Some(DeviceId { source: ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 }))
+            && name.eq_ignore_ascii_case("OPPO Enco X3")
+        {
+            return Claim::ServiceOverDeviceId;
+        }
+        self.claim(d, listed, gave_before)
+    }
+
     /// Whether a device with this Device ID (if any), listing the vendor's
     /// own service or not, is the vendor's while its mode is Auto: its
     /// Device ID is one of the vendor's; or it gives no Device ID and lists
@@ -797,6 +811,23 @@ mod tests {
         assert!(!vendor(SONY).unwrap().lists_own_service(&[record("0cf12d31-fac3-4553-bd80-d6832e7b3947")]));
         // Without the star, a whole UUID only
         assert!(!service_matches("0cf12d31-fac3-4553-bd80-d6832e7", "0cf12d31-fac3-4553-bd80-d6832e7b3947"));
+    }
+
+    #[test]
+    fn enco_x3_with_bestechnic_device_id() {
+        let oppo = vendor(OPPO).unwrap();
+        let bes = DeviceId { source: ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 };
+        let name = "OPPO Enco X3";
+        let record =
+            bt_host::SdpRecord { classes: vec!["0000079a-d102-11e1-9b23-00025b00a5a5".into()], ..Default::default() };
+        let listed = oppo.lists_own_service(&[record]);
+        let claim = |id, name| oppo.claim_for_device(Some(id), listed, false, name);
+        assert_eq!(claim(bes, name), Claim::ServiceOverDeviceId);
+        assert_eq!(claim(bes, "realme Buds"), Claim::Neither);
+        assert_eq!(claim(DeviceId { source: ID_SOURCE_USB, ..bes }, name), Claim::Neither);
+        assert_eq!(claim(DeviceId { product: 1, ..bes }, name), Claim::Neither);
+        assert_eq!(claim(DeviceId { vendor: 0x000A, ..bes }, name), Claim::Neither);
+        assert_eq!(oppo.claim_for_device(Some(bes), false, false, name), Claim::Neither);
     }
 
     #[test]

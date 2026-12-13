@@ -1564,10 +1564,8 @@ fn vendor_made(host: &BtHost, req: &StreamRequest, records: &mut Records, kept: 
     }
     let listed = records.get(host, req.device);
     let d = listed.and_then(bt_host::device_id);
-    // Earbuds whose Device ID names their chip's maker (vivo TWS 5 Pro:
-    // Bestechnic, issue #814) are theirs by their own service, for the
-    // vendors that say so (Vendor::service_over_device_id)
-    let claim = v.claim(d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id));
+    let own_service = listed.is_some_and(|r| v.lists_own_service(r));
+    let claim = v.claim_for_device(d, own_service, kept == Some(v.id), &req.device_name);
     match d {
         None if claim == vendor::Claim::EarlierDeviceId => {
             tracing::info!("{}: no Device ID from the device this time, theirs by an earlier one", v.name)
