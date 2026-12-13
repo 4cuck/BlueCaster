@@ -37,9 +37,13 @@ Start zeigt für jedes gespeicherte Audiogerät eine Karte mit Zustand und Akkus
   - Wenn Sie einen Codec wählen, wird die automatische Auswahl ausgeschaltet. Unter Codecs schalten Sie sie wieder ein.
   - Wird ein anderer als der gewählte Codec verwendet, nennt die Codec-Zeile kurz den Grund, z. B. **aptX Adaptive (Opus nicht unterstützt)**. Danach bleibt ein Warnzeichen. Fahren Sie mit der Maus darüber, um den Grund zu sehen.
 - **Verbindungsqualität**: ein kleines Diagramm, während das Gerät streamt.
-- **Akku und Geräuschkontrolle der Ohrhörer** (experimentell; nur im Entwicklermodus, bis die Funktion mit echten Ohrhörern getestet ist): der Akku jedes Ohrhörers und des Etuis sowie **Geräuschkontrolle** mit den Modi, die Ihr Modell hat (**Aus**, **Geräuschunterdrückung**, **Transparenz**, **Adaptiv**). Diese Angaben erscheinen einige Sekunden nach Beginn des Streamings.
+- **Ohrhörer-Einstellungen** (experimentell; nur im Entwicklermodus, bis die Funktion mit echten Ohrhörern getestet ist): Die Einstellungen Ihres Modells erscheinen einige Sekunden nach Beginn des Streamings.
+  - Der Akku jedes Ohrhörers und des Etuis.
+  - **Geräuschkontrolle** mit den Modi, die Ihr Modell hat (**Aus**, **Geräuschunterdrückung**, **Transparenz**, **Adaptiv**).
+  - **Equalizer**: die eigenen Voreinstellungen der Ohrhörer. Haben die Ohrhörer einstellbare Bänder, öffnen **Benutzerdefiniert** und die Zahnradschaltfläche einen Schieberegler für jedes Band. Diese Einstellungen gehören zu den Ohrhörern selbst und sind unabhängig vom Equalizer in BlueCaster.
+  - **Gleichzeitig mit zwei Geräten verbinden**. Manche Ohrhörer starten neu, wenn sich diese Einstellung ändert. Der Stream wird danach automatisch wieder verbunden.
   - Unterstützte Hersteller: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme und TOZO. Welche Angaben erscheinen, hängt davon ab, was das jeweilige Modell meldet.
-  - Steuert eine andere App auf diesem PC die Ohrhörer über BlueCaster, zeigt **Geräuschkontrolle** den Modus, der in dieser App eingestellt ist. Ändern Sie den Modus in dieser App. Sobald diese App geschlossen wird, übernimmt BlueCaster wieder.
+  - Steuert eine andere App auf diesem PC die Ohrhörer über BlueCaster, zeigen diese Einstellungen die Werte, die in dieser App eingestellt sind. Ändern Sie die Werte in dieser App. Sobald diese App geschlossen wird, übernimmt BlueCaster wieder.
 - **Fehler** zeigen ihre Ursache und, falls vorhanden, eine Schaltfläche, die das Problem behebt (**Durch WinUSB-Treiber ersetzen**, **Bluetooth neu starten**, **Erneut versuchen**, ...).
 - **Hinweise** über den Karten, bis Sie sie schließen: In Windows ist ein anderer Bluetooth-Adapter aktiv, oder OPPO-Ohrhörer haben Hi-Res eingeschaltet (siehe [OPPO Hi-Res](#oppo-hi-res)).
 

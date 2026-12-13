@@ -33,14 +33,14 @@ const START: u8 = 0xAA;
 pub(super) const ANSWER: u16 = 0x8000;
 pub(super) const CAPABILITIES_READ: u16 = 0x0100;
 pub(super) const PRODUCT_READ: u16 = 0x0103;
-const FEATURES_READ: u16 = 0x010D;
+pub(super) const FEATURES_READ: u16 = 0x010D;
 const CODEC_READ: u16 = 0x0114;
-const FEATURE_WRITE: u16 = 0x0403;
+pub(super) const FEATURE_WRITE: u16 = 0x0403;
 const CODEC_WRITE: u16 = 0x041A;
 
 /// The features asked for: their count, then their ids
 const FEATURES_ASKED: [u8; 9] = [8, 5, 4, 0x0B, DUAL_CONNECTION, HI_RES, 6, SPATIAL_AUDIO, 0x1C];
-const DUAL_CONNECTION: u8 = 0x11;
+pub(super) const DUAL_CONNECTION: u8 = 0x11;
 const HI_RES: u8 = 0x18;
 const SPATIAL_AUDIO: u8 = 0x1B;
 /// The codec write that asks for LHDC with Hi-Res
@@ -173,7 +173,7 @@ pub(super) fn capability(caps: &[u8], n: usize) -> bool {
 }
 
 /// The value of a feature in the features read
-fn feature(features: &[u8], id: u8) -> Option<u8> {
+pub(super) fn feature(features: &[u8], id: u8) -> Option<u8> {
     let [0, count, pairs @ ..] = features else { return None };
     pairs.as_chunks::<2>().0.iter().take(usize::from(*count)).find(|pair| pair[0] == id).map(|pair| pair[1])
 }

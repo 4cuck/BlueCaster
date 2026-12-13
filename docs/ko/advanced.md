@@ -82,7 +82,7 @@ nav_order: 2.3
 
 ### 제조사 {#developer-vendors}
 
-**스트림** 탭의 **제조사**에서는 BlueCaster가 이어폰 고유의 프로토콜을 쓸지 정합니다. Huawei는 LDAC과 저지연, OPPO는 Hi-Res, vivo는 LE Audio, AirPods를 비롯한 많은 이어폰은 배터리와 소음 제어에 씁니다([코덱](usage#codecs) 참조).
+**스트림** 탭의 **제조사**에서는 BlueCaster가 이어폰 고유의 프로토콜을 쓸지 정합니다. Huawei는 LDAC과 저지연, OPPO는 Hi-Res, vivo는 LE Audio, AirPods를 비롯한 많은 이어폰은 배터리, 소음 제어, 이퀄라이저, 멀티포인트에 씁니다([코덱](usage#codecs) 참조).
 
 - 제조사마다 **제조사 프로토콜**이 있습니다.
   - **자동**(기본값): 이름과 관계없이 해당 제조사 제품으로 식별되는 이어폰

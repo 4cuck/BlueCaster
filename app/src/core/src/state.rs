@@ -5720,6 +5720,27 @@ impl CoreState {
                 tracing::debug!("IPC: stream.set_noise_control {mode:?}");
                 Ok(serde_json::Value::Null)
             }
+            Method::StreamSetEqPreset { preset } => {
+                if !self.service.set_eq_preset(preset as usize) {
+                    return Err(err("stream.no_eq", "ipc.error.no_eq"));
+                }
+                tracing::debug!("IPC: stream.set_eq_preset {preset}");
+                Ok(serde_json::Value::Null)
+            }
+            Method::StreamSetEqGains { gains } => {
+                if !self.service.set_eq_gains(&gains) {
+                    return Err(err("stream.no_eq", "ipc.error.no_eq"));
+                }
+                tracing::debug!("IPC: stream.set_eq_gains ({} bands)", gains.len());
+                Ok(serde_json::Value::Null)
+            }
+            Method::StreamSetMultipoint { on } => {
+                if !self.service.set_multipoint(on) {
+                    return Err(err("stream.no_multipoint", "ipc.error.no_multipoint"));
+                }
+                tracing::debug!("IPC: stream.set_multipoint {on}");
+                Ok(serde_json::Value::Null)
+            }
             Method::StreamSetMono { mono } => {
                 // Developer > TWS, where its switch is
                 self.feature_only(CoreSettings::tws_mixer)?;

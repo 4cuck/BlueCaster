@@ -841,13 +841,19 @@ class SonyHeadphones:
     restart: a mode write raises the alert that asks to confirm it; on yes
     the mode changes and the headphones drop the link and answer no
     page for RESTART_SECONDS. nc (v2): noise control (setting 17), off at
-    first; a write is told back in a notification."""
+    first; a write is told back in a notification. eq (v2): the equalizer
+    (LinkBuds Clip's presets, 10 custom bands) at Off, and a multipoint
+    general setting (slot D2) on; a multipoint write asks to confirm it
+    first."""
 
     UUIDS = {'v2': '956C7B26-D49A-4BA8-B03F-B17D393CB6E2', 'v1': '96CC203E-5068-46AD-B32D-E316F5E069BA'}
 
-    def __init__(self, device, generation, mode_on, silent, no_ldac, restart, nc=False):
+    def __init__(self, device, generation, mode_on, silent, no_ldac, restart, nc=False, eq=False):
         self.device, self.v2 = device, generation == 'v2'
         self.nc = bytes([0x01, 0x00, 0x00, 0x00, 0x00]) if nc else None
+        self.eq = eq
+        self.preset, self.curve = 0x00, bytes([0x06] * 10)
+        self.multipoint, self.mp_pending = True, None
         self.mode, self.silent, self.no_ldac, self.restart = 0 if mode_on else 1, silent, no_ldac, restart
         self.connection = None
         self.buf = b''
@@ -911,13 +917,45 @@ class SonyHeadphones:
             asyncio.get_event_loop().call_later(0.2, lambda: self.send(dlc, b'\x15\x02\x01' if self.v2 else b'\x1B\x00\x01'))
         elif p[:2] == b'\x06\x00':
             if self.v2:
-                functions = [0x20, 0x12, 0xE3, 0xE2, 0x90, 0x61] + ([0x6B] if self.nc else [])
+                functions = ([0x20, 0x12, 0xE3, 0xE2, 0x90, 0x61] + ([0x6B] if self.nc else [])
+                             + ([0x50, 0xD2] if self.eq else []))
                 self.send(dlc, bytes([0x07, 0x00, len(functions)]) + b''.join(bytes([f, 0]) for f in functions))
             else:
                 functions = [0x11, 0x13, 0xE1, 0xE2, 0x61]
                 self.send(dlc, bytes([0x07, 0x00, len(functions)]) + bytes(functions))
         elif p[0] == 0x94:
             log.info('Sony control: alerts on')
+        elif self.eq and p == b'\x50\x00\x01':
+            self.send(dlc, bytes.fromhex('51 00 0A 0D 08 00 00 30 00 31 00 32 00 33 00 A0 00 A1 00 A2 00'))
+        elif self.eq and p == b'\x5A\x00':
+            hz = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+            self.send(dlc, b'\x5B\x00\x0A' + b''.join(b'\x01' + h.to_bytes(2, 'big') if h < 1000
+                                                         else b'\x02' + (h // 1000).to_bytes(2, 'big') for h in hz))
+        elif self.eq and p == b'\x56\x00':
+            self.send(dlc, bytes([0x57, 0x00, self.preset, 0x0A]) + self.curve)
+        elif self.eq and p[:2] == b'\x58\x00' and len(p) >= 4:
+            if p[2] == 0xA0 and len(p) == 4 + p[3]:
+                self.preset, self.curve = 0xA0, p[4:]
+            else:
+                self.preset = p[2]
+            log.info('Sony control: equalizer preset %02X, curve %s', self.preset, self.curve.hex())
+            self.send(dlc, bytes([0x59, 0x00, self.preset, 0x0A]) + self.curve)
+        elif self.eq and p == b'\xD0\xD2\x01':
+            out = b'\xD1\xD2\x00\x01'
+            for s in (b'MULTIPOINT_SETTING', b'MULTIPOINT_SETTING_SUMMARY_LDAC_AVAILABLE'):
+                out += bytes([len(s)]) + s
+            self.send(dlc, out)
+        elif self.eq and p == b'\xD6\xD2':
+            self.send(dlc, bytes([0xD7, 0xD2, 0x00, 0x00 if self.multipoint else 0x01]))
+        elif self.eq and p[:3] == b'\xD8\xD2\x00' and len(p) == 4:
+            self.mp_pending = p[3] == 0x00
+            self.send(dlc, b'\x99\x00\x07\x01')
+        elif self.eq and p[0] == 0x98 and self.mp_pending is not None:
+            if p[3:4] == b'\x01':
+                self.multipoint = self.mp_pending
+                log.info('Sony control: multipoint %s', 'on' if self.multipoint else 'off')
+                self.send(dlc, bytes([0xD9, 0xD2, 0x00, 0x00 if self.multipoint else 0x01]))
+            self.mp_pending = None
         elif self.nc and p == b'\x66\x17':
             self.send(dlc, b'\x67\x17' + self.nc)
         elif self.nc and p[:2] == b'\x68\x17' and len(p) == 7:
@@ -1461,7 +1499,7 @@ async def main(args):
     sony = None
     if args.sony:
         sony = SonyHeadphones(device, args.sony_generation, args.sony == 'on', args.sony_silent, args.sony_no_ldac,
-                              args.sony_restart, args.sony_nc)
+                              args.sony_restart, args.sony_nc, args.sony_eq)
     nothing = None
     if args.nothing:
         nothing = NothingEarbuds(device, {'standard': 0, 'lhdc': 1, 'ldac': 2}[args.nothing], args.nothing_model,
@@ -2098,6 +2136,8 @@ if __name__ == '__main__':
     parser.add_argument('--sony-generation', choices=['v1', 'v2'], default='v2', help='the protocol generation')
     parser.add_argument('--sony-silent', action='store_true', help='with --sony, answer nothing')
     parser.add_argument('--sony-no-ldac', action='store_true', help='with --sony, never list LDAC')
+    parser.add_argument('--sony-eq', action='store_true',
+                        help='with --sony (v2), offer the equalizer and a multipoint setting')
     parser.add_argument('--sony-nc', action='store_true',
                         help='with --sony (v2), offer noise control, off at first')
     parser.add_argument('--sony-restart', action='store_true',

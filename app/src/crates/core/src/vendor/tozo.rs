@@ -1,5 +1,5 @@
-//! TOZO headphones: noise control over their control channel, RFCOMM
-//! channel 1 ([`super::control`]).
+//! TOZO headphones: noise control and the custom equalizer over their
+//! control channel, RFCOMM channel 1 ([`super::control`]).
 //!
 //! A frame is `op | id | length | payload | check`, the same both ways:
 //! op 00 reads the parameter `id`, op 10 writes it, and the check byte is
@@ -11,7 +11,8 @@
 //! - 0x30 reads the noise mode in force (0 off, 1 noise cancellation,
 //!   2 transparency, 6 adaptive; others are modes not offered here);
 //! - 0x04 turns noise cancellation on (01) or off (00);
-//! - 0x05 turns transparency on (01).
+//! - 0x05 turns transparency on (01);
+//! - 0x0B reads and writes the custom equalizer.
 //!
 //! The three are read one after the other. Once the mode read answers,
 //! Off and noise cancellation are offered if 0x04 answers too (or the mode
@@ -22,9 +23,23 @@
 //! still give the old mode. A mode changed on the headphones themselves is
 //! not reported.
 //!
+//! The equalizer has 10 bands, 20 Hz to 12.8 kHz, one octave apart. Its
+//! read answers 20 bytes: each band's gain in tenths of a dB (a signed
+//! byte), then 10 more bytes per band whose meaning is not settled. A write
+//! carries all 10 gains, those 10 bytes exactly as read, and a last byte:
+//! 00 applies the curve at once without saving it, 01 would also replace
+//! the curve the headphones keep. Only 00 is sent, so the headphones' own
+//! curve comes back when they power off. As a read may lag a write, or not
+//! show an unsaved one at all, the write's status (00: taken) confirms it;
+//! without a status the curve is read back, twice at most. Gains are offered
+//! within +-5 dB, the range seen taken on every model. No preset can be
+//! chosen: the maker's app writes its presets as curves, and their names
+//! and gains are not known. Multipoint can be read but its write is not
+//! known: not offered.
+//!
 //! While another app controls the headphones, its frames are only watched:
-//! the mode shown comes from the headphones' answer to the app's mode read.
-//! A write's answer is a status, not the mode: not used.
+//! the mode and the curve shown come from the headphones' answers to the
+//! app's reads. A write's answer is a status, not the value: not used.
 //!
 //! No Device ID record or service of TOZO's own is known: only developer
 //! mode's "Always" uses the protocol. Not tried with real headphones yet
@@ -34,7 +49,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
-use ipc::NoiseMode;
+use ipc::{EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -54,10 +69,20 @@ const WRITE: u8 = 0x10;
 const NOISE_MODE: u8 = 0x30;
 const NOISE_CANCELLING: u8 = 0x04;
 const TRANSPARENCY: u8 = 0x05;
+const EQ: u8 = 0x0B;
 
 const OFF: u8 = 0x00;
 const ON: u8 = 0x01;
 const TAKEN: u8 = 0x00;
+
+/// The equalizer's bands
+const EQ_HZ: [u32; 10] = [20, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800];
+/// Gains offered, tenths of a dB
+const EQ_MIN: i16 = -50;
+const EQ_MAX: i16 = 50;
+/// The write's last byte: apply now, do not save. 01 (save, replacing the
+/// headphones' own curve) is never sent.
+const EQ_LIVE: u8 = 0x00;
 
 /// A longer payload: not a frame of ours (the channel also carries other
 /// packets)
@@ -96,6 +121,33 @@ fn write(mode: NoiseMode) -> Option<Vec<u8>> {
         NoiseMode::Transparency => Some(frame(WRITE, TRANSPARENCY, &[ON])),
         NoiseMode::Adaptive => None,
     }
+}
+
+/// The curve of an equalizer read's answer: the gains (tenths of a dB) and
+/// the 10 bytes kept for the write
+fn eq_curve(payload: &[u8]) -> Option<(Vec<i16>, [u8; 10])> {
+    if payload.len() != 2 * EQ_HZ.len() {
+        return None;
+    }
+    let gains = payload[..10].iter().map(|&b| i16::from(b as i8)).collect();
+    Some((gains, payload[10..].try_into().ok()?))
+}
+
+/// The equalizer write: `gains` (tenths of a dB) and `kept`, as read
+fn eq_write(gains: &[i16], kept: &[u8; 10]) -> Option<Vec<u8>> {
+    if gains.len() != EQ_HZ.len() {
+        return None;
+    }
+    let mut payload: Vec<u8> = gains.iter().map(|&g| g.clamp(i8::MIN.into(), i8::MAX.into()) as i8 as u8).collect();
+    payload.extend(kept);
+    payload.push(EQ_LIVE);
+    Some(frame(WRITE, EQ, &payload))
+}
+
+/// Shows `gains` as the custom curve
+fn show_eq(status: &mut ipc::BudsStatus, gains: Vec<i16>) {
+    let bands = EQ_HZ.iter().map(|&hz| EqBand { hz, min: EQ_MIN, max: EQ_MAX, step: 1 }).collect();
+    status.eq = Some(EqStatus { presets: Vec::new(), preset: None, bands, gains });
 }
 
 fn noise_mode(value: u8) -> Option<NoiseMode> {
@@ -159,6 +211,16 @@ struct Asked {
     at: Option<Instant>,
 }
 
+/// A curve written and not yet confirmed
+#[derive(Debug, Clone)]
+struct EqAsked {
+    gains: Vec<i16>,
+    read_backs: u32,
+    /// When the status is given up on, or the next read-back is due; None:
+    /// a read-back is on its way
+    at: Option<Instant>,
+}
+
 /// TOZO's side of [`super::control`]
 struct Tozo {
     frames: Frames,
@@ -173,6 +235,9 @@ struct Tozo {
     transparency: bool,
     refused: Vec<NoiseMode>,
     asked: Option<Asked>,
+    /// The 10 bytes after the gains, as read: sent back as they are
+    eq_kept: Option<[u8; 10]>,
+    eq_asked: Option<EqAsked>,
     /// Watching another app: its frames to the headphones (theirs go
     /// through `frames`), and the parameters it read, not yet answered
     app_frames: Frames,
@@ -191,6 +256,8 @@ impl Tozo {
             transparency: false,
             refused: Vec::new(),
             asked: None,
+            eq_kept: None,
+            eq_asked: None,
             app_frames: Frames::default(),
             app_reads: Vec::new(),
         }
@@ -224,7 +291,41 @@ impl Tozo {
         out.status.noise_modes = modes;
     }
 
+    /// An equalizer read's answer
+    fn eq_read(&mut self, payload: &[u8], now: Instant, out: &mut Out) {
+        let Some((gains, kept)) = eq_curve(payload) else {
+            tracing::info!("{NAME}: equalizer answer of {} bytes not known", payload.len());
+            return;
+        };
+        if self.eq_kept.is_none() {
+            tracing::info!("{NAME}: custom equalizer, 10 bands");
+        }
+        self.eq_kept = Some(kept);
+        if let Some(a) = self.eq_asked.as_mut() {
+            if a.gains == gains {
+                self.eq_asked = None;
+            } else if a.read_backs < READ_BACKS {
+                a.at = Some(now + READ_BACK_DELAY);
+            } else {
+                tracing::info!("{NAME}: custom equalizer not confirmed");
+                self.eq_asked = None;
+            }
+        }
+        show_eq(&mut out.status, gains);
+    }
+
     fn reply(&mut self, r: Reply, now: Instant, out: &mut Out) {
+        if r.op == WRITE && r.id == EQ {
+            // The status confirms the curve: a read may not show it
+            if let ([status], Some(a)) = (&r.payload[..], self.eq_asked.take()) {
+                if *status == TAKEN {
+                    show_eq(&mut out.status, a.gains);
+                } else {
+                    tracing::info!("{NAME}: custom equalizer refused (status {status})");
+                }
+            }
+            return;
+        }
         if r.op == WRITE {
             if let [status] = r.payload[..]
                 && status != TAKEN
@@ -270,6 +371,7 @@ impl Tozo {
                 self.transparency = true;
                 self.modes(out);
             }
+            (EQ, payload) => self.eq_read(payload, now, out),
             _ => {}
         }
         self.pump(now, out);
@@ -282,7 +384,7 @@ impl Protocol for Tozo {
     }
 
     fn start(&mut self, out: &mut Out) {
-        self.queue.extend([NOISE_MODE, NOISE_CANCELLING, TRANSPARENCY]);
+        self.queue.extend([NOISE_MODE, NOISE_CANCELLING, TRANSPARENCY, EQ]);
         self.pump(Instant::now(), out);
     }
 
@@ -302,13 +404,28 @@ impl Protocol for Tozo {
         self.asked = Some(Asked { mode, read_backs: 0, at: Some(Instant::now() + READ_BACK_DELAY) });
     }
 
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        let offered = out.status.eq.as_ref().is_some_and(|e| e.bands.len() == gains.len());
+        let gains: Vec<i16> = gains.iter().map(|g| g.clamp(&EQ_MIN, &EQ_MAX)).copied().collect();
+        let Some(w) = self.eq_kept.as_ref().filter(|_| offered).and_then(|k| eq_write(&gains, k)) else { return };
+        out.send(w);
+        self.eq_asked = Some(EqAsked { gains, read_backs: 0, at: Some(Instant::now() + READ_TIMEOUT) });
+    }
+
     fn deadline(&self) -> Option<Instant> {
-        [self.waiting.map(|w| w.1), self.asked.and_then(|a| a.at)].into_iter().flatten().min()
+        [self.waiting.map(|w| w.1), self.asked.and_then(|a| a.at), self.eq_asked.as_ref().and_then(|a| a.at)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
         if let Some((id, _)) = self.waiting.filter(|w| w.1 <= now) {
             self.waiting = None;
+            if id == EQ && self.eq_asked.as_ref().is_some_and(|a| a.at.is_none()) {
+                tracing::info!("{NAME}: custom equalizer not confirmed");
+                self.eq_asked = None;
+            }
             if id == NOISE_MODE {
                 if let Some(a) = self.asked.take() {
                     tracing::info!("{NAME}: {:?} not confirmed", a.mode);
@@ -325,6 +442,16 @@ impl Protocol for Tozo {
             a.at = None;
             a.read_backs += 1;
             self.queue.push_front(NOISE_MODE);
+        }
+        // No status, or a read-back that did not show the curve: read again
+        if let Some(a) = self.eq_asked.as_mut()
+            && a.at.is_some_and(|t| t <= now)
+        {
+            a.at = None;
+            a.read_backs += 1;
+            if !self.queue.contains(&EQ) {
+                self.queue.push_back(EQ);
+            }
         }
         self.pump(now, out);
     }
@@ -346,8 +473,14 @@ impl Protocol for Tozo {
             }
             let Some(i) = self.app_reads.iter().position(|&id| id == r.id) else { continue };
             self.app_reads.remove(i);
-            if let (NOISE_MODE, &[value]) = (r.id, &r.payload[..]) {
-                out.status.noise = noise_mode(value);
+            match (r.id, &r.payload[..]) {
+                (NOISE_MODE, &[value]) => out.status.noise = noise_mode(value),
+                (EQ, payload) => {
+                    if let Some((gains, _)) = eq_curve(payload) {
+                        show_eq(&mut out.status, gains);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -404,6 +537,8 @@ mod tests {
         assert_eq!(sent(&mut out), [read(TRANSPARENCY)]);
         t.received(&hex("00 05 01 00 00"), &mut out);
         assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(sent(&mut out), [read(EQ)]);
+        t.received(&eq_answer(&[0; 10]), &mut out);
         assert!(t.deadline().is_none());
 
         // Written, taken, then read back: the old mode first, then the new
@@ -538,7 +673,7 @@ mod tests {
         assert_eq!(w.feed(&hex("00 30 00 00"), false), None);
         let status = w.feed(&hex("00 30 01 01 01"), true).unwrap();
         assert_eq!(status.noise, Some(NoiseMode::NoiseCancellation));
-        assert!(status.noise_read_only && status.noise_modes.is_empty());
+        assert!(status.read_only && status.noise_modes.is_empty());
     }
 
     #[test]
@@ -555,9 +690,158 @@ mod tests {
             t.timer(now, &mut out);
             reads.extend(sent(&mut out));
         }
-        assert_eq!(reads, [read(NOISE_MODE), read(NOISE_CANCELLING), read(TRANSPARENCY)]);
+        assert_eq!(reads, [read(NOISE_MODE), read(NOISE_CANCELLING), read(TRANSPARENCY), read(EQ)]);
         // Only the parameter reads answer: still nothing without the mode
         t.received(&hex("00 04 01 01 01"), &mut out);
         assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.eq, None);
+        t.set_eq_gains(&[0; 10], &mut out);
+        assert!(sent(&mut out).is_empty());
+    }
+
+    const KEPT: &str = "05 06 07 08 0A 0C 0E 10 12 14";
+
+    /// An equalizer read's answer with `gains` (tenths of a dB)
+    fn eq_answer(gains: &[i16; 10]) -> Vec<u8> {
+        let mut payload: Vec<u8> = gains.iter().map(|&g| g as i8 as u8).collect();
+        payload.extend(hex(KEPT));
+        frame(READ, EQ, &payload)
+    }
+
+    /// A run up to the equalizer read, answered with `gains`
+    fn eq_run(gains: &[i16; 10]) -> (Tozo, Out) {
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        t.start(&mut out);
+        for answer in ["00 30 01 01 01", "00 04 01 01 01", "00 05 01 00 00"] {
+            sent(&mut out);
+            t.received(&hex(answer), &mut out);
+        }
+        assert_eq!(sent(&mut out), [hex("00 0B 00 00")]);
+        t.received(&eq_answer(gains), &mut out);
+        (t, out)
+    }
+
+    #[test]
+    fn eq_frames() {
+        let kept: [u8; 10] = hex(KEPT).try_into().unwrap();
+        // Flat, and a curve the headphones took, both applied without saving
+        assert_eq!(
+            eq_write(&[0; 10], &kept),
+            Some(hex("10 0B 15 00 00 00 00 00 00 00 00 00 00 05 06 07 08 0A 0C 0E 10 12 14 00 74"))
+        );
+        assert_eq!(
+            eq_write(&[60, 50, 40, 20, 0, 0, 0, 0, 10, 20], &kept),
+            Some(hex("10 0B 15 3C 32 28 14 00 00 00 00 0A 14 05 06 07 08 0A 0C 0E 10 12 14 00 3C"))
+        );
+        // Never the save flag; a byte's range at most; not 10 gains: none
+        let w = eq_write(&[-10, 0, 0, 0, 0, 0, 0, 0, 0, 900], &kept).unwrap();
+        assert_eq!(w[3], 0xF6);
+        assert_eq!(w[12], 127);
+        assert_eq!(w[23], EQ_LIVE);
+        assert_eq!(eq_write(&[0; 9], &kept), None);
+        // The read's answer
+        let (gains, k) = eq_curve(&frame_payload(&eq_answer(&[-10, 5, 0, 0, 0, 0, 0, 0, 0, 50]))).unwrap();
+        assert_eq!(gains, [-10, 5, 0, 0, 0, 0, 0, 0, 0, 50]);
+        assert_eq!(k, kept);
+        assert_eq!(eq_curve(&[0; 21]), None);
+        assert_eq!(eq_curve(&[0; 10]), None);
+    }
+
+    fn frame_payload(f: &[u8]) -> Vec<u8> {
+        f[3..f.len() - 1].to_vec()
+    }
+
+    #[test]
+    fn eq_run_by_hand() {
+        let (mut t, mut out) = eq_run(&[10, 0, 0, 0, 0, 0, 0, 0, 0, -20]);
+        let eq = out.status.eq.clone().unwrap();
+        assert!(eq.presets.is_empty() && eq.preset.is_none());
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), EQ_HZ);
+        assert!(eq.bands.iter().all(|b| (b.min, b.max, b.step) == (-50, 50, 1)));
+        assert_eq!(eq.gains, [10, 0, 0, 0, 0, 0, 0, 0, 0, -20]);
+        assert_eq!(out.status.multipoint, None);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // Written, taken: shown
+        let curve = [-10, 0, 0, 0, 0, 0, 0, 0, 0, 30];
+        t.set_eq_gains(&curve, &mut out);
+        let kept: [u8; 10] = hex(KEPT).try_into().unwrap();
+        assert_eq!(sent(&mut out), [eq_write(&curve, &kept).unwrap()]);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains[0], 10);
+        t.received(&hex("10 0B 01 00 00"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, curve);
+        assert!(t.deadline().is_none());
+        // Refused: as it was
+        t.set_eq_gains(&[50; 10], &mut out);
+        sent(&mut out);
+        t.received(&hex("10 0B 01 01 01"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, curve);
+        assert!(t.deadline().is_none());
+        // No status: read back; the first read still has the old curve
+        t.set_eq_gains(&[20; 10], &mut out);
+        sent(&mut out);
+        t.timer(t.deadline().unwrap(), &mut out);
+        assert_eq!(sent(&mut out), [read(EQ)]);
+        t.received(&eq_answer(&curve), &mut out);
+        t.timer(t.deadline().unwrap(), &mut out);
+        assert_eq!(sent(&mut out), [read(EQ)]);
+        t.received(&eq_answer(&[20; 10]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [20; 10]);
+        assert!(t.deadline().is_none());
+        // Not one gain per band: not sent; beyond the range: clamped
+        t.set_eq_gains(&[0; 3], &mut out);
+        assert!(sent(&mut out).is_empty());
+        t.set_eq_gains(&[90, -90, 0, 0, 0, 0, 0, 0, 0, 0], &mut out);
+        assert_eq!(sent(&mut out)[0][3..5], [50, (-50i8) as u8]);
+    }
+
+    #[test]
+    fn eq_not_confirmed() {
+        let (mut t, mut out) = eq_run(&[0; 10]);
+        t.set_eq_gains(&[10; 10], &mut out);
+        sent(&mut out);
+        // No status, two read-backs with the old curve: the curve read shows
+        for _ in 0..2 {
+            t.timer(t.deadline().unwrap(), &mut out);
+            assert_eq!(sent(&mut out), [read(EQ)]);
+            t.received(&eq_answer(&[0; 10]), &mut out);
+        }
+        assert!(t.deadline().is_none());
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [0; 10]);
+        // A read-back never answered
+        t.set_eq_gains(&[10; 10], &mut out);
+        sent(&mut out);
+        t.timer(t.deadline().unwrap(), &mut out);
+        sent(&mut out);
+        t.timer(t.deadline().unwrap(), &mut out);
+        assert!(t.deadline().is_none());
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [0; 10]);
+        // An answer of another length: no equalizer
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        t.waiting = Some((EQ, Instant::now() + READ_TIMEOUT));
+        t.received(&frame(READ, EQ, &[0; 20][..19]), &mut out);
+        assert_eq!(out.status.eq, None);
+    }
+
+    #[test]
+    fn eq_watched() {
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        let answer = eq_answer(&[-5, 0, 0, 0, 0, 0, 0, 0, 0, 5]);
+        // An answer with no read of it seen
+        t.observe(&answer, true, &mut out);
+        assert_eq!(out.status.eq, None);
+        t.observe(&read(EQ), false, &mut out);
+        for piece in answer.chunks(3) {
+            t.observe(piece, true, &mut out);
+        }
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-5, 0, 0, 0, 0, 0, 0, 0, 0, 5]);
+        // The app's write and its status alone change nothing
+        let kept: [u8; 10] = hex(KEPT).try_into().unwrap();
+        t.observe(&eq_write(&[0; 10], &kept).unwrap(), false, &mut out);
+        t.observe(&hex("10 0B 01 00 00"), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains[0], -5);
+        assert!(sent(&mut out).is_empty());
     }
 }

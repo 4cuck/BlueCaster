@@ -82,7 +82,7 @@ Todas essas opções vêm desativadas por padrão e entram em vigor quando a pr�
 
 ### Fabricantes {#developer-vendors}
 
-Na guia **Transmissão**, em **Fabricantes**, você define se o BlueCaster usa os protocolos próprios dos fones: Huawei para LDAC e baixa latência, OPPO para Hi-Res, vivo para LE Audio, e AirPods e muitos outros fones para bateria e controle de ruído (consulte [Codecs](usage#codecs)).
+Na guia **Transmissão**, em **Fabricantes**, você define se o BlueCaster usa os protocolos próprios dos fones: Huawei para LDAC e baixa latência, OPPO para Hi-Res, vivo para LE Audio, e AirPods e muitos outros fones para bateria, controle de ruído, equalizador e multiponto (consulte [Codecs](usage#codecs)).
 
 - Cada fabricante tem **Protocolo do fabricante**:
   - **Automático** (o padrão): fones que se identificam como desse fabricante, seja qual for o nome deles

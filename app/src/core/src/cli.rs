@@ -3269,10 +3269,27 @@ fn buds_line(b: &ipc::BudsStatus) -> String {
         let now = b.noise.map_or("unknown".to_owned(), |m| format!("{m:?}"));
         line += &format!(", noise control {now} of {}", modes.join("/"));
     }
-    if b.noise_read_only
+    if b.read_only
         && let Some(now) = b.noise
     {
-        line += &format!(", noise control {now:?} (set in another app)");
+        line += &format!(", noise control {now:?}");
+    }
+    if let Some(on) = b.multipoint {
+        line += if on { ", multipoint on" } else { ", multipoint off" };
+    }
+    if let Some(eq) = &b.eq {
+        let now = match eq.preset.and_then(|i| eq.presets.get(i as usize)) {
+            Some(name) => format!("preset {name}"),
+            None if !eq.gains.is_empty() => {
+                let gains: Vec<String> = eq.gains.iter().map(|&g| format!("{:+.1}", g as f32 / 10.0)).collect();
+                format!("custom {} dB", gains.join("/"))
+            }
+            None => "unknown".to_owned(),
+        };
+        line += &format!(", equalizer {now} ({} presets, {} bands)", eq.presets.len(), eq.bands.len());
+    }
+    if b.read_only {
+        line += " (set in another app)";
     }
     if !b.ear.is_empty() {
         let ear: Vec<String> = b.ear.iter().map(|e| format!("{e:?}")).collect();

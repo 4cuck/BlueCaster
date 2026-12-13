@@ -38,6 +38,7 @@ use crate::app::{self, AdapterSection, Route, RouteName};
 use crate::core::Core;
 use crate::screens::codecs::{choose_codec, settle, settling};
 use crate::theme::{self, ActivePalette as _};
+use crate::ui::buds_eq::{eq_row, multipoint_row};
 use crate::ui::stream::{
     CodecBadge, LinkSparkline, OnError, QualityIndicator, VolumeControl, adapter_hung, battery_level, bud_batteries,
     codec_badge, connect_button, dot, error_panel, firmware_download, firmware_folder_button, low_latency_row, mic_row,
@@ -527,10 +528,22 @@ impl Render for DeviceCard {
         let buds = card.battery.then(|| bud_batteries(&key, stream, cx)).flatten();
         let noise = card.live.then(|| noise_row(&key, stream, cx)).flatten();
         let low_latency = card.live.then(|| low_latency_row(&key, stream, cx)).flatten();
+        let multipoint = card.live.then(|| multipoint_row(&key, stream, cx)).flatten();
+        let eq = card.live.then(|| eq_row(&key, stream, cx)).flatten();
         let has_buds = buds.is_some();
-        let earbuds = (has_buds || noise.is_some() || low_latency.is_some()).then(|| {
-            div().flex().flex_col().gap(theme::S3).min_w_0().children(buds).children(noise).children(low_latency)
-        });
+        let earbuds = (has_buds || noise.is_some() || low_latency.is_some() || multipoint.is_some() || eq.is_some())
+            .then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::S3)
+                    .min_w_0()
+                    .children(buds)
+                    .children(noise)
+                    .children(eq)
+                    .children(multipoint)
+                    .children(low_latency)
+            });
         // The device, battery and state, the codec; the sidebar shows the same
         let name_size = px(22.);
         let name = div()

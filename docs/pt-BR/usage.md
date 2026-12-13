@@ -37,9 +37,13 @@ A tela Início mostra um cartão para cada dispositivo de áudio salvo, com o es
   - Escolher um codec desativa a seleção automática. Para ativá-la de novo, use a tela Codecs.
   - Se o codec em uso não for o que você escolheu, a linha do codec mostra brevemente o motivo, por exemplo **aptX Adaptive (Opus não é compatível)**. Depois, um sinal de aviso continua na linha. Passe o mouse sobre o sinal para ver o motivo.
 - **Qualidade da conexão**: um pequeno gráfico enquanto o dispositivo transmite.
-- **Bateria e controle de ruído dos fones** (experimental; só no modo de desenvolvedor até ser testado com fones reais): a bateria de cada fone e do estojo, e **Controle de ruído** com os modos que o seu modelo oferece (**Desativado**, **Cancelamento de ruído**, **Transparência**, **Adaptativo**). Essas informações aparecem alguns segundos após o início da transmissão.
+- **Configurações dos fones** (experimental; só no modo de desenvolvedor até ser testado com fones reais): as configurações do seu modelo aparecem alguns segundos após o início da transmissão.
+  - A bateria de cada fone e do estojo.
+  - **Controle de ruído** com os modos que o seu modelo oferece (**Desativado**, **Cancelamento de ruído**, **Transparência**, **Adaptativo**).
+  - **Equalizador**: as predefinições dos próprios fones. Se os fones tiverem bandas ajustáveis, **Personalizado** e o botão de engrenagem abrem um controle deslizante para cada banda. Essas configurações são dos próprios fones e independentes do equalizador do BlueCaster.
+  - **Conectar a dois dispositivos ao mesmo tempo**. Alguns fones reiniciam quando essa configuração muda. Em seguida, a transmissão se reconecta automaticamente.
   - Fabricantes compatíveis: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme e TOZO. As informações exibidas dependem do que cada modelo informa.
-  - Quando outro aplicativo deste PC controla os fones por meio do BlueCaster, **Controle de ruído** mostra o modo definido nesse aplicativo. Para mudar o modo, use esse aplicativo. O BlueCaster volta a assumir o controle quando esse aplicativo é fechado.
+  - Quando outro aplicativo deste PC controla os fones por meio do BlueCaster, essas configurações mostram os valores definidos nesse aplicativo. Para alterá-los, use esse aplicativo. O BlueCaster volta a assumir o controle quando esse aplicativo é fechado.
 - **Erros** mostram a causa e, quando existe, um botão que resolve o problema (**Substituir pelo driver WinUSB**, **Reiniciar Bluetooth**, **Tentar novamente**, ...).
 - **Avisos** acima dos cartões, exibidos até você fechá-los: outro adaptador Bluetooth está ativo no Windows, ou fones OPPO ativaram o Hi-Res (consulte [OPPO Hi-Res](#oppo-hi-res)).
 

@@ -9,24 +9,25 @@
 //! - a request: `AA BB CC | command | length | data | checksum`;
 //! - its answer: `DD EE FF | command | status | length | data | checksum`, with
 //!   the request's command byte; a status of 0 is a refusal;
-//! - an event the headphones send by themselves: `85 86 87 | sequence | event
-//!   | data`, without a checksum. Event 0x01 carries 3 bytes, 0x08 none, 0x09
-//!   two, every other event one.
+//! - an event the headphones send by themselves: `85 86 87 | length | event
+//!   | data`, without a checksum; the length counts the event byte and its
+//!   data.
 //!
-//! The checksum is CRC-16/MODBUS over everything between the three start bytes
-//! and the checksum, low byte first. Every request carries one data byte.
+//! The checksum covers everything between the three start bytes and the
+//! checksum, low byte first: CRC-16/MODBUS on a request, CRC-16/CCITT-FALSE
+//! on an answer.
 //!
 //! Command 0x04 (data 00) reads the whole state: data byte 5 is dual device
 //! connection, 6 game mode, 7 Hi-Res, each 01 when on. Command 0x0B writes
 //! Hi-Res (00 off, 01 on).
 //!
-//! With Hi-Res on, the headphones are expected to turn dual device connection
-//! and game mode off: UGREEN's app treats them as excluded by LDAC. Whether the
-//! headphones do it themselves is not known. So [`Asked::Written`] keeps which
+//! With Hi-Res on, the headphones turn dual device connection off and refuse
+//! to turn it on; game mode is excluded too. So [`Asked::Written`] keeps which
 //! of the two were on before; when the Hi-Res setting is set back, the state
 //! is read again and only a setting that was on before and is off now is
-//! turned on again. Dual device connection and game mode are written for that
-//! restore only, and nothing else but the state read and Hi-Res is ever sent.
+//! turned on again. The codec switch writes dual device connection and game
+//! mode for that restore only, and nothing else but the state read and
+//! Hi-Res.
 //!
 //! As the serial port service is common, nothing is written to a device whose
 //! answer to the state read is not in UGREEN's format with a valid checksum,
@@ -40,9 +41,27 @@
 //! in UGREEN's app (deep when none is), adaptive is D1, and off and
 //! transparency keep the depth they had where UGREEN's app writes that
 //! value. A write is read back before the new mode shows. The battery is
-//! one value for both sides: not read. While another app controls the
-//! headphones, the mode shows from their state answers and events
-//! ([`Protocol::observe`]).
+//! one value for both sides: not read.
+//!
+//! The same channel sets the equalizer preset (command 0x05, state byte 4,
+//! event 0x05; eight presets, no custom bands) and dual device connection
+//! (command 0x06, state byte 5, event 0x0C), each read back after a write.
+//! Dual device connection is not turned on while Hi-Res reads on: the
+//! headphones refuse it.
+//!
+//! Turning dual device connection off names the device to drop: `00`, its
+//! index and its address as command 0x0D lists them. A bare `00` would drop
+//! every link, BlueCaster's too, so it is never sent. The list is read first
+//! (one answer per device, the one asking always index 1), and the write
+//! goes out only when it holds exactly two devices and the other one is
+//! neither index 1 nor an address ever listed as index 1. Otherwise (one
+//! device only, a list not complete) nothing is written and the switch stays
+//! on. Where another device also holds a control channel (UGREEN's app on a
+//! phone), the headphones drop both links and reconnect: BlueCaster's
+//! stream and control channel then reconnect too.
+//!
+//! While another app controls the headphones, the settings show from their
+//! state answers and events ([`Protocol::observe`]).
 //!
 //! UGREEN's company id in a Device ID record is assumed, not seen. Not tried
 //! with real headphones yet: used only in developer mode
@@ -52,7 +71,7 @@ use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
-use ipc::NoiseMode;
+use ipc::{BudsStatus, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -136,13 +155,25 @@ impl Request {
     }
 }
 
-/// CRC-16/MODBUS
+/// CRC-16/MODBUS: a request's checksum
 fn crc16(data: &[u8]) -> u16 {
     let mut crc = 0xFFFFu16;
     for &b in data {
         crc ^= u16::from(b);
         for _ in 0..8 {
             crc = if crc & 1 != 0 { (crc >> 1) ^ 0xA001 } else { crc >> 1 };
+        }
+    }
+    crc
+}
+
+/// CRC-16/CCITT-FALSE: an answer's checksum
+fn answer_crc(data: &[u8]) -> u16 {
+    let mut crc = 0xFFFFu16;
+    for &b in data {
+        crc ^= u16::from(b) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
         }
     }
     crc
@@ -164,16 +195,6 @@ enum Frame {
     BadChecksum {
         command: u8,
     },
-}
-
-/// Data bytes of an event
-fn event_length(event: u8) -> usize {
-    match event {
-        0x01 => 3,
-        0x08 => 0,
-        0x09 => 2,
-        _ => 1,
-    }
 }
 
 /// Cuts the bytes received into frames: one may come in pieces, one piece may
@@ -206,7 +227,7 @@ impl Frames {
                     break;
                 }
                 let (command, status) = (b[3], b[4]);
-                if crc16(&b[3..end]).to_le_bytes() == b[end..end + 2] {
+                if answer_crc(&b[3..end]).to_le_bytes() == b[end..end + 2] {
                     out.push(Frame::Answer { command, status, data: b[6..end].to_vec() });
                     self.buf.drain(..end + 2);
                 } else {
@@ -215,10 +236,15 @@ impl Frames {
                     self.buf.remove(0);
                 }
             } else if b[..3] == EVENT {
-                if b.len() < 5 {
+                if b.len() < 4 {
                     break;
                 }
-                let end = 5 + event_length(b[4]);
+                // The length counts the event byte: 0 is no event
+                if b[3] == 0 {
+                    self.buf.remove(0);
+                    continue;
+                }
+                let end = 4 + usize::from(b[3]);
                 if b.len() < end {
                     break;
                 }
@@ -542,14 +568,28 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     written
 }
 
-/// Noise control over the serial port service ([`super::Vendor::control`])
+/// Noise control, equalizer and dual device connection over the serial port
+/// service ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: |_| Box::new(Noise::default()) };
 
 const NOISE: u8 = 0x09;
-/// Byte of the state read's answer
+const EQ_PRESET: u8 = 0x05;
+/// The devices connected: one answer per device, `total | index | name |
+/// address (6 bytes, reversed)`
+const DEVICES: u8 = 0x0D;
+/// Bytes of the state read's answer
 const STATE_NOISE: usize = 3;
-/// Event: the noise control value changed
+const STATE_EQ: usize = 4;
+/// Events: a setting changed
 const EVENT_NOISE: u8 = 0x02;
+const EVENT_EQ: u8 = 0x05;
+const EVENT_DUAL_CONNECTION: u8 = 0x0C;
+
+/// The equalizer presets, by their value
+const EQ_PRESETS: [&str; 8] =
+    ["Classic", "Jazz", "Electronic", "Pop", "Classical", "Rock", "Bass Boost", "Treble Boost"];
+/// The device that asks for the list of devices
+const OWN_INDEX: u8 = 1;
 
 const DEPTH_DEEP: u8 = 0xA;
 const DEPTH_MEDIUM: u8 = 0xB;
@@ -600,22 +640,126 @@ fn noise_raw(mode: NoiseMode, raw: Option<u8>) -> u8 {
     }
 }
 
-fn noise_frame(raw: u8) -> Vec<u8> {
+/// A request writing `value` with `command`
+fn write_frame(command: u8, value: u8) -> Vec<u8> {
+    request_frame(command, &[value])
+}
+
+/// A request of `command` with `data`
+fn request_frame(command: u8, data: &[u8]) -> Vec<u8> {
     let mut f = REQUEST.to_vec();
-    f.extend([NOISE, 1, raw]);
+    f.push(command);
+    f.push(data.len() as u8);
+    f.extend(data);
     let crc = crc16(&f[3..]);
     f.extend(crc.to_le_bytes());
     f
+}
+
+/// Dual device connection off for one device only: `00`, its index, its
+/// address as listed (reversed). Never the bare `00`, which drops every link.
+fn multipoint_off_frame(other: &Device) -> Vec<u8> {
+    let mut data = vec![OFF, other.index];
+    data.extend(other.address);
+    request_frame(DUAL_CONNECTION, &data)
+}
+
+/// A device in the answers to [`DEVICES`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Device {
+    total: u8,
+    index: u8,
+    /// As sent: reversed
+    address: [u8; 6],
+}
+
+impl Device {
+    /// From one answer's data; the name between index and address is not kept
+    fn parse(data: &[u8]) -> Option<Device> {
+        let (&total, &index) = (data.first()?, data.get(1)?);
+        let address: [u8; 6] = data.get(2..)?.last_chunk::<6>().copied()?;
+        (index >= 1 && index <= total).then_some(Device { total, index, address })
+    }
+}
+
+/// The device dual device connection off may name, from a complete list:
+/// exactly two devices, the other one neither index 1 (the one asking) nor
+/// an address seen as index 1 (`own`); None: no write is safe
+fn other_device(list: &[Device], own: &[[u8; 6]]) -> Option<Device> {
+    if list.len() != 2 || list.iter().any(|d| d.total != 2) || list[0].index == list[1].index {
+        return None;
+    }
+    let ours = list.iter().find(|d| d.index == OWN_INDEX)?;
+    let other = *list.iter().find(|d| d.index != OWN_INDEX)?;
+    let named_ok = other.address != ours.address && !own.contains(&other.address) && other.address != [0; 6];
+    named_ok.then_some(other)
+}
+
+fn noise_frame(raw: u8) -> Vec<u8> {
+    write_frame(NOISE, raw)
+}
+
+/// The preset of an equalizer value; None: not one known
+fn eq_preset(raw: u8) -> Option<u32> {
+    (usize::from(raw) < EQ_PRESETS.len()).then_some(u32::from(raw))
+}
+
+/// Dual device connection of its value; None: not one known
+fn dual_connection(raw: u8) -> Option<bool> {
+    match raw {
+        OFF => Some(false),
+        ON => Some(true),
+        _ => None,
+    }
+}
+
+/// Shows `preset` (a known one) in `status`, the presets offered with it
+fn show_eq(status: &mut BudsStatus, preset: u32) {
+    let eq = status.eq.get_or_insert_with(|| EqStatus {
+        presets: EQ_PRESETS.iter().map(|n| n.to_string()).collect(),
+        ..EqStatus::default()
+    });
+    eq.preset = Some(preset);
+}
+
+/// A setting written
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    Noise(NoiseMode),
+    /// A preset's value
+    Eq(u8),
+    Multipoint(bool),
+}
+
+impl Setting {
+    fn command(self) -> u8 {
+        match self {
+            Setting::Noise(_) => NOISE,
+            Setting::Eq(_) => EQ_PRESET,
+            Setting::Multipoint(_) => DUAL_CONNECTION,
+        }
+    }
+
+    /// Whether `status` shows it
+    fn shown(self, status: &BudsStatus) -> bool {
+        match self {
+            Setting::Noise(m) => status.noise == Some(m),
+            Setting::Eq(p) => status.eq.as_ref().and_then(|e| e.preset) == Some(u32::from(p)),
+            Setting::Multipoint(on) => status.multipoint == Some(on),
+        }
+    }
 }
 
 /// The answer waited for
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pending {
     State,
-    Write(NoiseMode),
+    Write(Setting),
+    /// The devices connected, before dual device connection is turned off
+    Devices,
 }
 
-/// The noise control protocol
+/// The noise control, equalizer and dual device connection protocol
 #[derive(Default)]
 struct Noise {
     frames: Frames,
@@ -623,26 +767,50 @@ struct Noise {
     /// When the pending answer is given up on
     until: Option<Instant>,
     tries: u32,
-    /// Asked for while another request was pending
-    queued: Option<NoiseMode>,
+    /// Asked for while another request was pending, one per kind, in order
+    queued: Vec<Setting>,
     /// Written, not read back yet
-    asked: Option<NoiseMode>,
-    /// The value read last
+    asked: Option<Setting>,
+    /// The noise control value read last
     raw: Option<u8>,
+    /// The Hi-Res value read last
+    hi_res: Option<u8>,
     /// Modes the headphones refused
     refused: Vec<NoiseMode>,
     /// Watched: an answer with a valid checksum came, so the channel speaks
     /// this protocol and its events (which have no checksum) are taken
     answered: bool,
+    /// The devices listed so far, while [`Pending::Devices`]
+    devices: Vec<Device>,
+    /// Addresses ever listed as index 1: never named in a write
+    own: Vec<[u8; 6]>,
+    /// The device dual device connection off names, for the write pending
+    drop: Option<Device>,
 }
 
 impl Noise {
     fn request(&mut self, pending: Pending, out: &mut Out) {
         let f = match pending {
             Pending::State => Request::StateRead.frame(),
-            Pending::Write(mode) => {
-                self.asked = Some(mode);
-                noise_frame(noise_raw(mode, self.raw))
+            Pending::Devices => {
+                self.devices.clear();
+                write_frame(DEVICES, 0x00)
+            }
+            // Off needs the other device: listed first
+            Pending::Write(Setting::Multipoint(false)) if self.drop.is_none() => {
+                return self.request(Pending::Devices, out);
+            }
+            Pending::Write(s) => {
+                self.asked = Some(s);
+                match s {
+                    Setting::Noise(mode) => noise_frame(noise_raw(mode, self.raw)),
+                    Setting::Eq(p) => write_frame(EQ_PRESET, p),
+                    Setting::Multipoint(true) => write_frame(DUAL_CONNECTION, ON),
+                    Setting::Multipoint(false) => match self.drop.take() {
+                        Some(d) => multipoint_off_frame(&d),
+                        None => return,
+                    },
+                }
             }
         };
         if self.pending != Some(pending) {
@@ -654,12 +822,23 @@ impl Noise {
         out.send(f);
     }
 
+    /// Writes `s` now, or after the request pending
+    fn write(&mut self, s: Setting, out: &mut Out) {
+        if self.pending.is_some() {
+            self.queued.retain(|q| std::mem::discriminant(q) != std::mem::discriminant(&s));
+            self.queued.push(s);
+        } else {
+            self.request(Pending::Write(s), out);
+        }
+    }
+
     fn settled(&mut self, out: &mut Out) {
         self.pending = None;
         self.until = None;
         self.tries = 0;
-        if let Some(mode) = self.queued.take() {
-            self.request(Pending::Write(mode), out);
+        if !self.queued.is_empty() {
+            let s = self.queued.remove(0);
+            self.request(Pending::Write(s), out);
         }
     }
 
@@ -681,38 +860,130 @@ impl Noise {
         out.status.noise = Some(mode);
     }
 
+    /// An equalizer value read or told
+    fn eq(&mut self, raw: u8, out: &mut Out) {
+        match eq_preset(raw) {
+            Some(p) => {
+                if out.status.eq.is_none() {
+                    tracing::info!("UGREEN: equalizer, preset {p}");
+                }
+                show_eq(&mut out.status, p);
+            }
+            None => {
+                tracing::info!("UGREEN: equalizer value {raw:#04X} not known");
+                if let Some(eq) = out.status.eq.as_mut() {
+                    eq.preset = None;
+                }
+            }
+        }
+    }
+
+    /// A dual device connection value read or told
+    fn multipoint(&mut self, raw: u8, out: &mut Out) {
+        match dual_connection(raw) {
+            Some(on) => {
+                if out.status.multipoint.is_none() {
+                    tracing::info!("UGREEN: dual device connection {}", on_off(raw));
+                }
+                out.status.multipoint = Some(on);
+            }
+            None => tracing::info!("UGREEN: dual device connection value {raw:#04X} not known"),
+        }
+    }
+
+    /// An answer to [`DEVICES`]: kept while listing, index 1 remembered
+    fn device(&mut self, status: u8, data: &[u8], out: &mut Out) {
+        let Some(d) = Device::parse(data).filter(|_| status != 0) else {
+            tracing::info!("UGREEN: a device list answer not understood ({} bytes)", data.len());
+            if self.pending == Some(Pending::Devices) {
+                self.devices_done(out);
+            }
+            return;
+        };
+        if d.index == OWN_INDEX && !self.own.contains(&d.address) {
+            self.own.push(d.address);
+        }
+        if self.pending != Some(Pending::Devices) {
+            return;
+        }
+        self.devices.retain(|k| k.index != d.index);
+        self.devices.push(d);
+        if self.devices.len() >= usize::from(d.total) {
+            self.devices_done(out);
+        }
+    }
+
+    /// The list is complete or given up on: dual device connection off only
+    /// when one other device can be named
+    fn devices_done(&mut self, out: &mut Out) {
+        let list = std::mem::take(&mut self.devices);
+        self.pending = None;
+        match other_device(&list, &self.own) {
+            Some(d) => {
+                self.drop = Some(d);
+                self.request(Pending::Write(Setting::Multipoint(false)), out);
+            }
+            None => {
+                tracing::info!(
+                    "UGREEN: dual device connection left on, {} devices listed: off needs exactly one other",
+                    list.len()
+                );
+                self.settled(out);
+            }
+        }
+    }
+
     fn frame_in(&mut self, f: Frame, out: &mut Out) {
         match f {
+            Frame::Answer { command: DEVICES, status, data } => self.device(status, &data, out),
             Frame::Answer { command: STATE_READ, status, data } if self.pending == Some(Pending::State) => {
                 let asked = self.asked.take();
                 match data.get(STATE_NOISE) {
                     Some(&raw) if status != 0 => {
                         self.value(raw, out);
-                        if let Some(a) = asked.filter(|&a| out.status.noise != Some(a)) {
-                            tracing::info!("UGREEN: asked for {a:?}, the headphones keep {:?}", out.status.noise);
+                        if let Some(&raw) = data.get(STATE_EQ) {
+                            self.eq(raw, out);
+                        }
+                        if let Some(&raw) = data.get(STATE_DUAL_CONNECTION) {
+                            self.multipoint(raw, out);
+                        }
+                        self.hi_res = data.get(STATE_HI_RES).copied();
+                        if let Some(a) = asked.filter(|a| !a.shown(&out.status)) {
+                            tracing::info!("UGREEN: asked for {a:?}, the headphones keep another value");
                         }
                     }
                     _ => tracing::info!("UGREEN: the state read was refused or too short"),
                 }
                 self.settled(out);
             }
-            Frame::Answer { command: NOISE, status, .. } => {
-                if let Some(Pending::Write(mode)) = self.pending {
-                    if status == 0 {
-                        tracing::info!("UGREEN: {mode:?} refused, no longer offered");
-                        self.asked = None;
-                        self.refused.push(mode);
-                        self.offer(out);
-                        self.settled(out);
-                    } else {
-                        // Taken: read back
-                        self.request(Pending::State, out);
+            Frame::Answer { command, status, .. } if matches!(command, NOISE | EQ_PRESET | DUAL_CONNECTION) => {
+                let Some(Pending::Write(s)) = self.pending else { return };
+                if s.command() != command {
+                    return;
+                }
+                if status == 0 {
+                    self.asked = None;
+                    match s {
+                        Setting::Noise(mode) => {
+                            tracing::info!("UGREEN: {mode:?} refused, no longer offered");
+                            self.refused.push(mode);
+                            self.offer(out);
+                        }
+                        s => tracing::info!("UGREEN: {s:?} refused"),
                     }
+                    self.settled(out);
+                } else {
+                    // Taken: read back
+                    self.request(Pending::State, out);
                 }
             }
-            Frame::Event { event: EVENT_NOISE, data } => {
-                if let Some(&raw) = data.first() {
-                    self.value(raw, out);
+            Frame::Event { event, data } => {
+                let Some(&raw) = data.first() else { return };
+                match event {
+                    EVENT_NOISE => self.value(raw, out),
+                    EVENT_EQ => self.eq(raw, out),
+                    EVENT_DUAL_CONNECTION => self.multipoint(raw, out),
+                    _ => {}
                 }
             }
             Frame::BadChecksum { command } => {
@@ -739,14 +1010,27 @@ impl Protocol for Noise {
     }
 
     fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
-        if !out.status.noise_modes.contains(&mode) {
+        if out.status.noise_modes.contains(&mode) {
+            self.write(Setting::Noise(mode), out);
+        }
+    }
+
+    fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
+        let offered = out.status.eq.as_ref().is_some_and(|e| preset < e.presets.len());
+        if let (true, Ok(p)) = (offered, u8::try_from(preset)) {
+            self.write(Setting::Eq(p), out);
+        }
+    }
+
+    fn set_multipoint(&mut self, on: bool, out: &mut Out) {
+        if out.status.multipoint.is_none() {
             return;
         }
-        if self.pending.is_some() {
-            self.queued = Some(mode);
-        } else {
-            self.request(Pending::Write(mode), out);
+        if on && self.hi_res == Some(ON) {
+            tracing::info!("UGREEN: dual device connection not turned on while Hi-Res is on");
+            return;
         }
+        self.write(Setting::Multipoint(on), out);
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -766,32 +1050,48 @@ impl Protocol for Noise {
             }
             // No answer to a write: it may still be taken
             Some(Pending::Write(_)) => self.request(Pending::State, out),
+            Some(Pending::Devices) => self.devices_done(out),
             None => self.settled(out),
         }
     }
 
     /// Only the headphones' frames are read: the app's requests tell nothing
-    /// their answers do not. The mode shows from a state answer or a noise
-    /// control event, never from a write's answer. Events count only after
-    /// an answer with a valid checksum.
+    /// their answers do not. A setting shows from a state answer or an
+    /// event, never from a write's answer. Events count only after an answer
+    /// with a valid checksum.
     fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
         if !from_earbuds {
             return;
         }
         for f in self.frames.feed(data) {
-            let raw = match f {
+            let (noise, eq, dual) = match f {
                 Frame::Answer { command, status, data } => {
                     self.answered = true;
                     if command != STATE_READ || status == 0 {
                         continue;
                     }
-                    data.get(STATE_NOISE).copied()
+                    let at = |i: usize| data.get(i).copied();
+                    (at(STATE_NOISE), at(STATE_EQ), at(STATE_DUAL_CONNECTION))
                 }
-                Frame::Event { event: EVENT_NOISE, data } if self.answered => data.first().copied(),
-                _ => None,
+                Frame::Event { event, data } if self.answered => {
+                    let raw = data.first().copied();
+                    match event {
+                        EVENT_NOISE => (raw, None, None),
+                        EVENT_EQ => (None, raw, None),
+                        EVENT_DUAL_CONNECTION => (None, None, raw),
+                        _ => continue,
+                    }
+                }
+                _ => continue,
             };
-            if let Some(mode) = raw.and_then(noise_mode) {
+            if let Some(mode) = noise.and_then(noise_mode) {
                 out.status.noise = Some(mode);
+            }
+            if let Some(p) = eq.and_then(eq_preset) {
+                show_eq(&mut out.status, p);
+            }
+            if let Some(on) = dual.and_then(dual_connection) {
+                out.status.multipoint = Some(on);
             }
         }
     }
@@ -810,7 +1110,7 @@ mod tests {
         let mut f = ANSWER.to_vec();
         f.extend([command, status, data.len() as u8]);
         f.extend(data);
-        let crc = crc16(&f[3..]);
+        let crc = answer_crc(&f[3..]);
         f.extend(crc.to_le_bytes());
         f
     }
@@ -827,6 +1127,17 @@ mod tests {
     #[test]
     fn checksum() {
         assert_eq!(crc16(b"123456789"), 0x4B37);
+        assert_eq!(answer_crc(b"123456789"), 0x29B1);
+        // A preset write and its answer, as the headphones exchanged them
+        assert_eq!(write_frame(EQ_PRESET, 0x01), hex("AA BB CC 05 01 01 A1 91"));
+        assert_eq!(
+            Frames::default().feed(&hex("DD EE FF 05 01 01 01 A5 2C")),
+            [Frame::Answer { command: EQ_PRESET, status: 1, data: vec![1] }]
+        );
+        // An answer checked with the request's checksum is not taken
+        let mut f = hex("DD EE FF 05 01 01 01");
+        f.extend(crc16(&f[3..]).to_le_bytes());
+        assert_eq!(Frames::default().feed(&f), [Frame::BadChecksum { command: EQ_PRESET }]);
     }
 
     #[test]
@@ -862,12 +1173,12 @@ mod tests {
     #[test]
     fn a_write_answer() {
         // Its checksum computed over 0B 01 01 01
-        let f = hex("DD EE FF 0B 01 01 01 93 90");
+        let f = hex("DD EE FF 0B 01 01 01 FF 8E");
         assert_eq!(answer(HI_RES, 0x01, &[0x01]), f);
         assert_eq!(Frames::default().feed(&f), [Frame::Answer { command: HI_RES, status: 1, data: vec![1] }]);
         // A refusal: status 0
         assert_eq!(
-            Frames::default().feed(&hex("DD EE FF 0B 00 01 01 C2 50")),
+            Frames::default().feed(&hex("DD EE FF 0B 00 01 01 CF B9")),
             [Frame::Answer { command: HI_RES, status: 0, data: vec![1] }]
         );
     }
@@ -908,13 +1219,13 @@ mod tests {
     fn events_are_passed_over() {
         let mut stream = Vec::new();
         for e in [
-            "85 86 87 00 04 01",
-            "85 86 87 00 0A 00",
-            "85 86 87 00 0C 01",
-            "85 86 87 00 01 58 00 00",
-            "85 86 87 00 02 B2",
-            "85 86 87 00 08",
-            "85 86 87 00 09 01 02",
+            "85 86 87 02 04 01",
+            "85 86 87 02 0A 00",
+            "85 86 87 02 0C 01",
+            "85 86 87 04 01 58 00 00",
+            "85 86 87 02 02 B2",
+            "85 86 87 01 08",
+            "85 86 87 03 09 01 02",
         ] {
             stream.extend(hex(e));
         }
@@ -929,6 +1240,24 @@ mod tests {
         assert_eq!(events, [0x04, 0x0A, 0x0C, 0x01, 0x02, 0x08, 0x09]);
         assert!(matches!(got.last(), Some(Frame::Answer { command: STATE_READ, status: 1, .. })));
         assert!(frames.buf.is_empty());
+    }
+
+    #[test]
+    fn event_lengths() {
+        // Events as headphones sent them: the length counts the event byte
+        let got = Frames::default().feed(&hex("85 86 87 05 07 01 02 02 00 85 86 87 04 01 28 28 FF 85 86 87 02 0A 01"));
+        assert_eq!(
+            got,
+            [
+                Frame::Event { event: 0x07, data: vec![0x01, 0x02, 0x02, 0x00] },
+                Frame::Event { event: 0x01, data: vec![0x28, 0x28, 0xFF] },
+                Frame::Event { event: 0x0A, data: vec![0x01] },
+            ]
+        );
+        // Length 0 is no event: the answer after it is still found
+        let mut stream = hex("85 86 87 00");
+        stream.extend(answer(HI_RES, 0x01, &[0x01]));
+        assert_eq!(Frames::default().feed(&stream), [Frame::Answer { command: HI_RES, status: 1, data: vec![1] }]);
     }
 
     #[test]
@@ -1053,7 +1382,7 @@ mod tests {
         assert_eq!(noise_frame(0xD1), hex("AA BB CC 09 01 D1 60 0E"));
         assert_eq!(noise_frame(0xB2), hex("AA BB CC 09 01 B2 20 27"));
         // The event of the sheet: transparency, medium depth
-        let got = Frames::default().feed(&hex("85 86 87 00 02 B2"));
+        let got = Frames::default().feed(&hex("85 86 87 02 02 B2"));
         assert_eq!(got, [Frame::Event { event: EVENT_NOISE, data: vec![0xB2] }]);
     }
 
@@ -1074,7 +1403,7 @@ mod tests {
         assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
         // The read-back and an event in one piece
         let mut both = answer(STATE_READ, 0x01, &state_noise(0xB2));
-        both.extend(hex("85 86 87 00 04 01"));
+        both.extend(hex("85 86 87 02 04 01"));
         p.received(&both, &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
         assert_eq!(out.take_sent(), [noise_frame(0xB0)]);
@@ -1084,7 +1413,7 @@ mod tests {
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
         assert_eq!(p.deadline(), None);
         // A change made on the headphones
-        p.received(&hex("85 86 87 00 02 D1"), &mut out);
+        p.received(&hex("85 86 87 02 02 D1"), &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
         assert!(out.take_sent().is_empty());
     }
@@ -1151,7 +1480,7 @@ mod tests {
         let mut p = Noise::default();
         let mut out = Out::default();
         // An event before any answer: the channel may not be UGREEN's
-        p.observe(&hex("85 86 87 00 02 B2"), true, &mut out);
+        p.observe(&hex("85 86 87 02 02 B2"), true, &mut out);
         assert_eq!(out.status.noise, None);
         // The app's state read and the answer, interleaved
         let request = hex("AA BB CC 04 01 00 31 91");
@@ -1169,16 +1498,16 @@ mod tests {
         assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
         // The read-back, an event of another kind in the same piece
         let mut both = self::answer(STATE_READ, 0x01, &state_noise(0xD2));
-        both.extend(hex("85 86 87 00 04 01"));
+        both.extend(hex("85 86 87 02 04 01"));
         p.observe(&both, true, &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
         // A change made on the headphones, the sheet's event in pieces
-        watch(&mut p, &mut out, &hex("85 86 87 00 02 D1"), 1, true);
+        watch(&mut p, &mut out, &hex("85 86 87 02 02 D1"), 1, true);
         assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
-        watch(&mut p, &mut out, &hex("85 86 87 00 02 A0"), 4, true);
+        watch(&mut p, &mut out, &hex("85 86 87 02 02 A0"), 4, true);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
         // Events sent the other way are no report
-        p.observe(&hex("85 86 87 00 02 A1"), false, &mut out);
+        p.observe(&hex("85 86 87 02 02 A1"), false, &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.left, None);
@@ -1200,12 +1529,280 @@ mod tests {
         p.observe(&answer(STATE_READ, 0x00, &state_noise(0xD2)), true, &mut out);
         p.observe(&answer(STATE_READ, 0x01, &[0x50, 0, 0]), true, &mut out);
         p.observe(&answer(STATE_READ, 0x01, &state_noise(0x77)), true, &mut out);
-        p.observe(&hex("85 86 87 00 02 E5"), true, &mut out);
-        p.observe(&hex("85 86 87 00 0C 01"), true, &mut out);
+        p.observe(&hex("85 86 87 02 02 E5"), true, &mut out);
+        p.observe(&hex("85 86 87 02 0C 01"), true, &mut out);
         p.observe(b"\r\n+CIND: 0,0\r\nOK\r\n", true, &mut out);
         p.observe(&[0xDD; 300], true, &mut out);
         p.observe(&[0xDD, 0xEE, 0xFF, 0x04, 0x01, 0xFF], true, &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
         assert!(out.status.noise_modes.is_empty());
+    }
+
+    /// State data with the equalizer, dual device connection and Hi-Res
+    fn state_settings(eq: u8, dual: u8, hi_res: u8) -> Vec<u8> {
+        let mut d = state_data(dual, OFF, hi_res);
+        d[STATE_NOISE] = 0xA1;
+        d[STATE_EQ] = eq;
+        d
+    }
+
+    /// A run up to the first state read, answered with `data`
+    fn settings_run(data: &[u8]) -> (Noise, Out) {
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        out.take_sent();
+        p.received(&answer(STATE_READ, 0x01, data), &mut out);
+        (p, out)
+    }
+
+    #[test]
+    fn eq_and_multipoint_frames() {
+        assert_eq!(write_frame(DUAL_CONNECTION, ON), hex("AA BB CC 06 01 01 51 91"));
+        assert_eq!(write_frame(DEVICES, 0x00), hex("AA BB CC 0D 01 00 E1 93"));
+        // Off for the device at index 2, 11:22:33:44:55:66 (sent reversed)
+        let other = Device { total: 2, index: 2, address: [0x66, 0x55, 0x44, 0x33, 0x22, 0x11] };
+        assert_eq!(multipoint_off_frame(&other), hex("AA BB CC 06 08 00 02 66 55 44 33 22 11 ED 81"));
+        assert_eq!(answer(DUAL_CONNECTION, 0x01, &[ON]), hex("DD EE FF 06 01 01 01 79 B7"));
+        assert_eq!(write_frame(EQ_PRESET, 0x03)[..6], hex("AA BB CC 05 01 03"));
+        let got = Frames::default().feed(&hex("85 86 87 02 0C 01 85 86 87 02 05 06"));
+        assert_eq!(
+            got,
+            [
+                Frame::Event { event: EVENT_DUAL_CONNECTION, data: vec![0x01] },
+                Frame::Event { event: EVENT_EQ, data: vec![0x06] }
+            ]
+        );
+        assert_eq!(EQ_PRESETS.len(), 8);
+        for raw in 0..8 {
+            assert_eq!(eq_preset(raw), Some(u32::from(raw)));
+        }
+        assert_eq!(eq_preset(0x08), None);
+        assert_eq!(dual_connection(0x02), None);
+    }
+
+    #[test]
+    fn eq_and_multipoint_run() {
+        let (mut p, mut out) = settings_run(&state_settings(0x03, ON, OFF));
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.presets, EQ_PRESETS);
+        assert_eq!(eq.preset, Some(3));
+        assert!(eq.bands.is_empty() && eq.gains.is_empty());
+        assert_eq!(out.status.multipoint, Some(true));
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // A preset: answered, read back, then shown
+        p.set_eq_preset(5, &mut out);
+        assert_eq!(out.take_sent(), [write_frame(EQ_PRESET, 5)]);
+        // Multipoint asked for meanwhile: sent after the read-back
+        p.set_multipoint(false, &mut out);
+        assert!(out.take_sent().is_empty());
+        p.received(&answer(EQ_PRESET, 0x01, &[5]), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 04 01 00 31 91")]);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(3));
+        p.received(&answer(STATE_READ, 0x01, &state_settings(5, ON, OFF)), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(5));
+        // Off: the devices are listed first, then the other one is named
+        assert_eq!(out.take_sent(), [hex("AA BB CC 0D 01 00 E1 93")]);
+        p.received(&answer(DEVICES, 0x01, &device_data(2, 1, b"PC", OURS)), &mut out);
+        assert!(out.take_sent().is_empty());
+        p.received(&answer(DEVICES, 0x01, &device_data(2, 2, b"Phone", PHONE)), &mut out);
+        assert_eq!(out.take_sent(), [multipoint_off_frame(&Device { total: 2, index: 2, address: PHONE })]);
+        assert_eq!(out.status.multipoint, Some(true));
+        p.received(&answer(DUAL_CONNECTION, 0x01, &[OFF]), &mut out);
+        out.take_sent();
+        p.received(&answer(STATE_READ, 0x01, &state_settings(5, OFF, OFF)), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        assert_eq!(p.deadline(), None);
+        // Changes made on the headphones
+        p.received(&hex("85 86 87 02 05 02 85 86 87 02 0C 01"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        assert_eq!(out.status.multipoint, Some(true));
+        // A value not known: no preset in force, still offered
+        p.received(&hex("85 86 87 02 05 09"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, None);
+        assert_eq!(out.status.eq.as_ref().unwrap().presets.len(), 8);
+        assert!(out.take_sent().is_empty());
+        // Not a preset offered
+        p.set_eq_preset(8, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn eq_and_multipoint_refused() {
+        let (mut p, mut out) = settings_run(&state_settings(0x00, OFF, OFF));
+        p.set_eq_preset(7, &mut out);
+        assert_eq!(out.take_sent(), [write_frame(EQ_PRESET, 7)]);
+        p.received(&answer(EQ_PRESET, 0x00, &[7]), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        // Still offered; noise control as it was
+        assert_eq!(out.status.noise_modes, NOISE_MODES);
+        p.set_multipoint(true, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 06 01 01 51 91")]);
+        p.received(&answer(DUAL_CONNECTION, 0x00, &[ON]), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        assert_eq!(p.deadline(), None);
+        // An answer to another command is not this write's
+        p.set_eq_preset(1, &mut out);
+        out.take_sent();
+        p.received(&answer(DUAL_CONNECTION, 0x01, &[ON]), &mut out);
+        assert!(out.take_sent().is_empty());
+        // No answer: read back, the headphones kept the old preset
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 04 01 00 31 91")]);
+        p.received(&answer(STATE_READ, 0x01, &state_settings(0x00, OFF, OFF)), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+    }
+
+    const OURS: [u8; 6] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+    const PHONE: [u8; 6] = [0x66, 0x55, 0x44, 0x33, 0x22, 0x11];
+
+    /// One answer to the device list
+    fn device_data(total: u8, index: u8, name: &[u8], address: [u8; 6]) -> Vec<u8> {
+        let mut d = vec![total, index];
+        d.extend(name);
+        d.extend(address);
+        d
+    }
+
+    /// Asks for multipoint off on headphones that read it on
+    fn multipoint_off_run() -> (Noise, Out) {
+        let (mut p, mut out) = settings_run(&state_settings(0x00, ON, OFF));
+        p.set_multipoint(false, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 0D 01 00 E1 93")]);
+        (p, out)
+    }
+
+    #[test]
+    fn multipoint_off_names_one_other_device() {
+        assert_eq!(Device::parse(&device_data(2, 2, "Téléphone".as_bytes(), PHONE)).unwrap().address, PHONE);
+        assert_eq!(Device::parse(&device_data(1, 1, b"", OURS)).unwrap().index, 1);
+        // Too short, index 0 or beyond the total
+        assert_eq!(Device::parse(&[2, 1, 1, 2, 3, 4, 5]), None);
+        assert_eq!(Device::parse(&device_data(2, 0, b"", PHONE)), None);
+        assert_eq!(Device::parse(&device_data(2, 3, b"", PHONE)), None);
+        // In either order, in one piece
+        let (mut p, mut out) = multipoint_off_run();
+        let mut both = answer(DEVICES, 0x01, &device_data(2, 2, b"Phone", PHONE));
+        both.extend(answer(DEVICES, 0x01, &device_data(2, 1, b"PC", OURS)));
+        p.received(&both, &mut out);
+        let sent = out.take_sent();
+        assert_eq!(sent, [hex("AA BB CC 06 08 00 02 66 55 44 33 22 11 ED 81")]);
+        p.received(&answer(DUAL_CONNECTION, 0x01, &[OFF]), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 04 01 00 31 91")]);
+        p.received(&answer(STATE_READ, 0x01, &state_settings(0x00, OFF, OFF)), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        // On again is a plain flag
+        p.set_multipoint(true, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 06 01 01 51 91")]);
+    }
+
+    #[test]
+    fn multipoint_off_only_when_safe() {
+        let never_bare = |sent: &[Vec<u8>]| {
+            assert!(!sent.contains(&hex("AA BB CC 06 01 00 90 51")));
+            assert!(sent.iter().all(|f| f[3] != DUAL_CONNECTION), "{sent:?}");
+        };
+        // One device only: off would drop BlueCaster's link, nothing written
+        let (mut p, mut out) = multipoint_off_run();
+        p.received(&answer(DEVICES, 0x01, &device_data(1, 1, b"PC", OURS)), &mut out);
+        never_bare(&out.take_sent());
+        assert_eq!(out.status.multipoint, Some(true));
+        assert_eq!(p.deadline(), None);
+        // A list not complete in time
+        let (mut p, mut out) = multipoint_off_run();
+        p.received(&answer(DEVICES, 0x01, &device_data(2, 1, b"PC", OURS)), &mut out);
+        p.timer(p.deadline().unwrap(), &mut out);
+        never_bare(&out.take_sent());
+        assert_eq!(p.deadline(), None);
+        // Three devices: more than one other
+        let (mut p, mut out) = multipoint_off_run();
+        for (i, a) in [(1, OURS), (2, PHONE), (3, [9; 6])] {
+            p.received(&answer(DEVICES, 0x01, &device_data(3, i, b"", a)), &mut out);
+        }
+        never_bare(&out.take_sent());
+        // The other device listed with an address seen as index 1 before
+        let (mut p, mut out) = multipoint_off_run();
+        p.received(&answer(DEVICES, 0x01, &device_data(2, 1, b"PC", OURS)), &mut out);
+        p.received(&answer(DEVICES, 0x01, &device_data(2, 2, b"PC", OURS)), &mut out);
+        never_bare(&out.take_sent());
+        // The headphones' own report after connecting, an address at index 1:
+        // never named later
+        let (mut p, mut out) = settings_run(&state_settings(0x00, ON, OFF));
+        p.received(&answer(DEVICES, 0x01, &device_data(1, 1, b"PC", PHONE)), &mut out);
+        assert!(out.take_sent().is_empty());
+        p.set_multipoint(false, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 0D 01 00 E1 93")]);
+        p.received(&answer(DEVICES, 0x01, &device_data(2, 1, b"PC", OURS)), &mut out);
+        p.received(&answer(DEVICES, 0x01, &device_data(2, 2, b"Phone", PHONE)), &mut out);
+        never_bare(&out.take_sent());
+        // A refused list
+        let (mut p, mut out) = multipoint_off_run();
+        p.received(&answer(DEVICES, 0x00, &device_data(2, 1, b"PC", OURS)), &mut out);
+        never_bare(&out.take_sent());
+        assert_eq!(p.deadline(), None);
+        assert_eq!(out.status.multipoint, Some(true));
+    }
+
+    #[test]
+    fn multipoint_not_on_with_hi_res() {
+        let (mut p, mut out) = settings_run(&state_settings(0x00, OFF, ON));
+        assert_eq!(out.status.multipoint, Some(false));
+        p.set_multipoint(true, &mut out);
+        assert!(out.take_sent().is_empty());
+        // Hi-Res read off again: allowed
+        p.set_noise(NoiseMode::Off, &mut out);
+        out.take_sent();
+        p.received(&answer(NOISE, 0x01, &[0xA0]), &mut out);
+        out.take_sent();
+        let mut d = state_settings(0x00, OFF, OFF);
+        d[STATE_NOISE] = 0xA0;
+        p.received(&answer(STATE_READ, 0x01, &d), &mut out);
+        p.set_multipoint(true, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 06 01 01 51 91")]);
+    }
+
+    #[test]
+    fn eq_and_multipoint_not_known() {
+        // Values not known: neither offered, nothing written
+        let (mut p, mut out) = settings_run(&state_settings(0x20, 0x02, OFF));
+        assert_eq!(out.status.eq, None);
+        assert_eq!(out.status.multipoint, None);
+        p.set_eq_preset(0, &mut out);
+        p.set_multipoint(true, &mut out);
+        assert!(out.take_sent().is_empty());
+        // A state answer too short to hold them
+        let (_, out) = settings_run(&[0x50, 0, 0, 0xA1]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(out.status.eq, None);
+        assert_eq!(out.status.multipoint, None);
+    }
+
+    #[test]
+    fn eq_and_multipoint_watched() {
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        // Events before any answer are not taken
+        p.observe(&hex("85 86 87 02 05 02 85 86 87 02 0C 01"), true, &mut out);
+        assert_eq!(out.status.eq, None);
+        assert_eq!(out.status.multipoint, None);
+        watch(&mut p, &mut out, &answer(STATE_READ, 0x01, &state_settings(0x04, OFF, OFF)), 3, true);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(4));
+        assert_eq!(out.status.multipoint, Some(false));
+        // The app's writes and their answers alone change nothing
+        watch(&mut p, &mut out, &write_frame(EQ_PRESET, 6), 2, false);
+        watch(&mut p, &mut out, &write_frame(DUAL_CONNECTION, ON), 2, false);
+        p.observe(&answer(EQ_PRESET, 0x01, &[6]), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(4));
+        assert_eq!(out.status.multipoint, Some(false));
+        // Events from the headphones
+        watch(&mut p, &mut out, &hex("85 86 87 02 05 06 85 86 87 02 0C 01"), 1, true);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(6));
+        assert_eq!(out.status.multipoint, Some(true));
+        // Values not known leave them as they are
+        p.observe(&hex("85 86 87 02 05 0A 85 86 87 02 0C 07"), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(6));
+        assert_eq!(out.status.multipoint, Some(true));
+        assert!(out.take_sent().is_empty());
     }
 }

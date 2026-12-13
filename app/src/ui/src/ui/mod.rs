@@ -4,6 +4,7 @@
 //! [`toggle`], [`check`], [`segmented`], [`select`], [`field`], [`section`],
 //! [`banner`], [`nav_line`] and [`help_tip`].
 
+pub mod buds_eq;
 pub mod cable_notes;
 pub mod capture_picker;
 pub mod channel_shift;

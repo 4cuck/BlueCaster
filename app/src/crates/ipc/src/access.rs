@@ -54,6 +54,9 @@ pub fn access(m: &Method) -> Access {
         | Method::StreamSetVolume { .. }
         | Method::StreamVolumeStep { .. }
         | Method::StreamSetNoiseControl { .. }
+        | Method::StreamSetEqPreset { .. }
+        | Method::StreamSetEqGains { .. }
+        | Method::StreamSetMultipoint { .. }
         | Method::StreamSetChannelShift { .. }
         | Method::StreamSetMono { .. }
         | Method::StreamResync => Open,

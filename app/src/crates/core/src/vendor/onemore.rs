@@ -1,22 +1,39 @@
-//! 1MORE SonoFlow headphones: noise control over their serial port service
-//! ([`super::control`]).
+//! 1MORE SonoFlow headphones: noise control, the equalizer's presets and
+//! multipoint over their serial port service ([`super::control`]).
 //!
-//! Only fixed requests are sent, byte for byte as 1MORE's app sends them: the
-//! framing is not understood well enough to build others. A request starts
-//! `11 01 00 | command`; an answer starts `01 01 00 | command` and carries its
-//! value in byte 9 of 10. The noise control is read with 0x5F and written
-//! with 0x5E; its values are 00 off, 01 noise cancelling, 03 transparency.
+//! A request is `11 01 | command (2) | payload length (2) | sequence (2) |
+//! XOR of the 8 bytes before | payload`, numbers big endian; an answer starts
+//! `01 01` and has the same header. The requests of the first version stay
+//! byte for byte as 1MORE's app sent them; the preset's are built the same
+//! way. An answer carries its value in byte 9 of 10. The noise control is
+//! read with 0x5F and written with 0x5E; its values are 00 off, 01 noise
+//! cancelling, 03 transparency. Multipoint ("dual device") is read with 0x77
+//! and written with 0x76; 01 is on, 00 off. The equalizer's preset is read
+//! with 0x6A and written with 0x69, its id one byte.
 //!
-//! The read is sent when the channel opens, and again when no answer comes.
-//! A read answer with one of those values offers the three modes; no answer,
-//! no noise control. Whether a write is answered is not known, so the mode is
-//! read back after it: shown once the read-back gives it, and dropped from
-//! the modes offered when two read-backs give another one. Nothing else is
-//! ever written. The battery is the headphones' own, not per bud: not shown.
+//! The noise control is read when the channel opens, and again when no
+//! answer comes. A read answer with one of those values offers the three
+//! modes; no answer, no noise control. Once the noise control answered,
+//! multipoint and then the preset are read the same way (one read in flight
+//! at a time), and offered once answered. Writes are confirmed by reading
+//! the value back: it is shown once the read-back gives it. A noise mode is
+//! dropped from the modes offered when two read-backs give another one.
+//! The headphones restart to change multipoint: they leave some 3 s after
+//! the write and are back after some 12 s, so the channel closes and the
+//! stream connects again. The presets offered are those of SonoFlow
+//! headphones; the custom bands are not offered (their write was never
+//! tried on real headphones). Nothing but the noise control, the preset and
+//! multipoint is ever written. The battery is the headphones' own, not per
+//! bud: not shown.
+//!
+//! The headphones list a firmware update service as a serial port too: the
+//! channel is opened only when their SDP records show no such service, as
+//! the serial port might lead to it.
 //!
 //! While another app controls the headphones, its traffic is only watched:
-//! the mode shown comes from the headphones' read answers alone. The app's
-//! requests carry nothing needed, and a write is not taken as done.
+//! the mode, the preset and multipoint shown come from the headphones' read
+//! answers alone. The app's requests carry nothing needed, and a write is
+//! not taken as done.
 //!
 //! No Device ID record or service of 1MORE's own is known: only developer
 //! mode's "Always" uses the protocol. Not tried with real headphones yet
@@ -25,7 +42,7 @@
 use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
-use ipc::NoiseMode;
+use ipc::{EqStatus, NoiseMode};
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -37,7 +54,39 @@ const PLACES: [Place; 1] = [Place::Service(SERIAL_PORT)];
 /// The noise control of [`super::Vendor::control`]
 pub const CONTROL: Control = Control { places, protocol };
 
-fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+/// The firmware update service's UUIDs start so
+const UPDATE_SERVICE: &str = "66666666-";
+/// SDP records asked for while another query runs
+const RECORDS_TRIES: usize = 5;
+const RECORDS_RETRY: Duration = Duration::from_millis(500);
+
+/// The serial port, unless the records show the firmware update service
+/// (or are not known): the serial port might lead to that service
+fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+    for _ in 0..RECORDS_TRIES {
+        match host.device_services(addr) {
+            Ok(records) => return safe_places(&records),
+            Err(bt_host::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(e) => {
+                tracing::info!("1MORE: SDP records not known ({e:?}), no control channel");
+                return Vec::new();
+            }
+        }
+    }
+    tracing::info!("1MORE: SDP records not known, no control channel");
+    Vec::new()
+}
+
+/// [`PLACES`], unless `records` list the firmware update service
+fn safe_places(records: &[bt_host::SdpRecord]) -> Vec<Place> {
+    let update = records
+        .iter()
+        .flat_map(|r| &r.classes)
+        .any(|c| c.get(..UPDATE_SERVICE.len()).is_some_and(|p| p.eq_ignore_ascii_case(UPDATE_SERVICE)));
+    if update {
+        tracing::info!("1MORE: a firmware update service is listed, no control channel");
+        return Vec::new();
+    }
     PLACES.to_vec()
 }
 
@@ -48,8 +97,33 @@ fn protocol(_: &[super::Place]) -> Box<dyn Protocol> {
 const NOISE_READ: [u8; 9] = [0x11, 0x01, 0x00, 0x5F, 0x00, 0x00, 0x00, 0x0C, 0x43];
 /// Followed by the value
 const NOISE_WRITE: [u8; 9] = [0x11, 0x01, 0x00, 0x5E, 0x00, 0x01, 0x00, 0x13, 0x5C];
+const DUAL_READ: [u8; 9] = [0x11, 0x01, 0x00, 0x77, 0x00, 0x00, 0x00, 0x0C, 0x6B];
+/// Followed by the value
+const DUAL_WRITE: [u8; 9] = [0x11, 0x01, 0x00, 0x76, 0x00, 0x01, 0x00, 0x0D, 0x6A];
 const ANSWER: [u8; 3] = [0x01, 0x01, 0x00];
 const CMD_NOISE_READ: u8 = 0x5F;
+const CMD_DUAL_READ: u8 = 0x77;
+/// The equalizer's preset: read, write (answered 01 when taken)
+const CMD_PRESET_READ: u8 = 0x6A;
+const CMD_PRESET_WRITE: u8 = 0x69;
+/// The sequence numbers of the preset's requests, as 1MORE's apps sent them
+const PRESET_READ_SEQ: u16 = 3;
+const PRESET_WRITE_SEQ: u16 = 1;
+/// The presets of SonoFlow headphones, as their app names them, by id
+const PRESETS: [&str; 12] = [
+    "Studio",
+    "Bass Reducer",
+    "Bass Booster",
+    "Acoustic",
+    "Classical",
+    "Podcast",
+    "Deep",
+    "Electronic",
+    "Hip-Hop",
+    "Lounge",
+    "Pop",
+    "Vocal Booster",
+];
 const ANSWER_LEN: usize = 10;
 /// More held than this without an answer: not theirs, dropped
 const MAX_HELD: usize = 256;
@@ -62,8 +136,37 @@ const ANSWER_WAIT: Duration = Duration::from_secs(2);
 const MAX_READS: u32 = 3;
 /// From a write to its read-back
 const SETTLE: Duration = Duration::from_millis(700);
-/// Read-backs giving another mode before the one asked for counts as refused
+/// Read-backs giving another value before the one asked for counts as
+/// refused
 const MAX_CHECKS: u32 = 2;
+
+/// A request: `11 01 | command | length | sequence | XOR of the header | payload`
+fn frame(command: u16, seq: u16, payload: &[u8]) -> Vec<u8> {
+    let mut f = vec![0x11, 0x01];
+    f.extend(command.to_be_bytes());
+    f.extend((payload.len() as u16).to_be_bytes());
+    f.extend(seq.to_be_bytes());
+    f.push(f.iter().fold(0, |x, b| x ^ b));
+    f.extend(payload);
+    f
+}
+
+fn preset_read() -> Vec<u8> {
+    frame(CMD_PRESET_READ.into(), PRESET_READ_SEQ, &[])
+}
+
+fn preset_write(id: u8) -> Vec<u8> {
+    frame(CMD_PRESET_WRITE.into(), PRESET_WRITE_SEQ, &[id])
+}
+
+/// The presets offered, `id` in force (None: Custom, or one not offered)
+fn eq_status(id: u8) -> EqStatus {
+    EqStatus {
+        presets: PRESETS.iter().map(|s| s.to_string()).collect(),
+        preset: (usize::from(id) < PRESETS.len()).then_some(u32::from(id)),
+        ..Default::default()
+    }
+}
 
 fn noise_write(mode: NoiseMode) -> Vec<u8> {
     let value = match mode {
@@ -78,6 +181,12 @@ fn noise_write(mode: NoiseMode) -> Vec<u8> {
     f
 }
 
+fn dual_write(on: bool) -> Vec<u8> {
+    let mut f = DUAL_WRITE.to_vec();
+    f.push(u8::from(on));
+    f
+}
+
 fn noise_mode(value: u8) -> Option<NoiseMode> {
     match value {
         0x00 => Some(NoiseMode::Off),
@@ -87,9 +196,44 @@ fn noise_mode(value: u8) -> Option<NoiseMode> {
     }
 }
 
-/// The values of noise control read answers in `buf`, the rest kept for
+fn dual(value: u8) -> Option<bool> {
+    match value {
+        0x00 => Some(false),
+        0x01 => Some(true),
+        _ => None,
+    }
+}
+
+/// What a read asks for
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Noise,
+    Dual,
+    Preset,
+}
+
+impl Read {
+    fn frame(self) -> Vec<u8> {
+        match self {
+            Read::Noise => NOISE_READ.to_vec(),
+            Read::Dual => DUAL_READ.to_vec(),
+            Read::Preset => preset_read(),
+        }
+    }
+
+    fn of(command: u8) -> Option<Read> {
+        match command {
+            CMD_NOISE_READ => Some(Read::Noise),
+            CMD_DUAL_READ => Some(Read::Dual),
+            CMD_PRESET_READ => Some(Read::Preset),
+            _ => None,
+        }
+    }
+}
+
+/// The read answers in `buf` as (what was read, value), the rest kept for
 /// more bytes. Other answers are skipped (their length is not known).
-fn noise_values(buf: &mut Vec<u8>) -> Vec<u8> {
+fn answers(buf: &mut Vec<u8>) -> Vec<(Read, u8)> {
     let mut got = Vec::new();
     loop {
         let Some(i) = buf.windows(ANSWER.len()).position(|w| w == ANSWER) else {
@@ -102,14 +246,14 @@ fn noise_values(buf: &mut Vec<u8>) -> Vec<u8> {
         if buf.len() < 4 {
             break;
         }
-        if buf[3] != CMD_NOISE_READ {
+        let Some(read) = Read::of(buf[3]) else {
             buf.drain(..ANSWER.len());
             continue;
-        }
+        };
         if buf.len() < ANSWER_LEN {
             break;
         }
-        got.push(buf[ANSWER_LEN - 1]);
+        got.push((read, buf[ANSWER_LEN - 1]));
         buf.drain(..ANSWER_LEN);
     }
     if buf.len() > MAX_HELD {
@@ -123,42 +267,81 @@ enum Due {
     /// A read's answer
     Answer,
     /// A read-back after a write
-    ReadBack,
+    ReadBack(Read),
 }
 
 #[derive(Default)]
 struct SonoFlow {
     buf: Vec<u8>,
-    /// Reads sent since the last answer
+    /// The read waiting for its answer
+    waiting: Option<Read>,
+    /// Reads of it sent since the last answer
     reads: u32,
     due: Option<(Due, Instant)>,
+    /// Reads to send once nothing is in flight
+    queued: Vec<Read>,
     /// The mode asked for, and its read-backs that gave another one
     asked: Option<(NoiseMode, u32)>,
+    /// Multipoint asked for, and its read-backs that gave another value
+    asked_dual: Option<(bool, u32)>,
+    /// The preset asked for, and its read-backs that gave another one
+    asked_preset: Option<(u8, u32)>,
     /// Modes the headphones turned down
     refused: Vec<NoiseMode>,
     answered: bool,
 }
 
 impl SonoFlow {
-    fn read(&mut self, now: Instant, out: &mut Out) {
-        out.send(NOISE_READ.to_vec());
+    fn read(&mut self, read: Read, now: Instant, out: &mut Out) {
+        out.send(read.frame());
+        self.waiting = Some(read);
         self.reads += 1;
         self.due = Some((Due::Answer, now + ANSWER_WAIT));
+    }
+
+    /// Sends the next read queued, while nothing is in flight or due
+    fn next(&mut self, now: Instant, out: &mut Out) {
+        if self.due.is_none() && !self.queued.is_empty() {
+            let read = self.queued.remove(0);
+            self.reads = 0;
+            self.read(read, now, out);
+        }
+    }
+
+    /// A read-back of `read` after a write: after a moment, or after the
+    /// read in flight
+    fn read_back(&mut self, read: Read, now: Instant) {
+        match self.due {
+            None => self.due = Some((Due::ReadBack(read), now + SETTLE)),
+            Some((Due::ReadBack(r), _)) if r == read => {}
+            Some(_) if !self.queued.contains(&read) => self.queued.push(read),
+            Some(_) => {}
+        }
+    }
+
+    /// An answer to `read` arrived
+    fn answered_read(&mut self, read: Read) {
+        if self.waiting == Some(read) {
+            self.waiting = None;
+            self.reads = 0;
+            self.due = None;
+        }
     }
 
     fn offer(&self, out: &mut Out) {
         out.status.noise_modes = MODES.iter().copied().filter(|m| !self.refused.contains(m)).collect();
     }
 
-    fn answer(&mut self, value: u8, now: Instant, out: &mut Out) {
+    fn noise_answer(&mut self, value: u8, now: Instant, out: &mut Out) {
+        self.answered_read(Read::Noise);
         let mode = noise_mode(value);
         if !self.answered {
             self.answered = true;
             tracing::info!("1MORE: noise control answers ({mode:?})");
             self.offer(out);
+            self.queued.push(Read::Dual);
+            self.queued.push(Read::Preset);
         }
-        self.reads = 0;
-        self.due = None;
         out.status.noise = mode;
         if let Some(m) = mode
             && self.refused.contains(&m)
@@ -171,12 +354,49 @@ impl SonoFlow {
             self.asked = None;
         } else if checks + 1 < MAX_CHECKS {
             self.asked = Some((asked, checks + 1));
-            self.due = Some((Due::ReadBack, now + SETTLE));
+            self.read_back(Read::Noise, now);
         } else {
             tracing::info!("1MORE: {asked:?} not taken, no longer offered");
             self.asked = None;
             self.refused.push(asked);
             self.offer(out);
+        }
+    }
+
+    fn dual_answer(&mut self, value: u8, now: Instant, out: &mut Out) {
+        self.answered_read(Read::Dual);
+        let Some(on) = dual(value) else { return };
+        if out.status.multipoint.is_none() {
+            tracing::info!("1MORE: multipoint answers ({})", if on { "on" } else { "off" });
+        }
+        out.status.multipoint = Some(on);
+        let Some((asked, checks)) = self.asked_dual else { return };
+        if on == asked {
+            self.asked_dual = None;
+        } else if checks + 1 < MAX_CHECKS {
+            self.asked_dual = Some((asked, checks + 1));
+            self.read_back(Read::Dual, now);
+        } else {
+            tracing::info!("1MORE: multipoint {} not taken", if asked { "on" } else { "off" });
+            self.asked_dual = None;
+        }
+    }
+
+    fn preset_answer(&mut self, id: u8, now: Instant, out: &mut Out) {
+        self.answered_read(Read::Preset);
+        if out.status.eq.is_none() {
+            tracing::info!("1MORE: equalizer preset answers ({id})");
+        }
+        out.status.eq = Some(eq_status(id));
+        let Some((asked, checks)) = self.asked_preset else { return };
+        if id == asked {
+            self.asked_preset = None;
+        } else if checks + 1 < MAX_CHECKS {
+            self.asked_preset = Some((asked, checks + 1));
+            self.read_back(Read::Preset, now);
+        } else {
+            tracing::info!("1MORE: equalizer preset {asked} not taken");
+            self.asked_preset = None;
         }
     }
 }
@@ -187,14 +407,20 @@ impl Protocol for SonoFlow {
     }
 
     fn start(&mut self, out: &mut Out) {
-        self.read(Instant::now(), out);
+        self.read(Read::Noise, Instant::now(), out);
     }
 
     fn received(&mut self, data: &[u8], out: &mut Out) {
         self.buf.extend_from_slice(data);
-        for value in noise_values(&mut self.buf) {
-            self.answer(value, Instant::now(), out);
+        let now = Instant::now();
+        for (read, value) in answers(&mut self.buf) {
+            match read {
+                Read::Noise => self.noise_answer(value, now, out),
+                Read::Dual => self.dual_answer(value, now, out),
+                Read::Preset => self.preset_answer(value, now, out),
+            }
         }
+        self.next(now, out);
     }
 
     fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
@@ -203,8 +429,28 @@ impl Protocol for SonoFlow {
         }
         out.send(noise_write(mode));
         self.asked = Some((mode, 0));
-        self.reads = 0;
-        self.due = Some((Due::ReadBack, Instant::now() + SETTLE));
+        self.read_back(Read::Noise, Instant::now());
+    }
+
+    fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
+        let Ok(id) = u8::try_from(preset) else { return };
+        if out.status.eq.is_none() || preset >= PRESETS.len() {
+            return;
+        }
+        out.send(preset_write(id));
+        self.asked_preset = Some((id, 0));
+        self.read_back(Read::Preset, Instant::now());
+    }
+
+    /// The headphones restart for it (the channel closes, then the stream
+    /// connects again); read back if they do not
+    fn set_multipoint(&mut self, on: bool, out: &mut Out) {
+        if out.status.multipoint.is_none() {
+            return;
+        }
+        out.send(dual_write(on));
+        self.asked_dual = Some((on, 0));
+        self.read_back(Read::Dual, Instant::now());
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -216,16 +462,22 @@ impl Protocol for SonoFlow {
         if at > now {
             return;
         }
-        match due {
-            Due::ReadBack => {
+        match (due, self.waiting) {
+            (Due::ReadBack(read), _) => {
                 self.reads = 0;
-                self.read(now, out);
+                self.read(read, now, out);
             }
-            Due::Answer if self.reads < MAX_READS => self.read(now, out),
-            Due::Answer => {
-                tracing::info!("1MORE: no answer to {} noise control reads", self.reads);
+            (Due::Answer, Some(read)) if self.reads < MAX_READS => self.read(read, now, out),
+            (Due::Answer, waiting) => {
+                tracing::info!("1MORE: no answer to {} {:?} reads", self.reads, waiting);
                 self.due = None;
-                self.asked = None;
+                self.waiting = None;
+                match waiting {
+                    Some(Read::Dual) => self.asked_dual = None,
+                    Some(Read::Preset) => self.asked_preset = None,
+                    _ => self.asked = None,
+                }
+                self.next(now, out);
             }
         }
     }
@@ -236,9 +488,17 @@ impl Protocol for SonoFlow {
             return;
         }
         self.buf.extend_from_slice(data);
-        for value in noise_values(&mut self.buf) {
-            // A value not known: no mode rather than a wrong one
-            out.status.noise = noise_mode(value);
+        for (read, value) in answers(&mut self.buf) {
+            match read {
+                // A value not known: no mode rather than a wrong one
+                Read::Noise => out.status.noise = noise_mode(value),
+                Read::Dual => {
+                    if let Some(on) = dual(value) {
+                        out.status.multipoint = Some(on);
+                    }
+                }
+                Read::Preset => out.status.eq = Some(eq_status(value)),
+            }
         }
     }
 }
@@ -257,10 +517,31 @@ mod tests {
         vec![0x01, 0x01, 0x00, CMD_NOISE_READ, 0x00, 0x00, 0x00, 0x00, 0x00, value]
     }
 
+    /// A multipoint read answer with `value`
+    fn dual_answer(value: u8) -> Vec<u8> {
+        vec![0x01, 0x01, 0x00, CMD_DUAL_READ, 0x00, 0x00, 0x00, 0x00, 0x00, value]
+    }
+
     fn started() -> (SonoFlow, Out) {
         let mut s = SonoFlow::default();
         let mut out = Out::default();
         s.start(&mut out);
+        (s, out)
+    }
+
+    /// A preset read answer with `id`
+    fn preset_answer(id: u8) -> Vec<u8> {
+        vec![0x01, 0x01, 0x00, CMD_PRESET_READ, 0x00, 0x01, 0x00, 0x03, 0x6A, id]
+    }
+
+    /// Started, every read answered (preset Studio)
+    fn ready(noise: u8, dual: u8) -> (SonoFlow, Out) {
+        let (mut s, mut out) = started();
+        s.received(&answer(noise), &mut out);
+        s.received(&dual_answer(dual), &mut out);
+        s.received(&preset_answer(0), &mut out);
+        out.take_sent();
+        assert!(s.deadline().is_none());
         (s, out)
     }
 
@@ -270,6 +551,9 @@ mod tests {
         assert_eq!(noise_write(Off), hex("11 01 00 5e 00 01 00 13 5c 00"));
         assert_eq!(noise_write(NoiseCancellation), hex("11 01 00 5e 00 01 00 13 5c 01"));
         assert_eq!(noise_write(Transparency), hex("11 01 00 5e 00 01 00 13 5c 03"));
+        assert_eq!(DUAL_READ.to_vec(), hex("11 01 00 77 00 00 00 0c 6b"));
+        assert_eq!(dual_write(true), hex("11 01 00 76 00 01 00 0d 6a 01"));
+        assert_eq!(dual_write(false), hex("11 01 00 76 00 01 00 0d 6a 00"));
     }
 
     #[test]
@@ -279,14 +563,15 @@ mod tests {
         let mut got = Vec::new();
         for b in &a {
             buf.push(*b);
-            got.extend(noise_values(&mut buf));
+            got.extend(answers(&mut buf));
         }
-        assert_eq!(got, vec![3]);
-        // Noise, another answer (device info, 19 bytes), then two noise answers
+        assert_eq!(got, vec![(Read::Noise, 3)]);
+        // Noise, another answer (device info, 19 bytes), then three answers
         let mut bytes = hex("AA 01 01 00 4E 00 00 00 00 00 01 02 03 50 00 00 00 00 00");
         bytes.extend(answer(1));
+        bytes.extend(dual_answer(1));
         bytes.extend(answer(0));
-        assert_eq!(noise_values(&mut bytes), vec![1, 0]);
+        assert_eq!(answers(&mut bytes), vec![(Read::Noise, 1), (Read::Dual, 1), (Read::Noise, 0)]);
         assert!(bytes.is_empty());
     }
 
@@ -297,7 +582,17 @@ mod tests {
         s.received(&answer(1), &mut out);
         assert_eq!(out.status.noise_modes, vec![Off, NoiseCancellation, Transparency]);
         assert_eq!(out.status.noise, Some(NoiseCancellation));
+        // Then multipoint is read
+        assert_eq!(out.take_sent(), vec![NOISE_READ.to_vec(), DUAL_READ.to_vec()]);
+        assert_eq!(out.status.multipoint, None);
+        s.received(&dual_answer(1), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        // Then the preset
+        assert_eq!(out.take_sent(), vec![preset_read()]);
+        s.received(&preset_answer(0x0A), &mut out);
+        assert_eq!(out.status.eq.as_ref().and_then(|e| e.preset), Some(10));
         assert!(s.deadline().is_none());
+        assert!(out.take_sent().is_empty());
     }
 
     #[test]
@@ -310,12 +605,14 @@ mod tests {
         assert!(s.deadline().is_none());
         assert_eq!(s.reads, MAX_READS);
         assert!(out.status.noise_modes.is_empty());
+        // Multipoint not read either
+        assert_eq!(out.take_sent(), vec![NOISE_READ.to_vec(); MAX_READS as usize]);
+        assert_eq!(out.status.multipoint, None);
     }
 
     #[test]
     fn write_confirmed_by_read_back() {
-        let (mut s, mut out) = started();
-        s.received(&answer(0), &mut out);
+        let (mut s, mut out) = ready(0, 0);
         s.set_noise(Transparency, &mut out);
         // Not shown before the read-back
         assert_eq!(out.status.noise, Some(Off));
@@ -379,8 +676,7 @@ mod tests {
 
     #[test]
     fn refused_write_is_dropped() {
-        let (mut s, mut out) = started();
-        s.received(&answer(1), &mut out);
+        let (mut s, mut out) = ready(1, 0);
         s.set_noise(Transparency, &mut out);
         for _ in 0..MAX_CHECKS {
             let due = s.deadline().unwrap();
@@ -392,5 +688,203 @@ mod tests {
         // Not offered: not written
         s.set_noise(Transparency, &mut out);
         assert!(s.asked.is_none());
+    }
+
+    #[test]
+    fn multipoint_not_answered_not_offered() {
+        let (mut s, mut out) = started();
+        s.received(&answer(1), &mut out);
+        // Multipoint, then the preset: three reads each
+        while let Some(due) = s.deadline() {
+            s.timer(due, &mut out);
+        }
+        assert_eq!(out.take_sent().len(), 1 + 2 * MAX_READS as usize);
+        assert_eq!(out.status.multipoint, None);
+        assert_eq!(out.status.eq, None);
+        // A value not known offers nothing either
+        let (mut s, mut out) = started();
+        s.received(&answer(1), &mut out);
+        s.received(&dual_answer(7), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        s.received(&preset_answer(0), &mut out);
+        assert!(s.deadline().is_none());
+        // Not offered: not written
+        out.take_sent();
+        s.set_multipoint(true, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn multipoint_write_confirmed_by_read_back() {
+        let (mut s, mut out) = ready(1, 0);
+        s.set_multipoint(true, &mut out);
+        assert_eq!(out.take_sent(), vec![dual_write(true)]);
+        // Not shown before the read-back
+        assert_eq!(out.status.multipoint, Some(false));
+        let due = s.deadline().unwrap();
+        s.timer(due, &mut out);
+        assert_eq!(out.take_sent(), vec![DUAL_READ.to_vec()]);
+        s.received(&dual_answer(1), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert!(s.asked_dual.is_none());
+        assert!(s.deadline().is_none());
+        // The noise control is untouched
+        assert_eq!(out.status.noise, Some(NoiseCancellation));
+    }
+
+    #[test]
+    fn multipoint_write_not_taken() {
+        let (mut s, mut out) = ready(1, 1);
+        s.set_multipoint(false, &mut out);
+        for _ in 0..MAX_CHECKS {
+            let due = s.deadline().unwrap();
+            s.timer(due, &mut out);
+            s.received(&dual_answer(1), &mut out);
+        }
+        assert!(s.asked_dual.is_none());
+        assert!(s.deadline().is_none());
+        // Still offered, as read
+        assert_eq!(out.status.multipoint, Some(true));
+        assert_eq!(out.take_sent(), vec![dual_write(false), DUAL_READ.to_vec(), DUAL_READ.to_vec()]);
+    }
+
+    #[test]
+    fn one_read_in_flight() {
+        let (mut s, mut out) = started();
+        s.received(&answer(0), &mut out);
+        out.take_sent();
+        // A noise write while multipoint's read waits: read back after it
+        s.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), vec![noise_write(Transparency)]);
+        assert_eq!(s.waiting, Some(Read::Dual));
+        s.received(&dual_answer(0), &mut out);
+        assert_eq!(out.take_sent(), vec![preset_read()]);
+        s.received(&preset_answer(0), &mut out);
+        assert_eq!(out.take_sent(), vec![NOISE_READ.to_vec()]);
+        s.received(&answer(3), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert_eq!(out.status.multipoint, Some(false));
+        assert!(s.deadline().is_none());
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn watched_multipoint() {
+        let mut s = SonoFlow::default();
+        let mut out = Out::default();
+        // The app's write alone shows nothing
+        s.observe(&dual_write(true), false, &mut out);
+        assert_eq!(out.status.multipoint, None);
+        let a = dual_answer(1);
+        s.observe(&a[..6], true, &mut out);
+        s.observe(&DUAL_READ, false, &mut out);
+        s.observe(&a[6..], true, &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        // A value not known leaves it; an answer sent by the app is not read
+        s.observe(&dual_answer(9), true, &mut out);
+        s.observe(&dual_answer(0), false, &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        s.observe(&dual_answer(0), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn frames_built_match_the_apps() {
+        // The first version's requests, as captured
+        assert_eq!(frame(0x5F, 0x0C, &[]), NOISE_READ);
+        assert_eq!(frame(0x5E, 0x13, &[0x03]), noise_write(Transparency));
+        assert_eq!(frame(0x77, 0x0C, &[]), DUAL_READ);
+        assert_eq!(frame(0x76, 0x0D, &[0x01]), dual_write(true));
+        assert_eq!(frame(0x4E, 0x1C, &[]), hex("11 01 00 4e 00 00 00 1c 42"));
+        assert_eq!(frame(0x6B, 0x2D, &[0x02]), hex("11 01 00 6b 00 01 00 2d 57 02"));
+        // The preset's, as real headphones and 1MORE's app saw them
+        assert_eq!(preset_read(), hex("11 01 00 6A 00 00 00 03 79"));
+        assert_eq!(preset_write(0x0A), hex("11 01 00 69 00 01 00 01 79 0A"));
+        assert_eq!(preset_write(0x0C), hex("11 01 00 69 00 01 00 01 79 0C"));
+        assert_eq!(frame(0x76, 1, &[0x01]), hex("11 01 00 76 00 01 00 01 66 01"));
+        assert_eq!(frame(0x77, 1, &[]), hex("11 01 00 77 00 00 00 01 66"));
+    }
+
+    #[test]
+    fn presets_offered_by_name() {
+        let e = eq_status(0x00);
+        assert_eq!(e.presets.len(), 12);
+        assert_eq!((e.presets[0].as_str(), e.presets[11].as_str()), ("Studio", "Vocal Booster"));
+        assert_eq!(e.preset, Some(0));
+        assert!(e.bands.is_empty() && e.gains.is_empty());
+        // Custom and THX: none of the presets offered
+        assert_eq!(eq_status(0x0C).preset, None);
+        assert_eq!(eq_status(0x0D).preset, None);
+    }
+
+    #[test]
+    fn preset_written_and_read_back() {
+        let (mut s, mut out) = ready(1, 0);
+        assert_eq!(out.status.eq.as_ref().and_then(|e| e.preset), Some(0));
+        s.set_eq_preset(10, &mut out);
+        assert_eq!(out.take_sent(), vec![preset_write(0x0A)]);
+        // The write's answer (01: taken) is not the read-back
+        s.received(&hex("01 01 00 69 00 01 00 01 68 01"), &mut out);
+        assert_eq!(out.status.eq.as_ref().and_then(|e| e.preset), Some(0));
+        let due = s.deadline().unwrap();
+        s.timer(due, &mut out);
+        assert_eq!(out.take_sent(), vec![preset_read()]);
+        s.received(&preset_answer(0x0A), &mut out);
+        assert_eq!(out.status.eq.as_ref().and_then(|e| e.preset), Some(10));
+        assert!(s.asked_preset.is_none());
+        assert!(s.deadline().is_none());
+        // One not offered is not written
+        s.set_eq_preset(12, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn preset_not_taken() {
+        let (mut s, mut out) = ready(1, 0);
+        s.set_eq_preset(3, &mut out);
+        for _ in 0..MAX_CHECKS {
+            let due = s.deadline().unwrap();
+            s.timer(due, &mut out);
+            s.received(&preset_answer(0), &mut out);
+        }
+        assert!(s.asked_preset.is_none());
+        assert!(s.deadline().is_none());
+        assert_eq!(out.status.eq.as_ref().and_then(|e| e.preset), Some(0));
+        assert_eq!(out.take_sent(), vec![preset_write(3), preset_read(), preset_read()]);
+        // Not offered before it answered: not written
+        let (mut s, mut out) = started();
+        s.set_eq_preset(1, &mut out);
+        assert_eq!(out.take_sent(), vec![NOISE_READ.to_vec()]);
+    }
+
+    #[test]
+    fn watched_preset() {
+        let mut s = SonoFlow::default();
+        let mut out = Out::default();
+        // The app's write and read alone show nothing
+        s.observe(&preset_write(2), false, &mut out);
+        s.observe(&preset_read(), false, &mut out);
+        assert_eq!(out.status.eq, None);
+        let a = preset_answer(2);
+        s.observe(&a[..4], true, &mut out);
+        s.observe(&a[4..], true, &mut out);
+        assert_eq!(out.status.eq.as_ref().and_then(|e| e.preset), Some(2));
+        // An answer sent by the app is not read
+        s.observe(&preset_answer(5), false, &mut out);
+        assert_eq!(out.status.eq.as_ref().and_then(|e| e.preset), Some(2));
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn never_to_the_update_service() {
+        let record = |class: &str| bt_host::SdpRecord { classes: vec![class.into()], ..Default::default() };
+        assert!(matches!(safe_places(&[record(SERIAL_PORT)])[..], [Place::Service(s)] if s == SERIAL_PORT));
+        let update = bt_host::SdpRecord {
+            classes: vec!["66666666-6666-6666-6666-666666666666".into(), SERIAL_PORT.into()],
+            ..Default::default()
+        };
+        assert!(safe_places(&[update, record(SERIAL_PORT)]).is_empty());
     }
 }

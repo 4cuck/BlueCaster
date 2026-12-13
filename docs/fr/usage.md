@@ -37,9 +37,13 @@ L'Accueil affiche une carte par appareil audio enregistré, avec son état et sa
   - Choisir un codec désactive la sélection automatique. Réactivez-la dans Codecs.
   - Si un autre codec que celui que vous avez choisi est utilisé, la ligne du codec en donne brièvement la raison, p. ex. **aptX Adaptive (Opus non pris en charge)**. Ensuite, il ne reste qu'un signe d'avertissement. Survolez-le pour voir la raison.
 - **Qualité de liaison** : un petit graphique pendant la diffusion.
-- **Batterie et contrôle du bruit des écouteurs** (expérimental ; en mode développeur uniquement tant que la fonction n'a pas été testée avec de vrais écouteurs) : la batterie de chaque écouteur et du boîtier, et **Contrôle du bruit** avec les modes de votre modèle (**Désactivé**, **Réduction du bruit**, **Transparence**, **Adaptatif**). Ces informations apparaissent quelques secondes après le début de la diffusion.
+- **Paramètres des écouteurs** (expérimental ; en mode développeur uniquement tant que la fonction n'a pas été testée avec de vrais écouteurs) : les paramètres de votre modèle apparaissent quelques secondes après le début de la diffusion.
+  - La batterie de chaque écouteur et du boîtier.
+  - **Contrôle du bruit** avec les modes de votre modèle (**Désactivé**, **Réduction du bruit**, **Transparence**, **Adaptatif**).
+  - **Égaliseur** : les préréglages propres aux écouteurs. Si les écouteurs ont des bandes réglables, **Personnalisé** et le bouton en forme d'engrenage ouvrent un curseur pour chaque bande. Ces paramètres appartiennent aux écouteurs et sont distincts de l'égaliseur de BlueCaster.
+  - **Connexion simultanée à deux appareils**. Certains écouteurs redémarrent quand ce paramètre change. Le flux se reconnecte ensuite automatiquement.
   - Fabricants pris en charge : Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme et TOZO. Les informations affichées dépendent de ce que chaque modèle transmet.
-  - Quand une autre application de ce PC contrôle les écouteurs via BlueCaster, **Contrôle du bruit** affiche le mode choisi dans cette application. Pour changer de mode, utilisez cette application. BlueCaster reprend la main à la fermeture de cette application.
+  - Quand une autre application de ce PC contrôle les écouteurs via BlueCaster, ces paramètres affichent les valeurs choisies dans cette application. Pour les modifier, utilisez cette application. BlueCaster reprend la main à la fermeture de cette application.
 - **Erreurs** : elles affichent leur cause et, s'il existe, un bouton qui corrige le problème (**Remplacer par le pilote WinUSB**, **Redémarrer le Bluetooth**, **Réessayer**, ...).
 - **Messages** au-dessus des cartes, affichés jusqu'à ce que vous les fermiez : un autre adaptateur Bluetooth est actif dans Windows, ou des écouteurs OPPO ont activé le Hi-Res (voir [OPPO Hi-Res](#oppo-hi-res)).
 

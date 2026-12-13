@@ -1,5 +1,5 @@
-//! Galaxy Buds: noise control and each bud's battery, over the earbuds' own
-//! control service ([`super::control`]). Samsung's codec lives in the codec
+//! Galaxy Buds: noise control, the equalizer and each bud's battery, over
+//! the earbuds' own control service ([`super::control`]). Samsung's codec lives in the codec
 //! crate; nothing here touches it.
 //!
 //! Buds2 and later list a control service of Samsung's own; the Buds Live and
@@ -26,18 +26,30 @@
 //! 0x61; an acknowledgement with another value, or a refusal (0x51 with a
 //! result other than 0), drops the mode asked for.
 //!
-//! While another app controls the earbuds, its traffic is only watched: the
-//! mode shown comes from the earbuds' reports (0x61, 0x77, the 0x42
-//! acknowledgement), or from the app's write once the earbuds answer it with
-//! success (0x51), and the model from their 0x61.
+//! The equalizer preset in force is payload byte 9 of 0x61; 0x86 chooses
+//! one of the six presets (0 Normal to 5 Treble boost), confirmed like a
+//! listening mode. The Buds4 Pro also take a custom table of nine bands
+//! (-10 to +10 dB): 0x89 writes it, and it only applies while preset 7 is in
+//! force, so 0x86 7 follows it. The earbuds keep that table only until a
+//! listening mode change (and not across a restart), so it is written again
+//! after each change. Its read-back is not used: it is not reliable, so the
+//! gains are known only once written here. Other models get the presets
+//! alone; multipoint is not offered (Galaxy Buds have no switch for it).
 //!
-//! Only the listening mode is ever written. Not tried with real earbuds yet:
-//! used only in developer mode ([`super::Vendor::untested`]).
+//! While another app controls the earbuds, its traffic is only watched: the
+//! mode and preset shown come from the earbuds' reports (0x61, 0x77, the
+//! 0x42 acknowledgement), or from the app's write once the earbuds answer it
+//! with success (0x51), the custom gains from the app's table once the
+//! earbuds confirm preset 7, and the model from their 0x61.
+//!
+//! Only the listening mode and the equalizer are ever written. Not tried
+//! with real earbuds yet: used only in developer mode
+//! ([`super::Vendor::untested`]).
 
 use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
-use ipc::{BudBattery, NoiseMode};
+use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -73,6 +85,16 @@ const MSG_EXTENDED_STATUS: u8 = 0x61;
 const MSG_NOISE_CHANGED: u8 = 0x77;
 const MSG_NOISE: u8 = 0x78;
 const MSG_ANC: u8 = 0x98;
+const MSG_EQ: u8 = 0x86;
+const MSG_CUSTOM_EQ: u8 = 0x89;
+
+/// The presets of 0x86, by value, as Samsung's app names them
+const EQ_PRESETS: [&str; 6] = ["Normal", "Bass boost", "Soft", "Dynamic", "Clear", "Treble boost"];
+/// The preset that plays the custom table
+const EQ_CUSTOM: u8 = 7;
+/// The custom table's bands, low to high, -10 to +10 dB in 1 dB steps
+const EQ_HZ: [u32; 9] = [63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const EQ_BANDS: usize = EQ_HZ.len();
 
 /// How long the earbuds have to confirm a listening mode
 const CONFIRM_WAIT: Duration = Duration::from_secs(3);
@@ -103,6 +125,18 @@ fn frame(id: u8, payload: &[u8]) -> Vec<u8> {
 /// The write of a listening mode
 fn noise_frame(f: Family, mode: NoiseMode) -> Vec<u8> {
     frame(f.message(), &[f.value(mode)])
+}
+
+/// The write of the custom table, gains in dB, low band first
+fn custom_eq_frame(gains: &[i8; EQ_BANDS]) -> Vec<u8> {
+    let mut p = vec![EQ_BANDS as u8];
+    p.extend(gains.iter().map(|&g| g as u8));
+    frame(MSG_CUSTOM_EQ, &p)
+}
+
+/// Models whose custom table was seen to work: the Buds4 Pro
+fn has_custom_eq(model: u16) -> bool {
+    (0x0167..=0x0169).contains(&model)
 }
 
 /// Whole frames from `buf` as (id, payload), the rest kept for more bytes.
@@ -223,10 +257,27 @@ struct Asked {
     until: Instant,
 }
 
+/// An equalizer preset asked for and not confirmed yet; for the custom
+/// preset, the table written with it
+#[derive(Debug, Clone, Copy)]
+struct EqAsked {
+    preset: u8,
+    gains: Option<[i8; EQ_BANDS]>,
+    until: Instant,
+}
+
 #[derive(Default)]
 struct Buds {
     buf: Vec<u8>,
     family: Option<Family>,
+    /// The model takes a custom equalizer table
+    custom_eq: bool,
+    /// The equalizer preset in force (0x86 value)
+    eq_preset: Option<u8>,
+    /// The custom table the earbuds hold, as written here (or by the
+    /// watched app)
+    custom: Option<[i8; EQ_BANDS]>,
+    eq_asked: Option<EqAsked>,
     /// An unknown model was logged
     unknown_logged: bool,
     /// Modes the earbuds turned down
@@ -241,6 +292,11 @@ struct Buds {
     /// The other app's last listening mode write (message, value), until
     /// the earbuds answer it
     app_wrote: Option<(u8, u8)>,
+    /// The other app's last preset write, until the earbuds answer it
+    app_eq: Option<u8>,
+    /// The other app's last custom table, until the earbuds confirm
+    /// preset 7
+    app_custom: Option<[i8; EQ_BANDS]>,
 }
 
 impl Buds {
@@ -256,6 +312,7 @@ impl Buds {
 
     /// A mode the earbuds report in force
     fn in_force(&mut self, mode: NoiseMode, out: &mut Out) {
+        let changed = out.status.noise.is_some_and(|m| m != mode);
         // Reported in force: they have it after all
         if self.refused.contains(&mode) {
             self.refused.retain(|&m| m != mode);
@@ -265,6 +322,98 @@ impl Buds {
             self.asked = None;
         }
         out.status.noise = Some(mode);
+        if changed {
+            self.resend_custom(out);
+        }
+    }
+
+    /// The custom table again after a listening mode change, which clears
+    /// it on the earbuds; 0x86 7 after it, as for the first write
+    fn resend_custom(&mut self, out: &mut Out) {
+        if self.watching || self.eq_asked.is_some() || self.eq_preset != Some(EQ_CUSTOM) {
+            return;
+        }
+        if let Some(gains) = self.custom {
+            tracing::info!("Samsung: custom equalizer written again after a listening mode change");
+            out.send(custom_eq_frame(&gains));
+            out.send(frame(MSG_EQ, &[EQ_CUSTOM]));
+        }
+    }
+
+    /// The equalizer shown with `preset` in force
+    fn eq_status(&self, preset: u8) -> EqStatus {
+        let band = |hz| EqBand { hz, min: -100, max: 100, step: 10 };
+        EqStatus {
+            presets: EQ_PRESETS.iter().map(|s| s.to_string()).collect(),
+            preset: (usize::from(preset) < EQ_PRESETS.len()).then_some(u32::from(preset)),
+            bands: if self.custom_eq { EQ_HZ.into_iter().map(band).collect() } else { Vec::new() },
+            gains: match self.custom {
+                Some(g) if self.custom_eq => g.iter().map(|&g| i16::from(g) * 10).collect(),
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    /// An equalizer preset the earbuds report in force
+    fn eq_in_force(&mut self, preset: u8, out: &mut Out) {
+        if self.family.is_none() {
+            return;
+        }
+        if let Some(a) = self.eq_asked.filter(|a| a.preset == preset) {
+            self.eq_asked = None;
+            if a.gains.is_some() {
+                self.custom = a.gains;
+            }
+        }
+        self.eq_preset = Some(preset);
+        out.status.eq = Some(self.eq_status(preset));
+    }
+
+    /// The earbuds confirmed the watched app's preset write: the custom
+    /// preset makes the app's table the one in force
+    fn app_confirmed(&mut self, preset: u8) {
+        if let Some(g) = self.app_custom.take().filter(|_| preset == EQ_CUSTOM) {
+            self.custom = Some(g);
+        }
+    }
+
+    /// The earbuds' answer (0x42 or 0x51) to a preset write
+    fn eq_answer(&mut self, id: u8, p: &[u8], out: &mut Out) {
+        let Some(&value) = p.get(1) else { return };
+        if self.watching {
+            match id {
+                MSG_ACK => {
+                    if self.app_eq.take().is_some() {
+                        self.app_confirmed(value);
+                    }
+                    self.eq_in_force(value, out);
+                }
+                _ => {
+                    if let Some(preset) = self.app_eq.take()
+                        && value == 0
+                    {
+                        self.app_confirmed(preset);
+                        self.eq_in_force(preset, out);
+                    }
+                }
+            }
+            return;
+        }
+        match (id, self.eq_asked) {
+            (MSG_ACK, asked) => {
+                if asked.is_some_and(|a| a.preset != value) {
+                    tracing::info!("Samsung: equalizer preset {value} in force, not the one asked for");
+                    self.eq_asked = None;
+                }
+                self.eq_in_force(value, out);
+            }
+            (_, Some(a)) if value == 0 => self.eq_in_force(a.preset, out),
+            (_, Some(a)) => {
+                tracing::info!("Samsung: equalizer preset {} refused", a.preset);
+                self.eq_asked = None;
+            }
+            _ => {}
+        }
     }
 
     fn refuse(&mut self, mode: NoiseMode, out: &mut Out) {
@@ -307,7 +456,12 @@ impl Buds {
             let right = u16::from_le_bytes([p[16], p[17]]);
             match Family::of(left).map(|f| (left, f)).or(Family::of(right).map(|f| (right, f))) {
                 Some((model, f)) => {
-                    tracing::info!("Samsung: model 0x{model:04X}, {} listening modes", f.modes().len());
+                    self.custom_eq = has_custom_eq(model);
+                    tracing::info!(
+                        "Samsung: model 0x{model:04X}, {} listening modes, custom equalizer {}",
+                        f.modes().len(),
+                        if self.custom_eq { "yes" } else { "no" }
+                    );
                     self.family = Some(f);
                     self.offer(out);
                 }
@@ -323,6 +477,9 @@ impl Buds {
         {
             self.in_force(mode, out);
         }
+        if let Some(&preset) = p.get(9) {
+            self.eq_in_force(preset, out);
+        }
     }
 
     fn message(&mut self, id: u8, p: &[u8], out: &mut Out) {
@@ -336,6 +493,7 @@ impl Buds {
                     self.in_force(mode, out);
                 }
             }
+            MSG_ACK | MSG_RESULT if p.first() == Some(&MSG_EQ) => self.eq_answer(id, p, out),
             MSG_ACK => {
                 let (Some(f), Some(asked)) = (self.family, self.asked) else { return };
                 if p.len() < 2 || p[0] != f.message() {
@@ -372,6 +530,7 @@ impl Buds {
     fn watched(&mut self, id: u8, p: &[u8], out: &mut Out) {
         match id {
             MSG_STATUS | MSG_EXTENDED_STATUS | MSG_NOISE_CHANGED => self.message(id, p, out),
+            MSG_ACK | MSG_RESULT if p.first() == Some(&MSG_EQ) => self.eq_answer(id, p, out),
             // The value now in force
             MSG_ACK => {
                 let Some(f) = self.family else { return };
@@ -425,14 +584,42 @@ impl Protocol for Buds {
         self.asked = Some(Asked { mode, until: Instant::now() + CONFIRM_WAIT });
     }
 
+    fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
+        if self.family.is_none() || preset >= EQ_PRESETS.len() {
+            return;
+        }
+        let preset = preset as u8;
+        out.send(frame(MSG_EQ, &[preset]));
+        self.eq_asked = Some(EqAsked { preset, gains: None, until: Instant::now() + CONFIRM_WAIT });
+    }
+
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        if self.family.is_none() || !self.custom_eq || gains.len() != EQ_BANDS {
+            return;
+        }
+        let mut table = [0i8; EQ_BANDS];
+        for (t, &g) in table.iter_mut().zip(gains) {
+            *t = (g / 10).clamp(-10, 10) as i8;
+        }
+        // The table applies only while preset 7 is in force: the table
+        // first, then the preset, which the earbuds confirm
+        out.send(custom_eq_frame(&table));
+        out.send(frame(MSG_EQ, &[EQ_CUSTOM]));
+        self.eq_asked = Some(EqAsked { preset: EQ_CUSTOM, gains: Some(table), until: Instant::now() + CONFIRM_WAIT });
+    }
+
     fn deadline(&self) -> Option<Instant> {
-        self.asked.map(|a| a.until)
+        [self.asked.map(|a| a.until), self.eq_asked.map(|a| a.until)].into_iter().flatten().min()
     }
 
     fn timer(&mut self, now: Instant, _out: &mut Out) {
         if let Some(a) = self.asked.filter(|a| a.until <= now) {
             tracing::info!("Samsung: {:?} not confirmed ({} frames skipped)", a.mode, self.skipped);
             self.asked = None;
+        }
+        if let Some(a) = self.eq_asked.filter(|a| a.until <= now) {
+            tracing::info!("Samsung: equalizer preset {} not confirmed ({} frames skipped)", a.preset, self.skipped);
+            self.eq_asked = None;
         }
     }
 
@@ -453,6 +640,19 @@ impl Protocol for Buds {
             {
                 self.app_wrote = Some((id, value));
             }
+            // Equalizer writes: remembered for the earbuds' answer
+            if id == MSG_EQ
+                && let [value] = payload[..]
+            {
+                self.app_eq = Some(value);
+            }
+            if id == MSG_CUSTOM_EQ
+                && let [n, ref gains @ ..] = payload[..]
+                && usize::from(n) == EQ_BANDS
+                && let Ok(gains) = <[u8; EQ_BANDS]>::try_from(gains)
+            {
+                self.app_custom = Some(gains.map(|g| (g as i8).clamp(-10, 10)));
+            }
         }
     }
 }
@@ -472,7 +672,13 @@ mod tests {
 
     /// An extended status of a model with the mode `mode`
     fn extended(model: u16, mode: u8) -> Vec<u8> {
-        let mut p = vec![0x04, 0, 80, 70, 1, 1, 0x11, 60, 0, 0, 0, 0, mode, 0];
+        extended_eq(model, mode, 0)
+    }
+
+    /// An extended status of a model with the mode `mode` and the
+    /// equalizer preset `eq`
+    fn extended_eq(model: u16, mode: u8, eq: u8) -> Vec<u8> {
+        let mut p = vec![0x04, 0, 80, 70, 1, 1, 0x11, 60, 0, eq, 0, 0, mode, 0];
         p.extend(model.to_le_bytes());
         p.extend(model.to_le_bytes());
         p.extend([0; 6]);
@@ -744,5 +950,193 @@ mod tests {
         f[2] |= 0x20;
         let (_, out) = buds(&f);
         assert!(out.status.noise_modes.is_empty());
+    }
+
+    const BUDS4_PRO: u16 = 0x0167;
+    /// +6 +4 +2 0 0 0 +1 +3 +5 dB, in tenths
+    const GAINS: [i16; EQ_BANDS] = [60, 40, 20, 0, 0, 0, 10, 30, 50];
+
+    fn sent(out: &mut Out) -> Vec<Vec<u8>> {
+        out.take_sent()
+    }
+
+    #[test]
+    fn eq_frames_are_built_as_expected() {
+        let presets = [
+            "FD 04 00 86 00 3E B1 DD",
+            "FD 04 00 86 01 1F A1 DD",
+            "FD 04 00 86 02 7C 91 DD",
+            "FD 04 00 86 03 5D 81 DD",
+            "FD 04 00 86 04 BA F1 DD",
+            "FD 04 00 86 05 9B E1 DD",
+        ];
+        for (i, f) in presets.iter().enumerate() {
+            assert_eq!(frame(MSG_EQ, &[i as u8]), hex(f));
+        }
+        assert_eq!(frame(MSG_EQ, &[EQ_CUSTOM]), hex("FD 04 00 86 07 D9 C1 DD"));
+        assert_eq!(
+            custom_eq_frame(&[6, 4, 2, 0, 0, 0, 1, 3, 5]),
+            hex("FD 0D 00 89 09 06 04 02 00 00 00 01 03 05 A3 D1 DD")
+        );
+        assert_eq!(
+            custom_eq_frame(&[-3, -2, 0, 0, 0, 0, 0, 2, 3]),
+            hex("FD 0D 00 89 09 FD FE 00 00 00 00 00 02 03 A4 19 DD")
+        );
+        let mut buf = hex("FD 05 00 42 86 03 90 F2 DD");
+        assert_eq!(frames(&mut buf), vec![(MSG_ACK, vec![MSG_EQ, 3])]);
+    }
+
+    #[test]
+    fn preset_read_from_the_extended_status() {
+        // The Buds2 capture: Dynamic, presets only
+        let (_, out) = buds(&hex(BUDS2));
+        let eq = out.status.eq.unwrap();
+        assert_eq!(eq.presets, EQ_PRESETS.map(String::from));
+        assert_eq!(eq.preset, Some(3));
+        assert!(eq.bands.is_empty() && eq.gains.is_empty());
+        // The Buds4 Pro: bands too, gains unknown; preset 7 is the custom one
+        let (_, out) = buds(&extended_eq(BUDS4_PRO, 1, EQ_CUSTOM));
+        let eq = out.status.eq.unwrap();
+        assert_eq!(eq.preset, None);
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), EQ_HZ);
+        assert_eq!(eq.bands[0], EqBand { hz: 63, min: -100, max: 100, step: 10 });
+        assert!(eq.gains.is_empty());
+        // An unknown value: no preset in force
+        let (_, out) = buds(&extended_eq(0x013C, 1, 6));
+        assert_eq!(out.status.eq.unwrap().preset, None);
+        // An unknown model: no equalizer
+        let (_, out) = buds(&extended_eq(0x0200, 1, 3));
+        assert_eq!(out.status.eq, None);
+    }
+
+    #[test]
+    fn preset_confirmed_by_the_acknowledgement() {
+        let (mut b, mut out) = buds(&hex(BUDS2));
+        b.set_eq_preset(1, &mut out);
+        assert_eq!(sent(&mut out), [hex("FD 04 00 86 01 1F A1 DD")]);
+        assert!(b.deadline().is_some());
+        // Not shown before the earbuds confirm it
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(3));
+        b.received(&frame(MSG_ACK, &[MSG_EQ, 1]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        assert!(b.deadline().is_none());
+        // Out of the list, or the custom preset: not written
+        b.set_eq_preset(6, &mut out);
+        assert!(sent(&mut out).is_empty());
+        // Changed on the phone: a new extended status
+        let mut p = hex(BUDS2);
+        let n = p.len();
+        p[4 + 9] = 4;
+        let crc = crc16(&p[3..n - 3]).to_le_bytes();
+        p[n - 3..n - 1].copy_from_slice(&crc);
+        b.received(&p, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(4));
+    }
+
+    #[test]
+    fn preset_refused_or_not_confirmed() {
+        let (mut b, mut out) = buds(&hex(BUDS2));
+        b.set_eq_preset(5, &mut out);
+        b.received(&frame(MSG_RESULT, &[MSG_EQ, 9]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(3));
+        assert!(b.deadline().is_none());
+        // A success answer without the value takes the one asked for
+        b.set_eq_preset(2, &mut out);
+        b.received(&frame(MSG_RESULT, &[MSG_EQ, 0]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        // Another value acknowledged: that one is shown
+        b.set_eq_preset(0, &mut out);
+        b.received(&frame(MSG_ACK, &[MSG_EQ, 4]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(4));
+        assert!(b.deadline().is_none());
+        // No answer
+        b.set_eq_preset(1, &mut out);
+        b.timer(Instant::now() + CONFIRM_WAIT * 2, &mut out);
+        assert!(b.deadline().is_none());
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(4));
+    }
+
+    #[test]
+    fn custom_table_then_custom_preset() {
+        let (mut b, mut out) = buds(&extended_eq(BUDS4_PRO, 1, 0));
+        b.set_eq_gains(&GAINS, &mut out);
+        assert_eq!(
+            sent(&mut out),
+            [hex("FD 0D 00 89 09 06 04 02 00 00 00 01 03 05 A3 D1 DD"), hex("FD 04 00 86 07 D9 C1 DD")]
+        );
+        assert!(out.status.eq.as_ref().unwrap().gains.is_empty());
+        // An answer to the table alone confirms nothing
+        b.received(&frame(MSG_ACK, &[MSG_CUSTOM_EQ, 0]), &mut out);
+        assert!(out.status.eq.as_ref().unwrap().gains.is_empty());
+        b.received(&frame(MSG_ACK, &[MSG_EQ, EQ_CUSTOM]), &mut out);
+        let eq = out.status.eq.as_ref().unwrap();
+        assert_eq!(eq.gains, GAINS);
+        assert_eq!(eq.preset, None);
+        // A preset keeps the table known
+        b.set_eq_preset(1, &mut out);
+        b.received(&frame(MSG_ACK, &[MSG_EQ, 1]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, GAINS);
+    }
+
+    #[test]
+    fn custom_table_written_again_after_a_mode_change() {
+        let (mut b, mut out) = buds(&extended_eq(BUDS4_PRO, 1, 0));
+        b.set_eq_gains(&[-30, -20, 0, 0, 0, 0, 0, 20, 30], &mut out);
+        sent(&mut out);
+        b.received(&frame(MSG_ACK, &[MSG_EQ, EQ_CUSTOM]), &mut out);
+        let again = [hex("FD 0D 00 89 09 FD FE 00 00 00 00 00 02 03 A4 19 DD"), hex("FD 04 00 86 07 D9 C1 DD")];
+        // Changed on the earbuds
+        b.received(&frame(MSG_NOISE_CHANGED, &[2]), &mut out);
+        assert_eq!(sent(&mut out), again);
+        // The same mode again: nothing
+        b.received(&frame(MSG_NOISE_CHANGED, &[2]), &mut out);
+        b.received(&extended_eq(BUDS4_PRO, 2, EQ_CUSTOM), &mut out);
+        assert!(sent(&mut out).is_empty());
+        // Changed here
+        b.set_noise(Adaptive, &mut out);
+        assert_eq!(sent(&mut out), [noise_frame(Family::Adaptive, Adaptive)]);
+        b.received(&frame(MSG_ACK, &[MSG_NOISE, 3]), &mut out);
+        assert_eq!(sent(&mut out), again);
+        // With another preset in force: nothing
+        b.set_eq_preset(0, &mut out);
+        b.received(&frame(MSG_ACK, &[MSG_EQ, 0]), &mut out);
+        sent(&mut out);
+        b.received(&frame(MSG_NOISE_CHANGED, &[0]), &mut out);
+        assert!(sent(&mut out).is_empty());
+    }
+
+    #[test]
+    fn no_custom_table_on_other_models() {
+        let (mut b, mut out) = buds(&extended_eq(0x014D, 1, 0));
+        assert!(out.status.eq.as_ref().unwrap().bands.is_empty());
+        b.set_eq_gains(&GAINS, &mut out);
+        assert!(sent(&mut out).is_empty());
+        assert_eq!(out.status.multipoint, None);
+    }
+
+    #[test]
+    fn watched_equalizer() {
+        let mut b = Buds::default();
+        let mut out = Out::default();
+        b.observe(&extended_eq(BUDS4_PRO, 1, 2), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        // The app's table and custom preset, confirmed
+        b.observe(&custom_eq_frame(&[6, 4, 2, 0, 0, 0, 1, 3, 5]), false, &mut out);
+        b.observe(&frame(MSG_EQ, &[EQ_CUSTOM]), false, &mut out);
+        assert!(out.status.eq.as_ref().unwrap().gains.is_empty());
+        b.observe(&frame(MSG_ACK, &[MSG_EQ, EQ_CUSTOM]), true, &mut out);
+        let eq = out.status.eq.as_ref().unwrap();
+        assert_eq!((eq.preset, eq.gains.clone()), (None, GAINS.to_vec()));
+        // A refused preset, then one answered with success
+        b.observe(&frame(MSG_EQ, &[4]), false, &mut out);
+        b.observe(&frame(MSG_RESULT, &[MSG_EQ, 1]), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, None);
+        b.observe(&frame(MSG_EQ, &[4]), false, &mut out);
+        b.observe(&frame(MSG_RESULT, &[MSG_EQ, 0]), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(4));
+        // Nothing is written while watching, not even after a mode change
+        b.observe(&frame(MSG_ACK, &[MSG_EQ, EQ_CUSTOM]), true, &mut out);
+        b.observe(&frame(MSG_NOISE_CHANGED, &[2]), true, &mut out);
+        assert!(sent(&mut out).is_empty());
     }
 }

@@ -2086,6 +2086,13 @@ LINK_CASES = {
         ('sink.log', r'Sony control: 0C 6617', True),
         ('sink.log', r'Sony control: noise control 0101000000', True),
     ]),
+    # Sony headphones' equalizer and multipoint (developer mode): a preset,
+    # custom bands and multipoint off over the IPC, each confirmed
+    'sony-eq': (['--sony', 'on', '--sony-eq'] + SONY_SINK, ['--duration', '16', '--ipc'], [
+        ('sink.log', r'Sony control: equalizer preset 30', True),
+        ('sink.log', r'Sony control: equalizer preset A0, curve 0304050707070606', True),
+        ('sink.log', r'Sony control: multipoint off', True),
+    ]),
     # Another app (an IPC client) opens the same service: BlueCaster's
     # channel closes first, the app's traffic shows the mode read only, and
     # BlueCaster's control comes back when the app disconnects
@@ -2612,7 +2619,7 @@ def other_app_client(instance, log):
                 failures.append(f'rfcomm.send: {error}')
             seq ^= 1
             time.sleep(0.4)
-        if not logged(bc_log, r'Buds: [^\n]*noise control NoiseCancellation \(set in another app\)', 10):
+        if not logged(bc_log, r'Buds: [^\n]*noise control NoiseCancellation[^\n]*\(set in another app\)', 10):
             failures.append('the mode the other app set never showed read only')
         _, error = c.request('stream.set_noise_control', {'mode': 'off'})
         if not error:
@@ -2624,10 +2631,36 @@ def other_app_client(instance, log):
     return failures
 
 
+def eq_client(instance, log):
+    """The 'sony-eq' case's client: the equalizer's preset and custom bands,
+    and multipoint, set over the IPC and confirmed by the headphones"""
+    failures = []
+    bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
+    c = IpcClient(instance, 'emu-eq/1', log)
+    try:
+        if not logged(bc_log, r'Buds: [^\n]*multipoint on, equalizer preset Off \(7 presets, 10 bands\)', 40):
+            return ['no equalizer or multipoint offered']
+        steps = [
+            ('stream.set_eq_preset', {'preset': 1}, r'equalizer preset Heavy'),
+            ('stream.set_eq_gains', {'gains': [-30, -20, -10, 10, 10, 10, 0, 0, -20, -30]},
+             r'equalizer custom -3\.0/-2\.0/-1\.0/\+1\.0/\+1\.0/\+1\.0/\+0\.0/\+0\.0/-2\.0/-3\.0 dB'),
+            ('stream.set_multipoint', {'on': False}, r'multipoint off'),
+        ]
+        for method, params, shown in steps:
+            _, error = c.request(method, params)
+            if error:
+                failures.append(f'{method}: {error}')
+            elif not logged(bc_log, r'Buds: [^\n]*' + shown, 10):
+                failures.append(f'{method}: never shown ({shown})')
+    finally:
+        c.close()
+    return failures
+
+
 LINK_CLIENTS = {'rfcomm': rfcomm_client, 'avrcp-keys': buttons_client, 'sony-noise': noise_client,
-                'sony-noise-other-app': other_app_client}
+                'sony-noise-other-app': other_app_client, 'sony-eq': eq_client}
 # The settings.json a link case starts with
-LINK_SETTINGS = {'sony-noise': {'debug_mode': True}, 'sony-noise-other-app': {'debug_mode': True}}
+LINK_SETTINGS = {case: {'debug_mode': True} for case in ('sony-noise', 'sony-noise-other-app', 'sony-eq')}
 
 
 def run_link_case(args, case, port):

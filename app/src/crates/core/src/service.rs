@@ -2860,6 +2860,23 @@ impl Service {
         self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.set_noise(mode))
     }
 
+    /// Asks the connected earbuds for an equalizer preset (an index into
+    /// their presets); false: none connected, or not one they offer
+    pub fn set_eq_preset(&self, preset: usize) -> bool {
+        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.set_eq_preset(preset))
+    }
+
+    /// Asks the connected earbuds for custom equalizer gains, one per band;
+    /// false: no custom bands, or not one gain per band
+    pub fn set_eq_gains(&self, gains: &[i16]) -> bool {
+        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.set_eq_gains(gains))
+    }
+
+    /// Turns the connected earbuds' multipoint on or off; false: not offered
+    pub fn set_multipoint(&self, on: bool) -> bool {
+        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.set_multipoint(on))
+    }
+
     /// An IPC client (`client`: its connection) opens an RFCOMM channel to
     /// `device` (rfcomm.open): BlueCaster's own control channel to it closes
     /// first, and stays closed while the client is connected

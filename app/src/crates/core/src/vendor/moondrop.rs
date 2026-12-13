@@ -25,8 +25,9 @@
 //! feature 0, commands 1 and 2 for further pages), and nothing else is sent
 //! unless that list holds feature 16, which only Moondrop's earbuds are known
 //! to have. The LDAC setting is then written only when its read answers with a
-//! single 00 or 01. Nothing outside these reads, the LDAC write and noise
-//! control below is ever sent: no firmware update, reset or power command.
+//! single 00 or 01. Nothing outside these reads, the LDAC write, noise
+//! control and the equalizer below is ever sent: no firmware update, reset
+//! or power command.
 //!
 //! Noise control ([`CONTROL`]) reads the feature list the same way and goes
 //! on only when it holds feature 32, the noise control of Moondrop's newer
@@ -41,12 +42,31 @@
 //! When the list holds feature 13, the batteries are read with its command 1
 //! (pairs of 1 left, 2 right, 3 case and a percentage; FF: not known).
 //!
+//! The equalizer is Qualcomm's music processing feature (5), used when the
+//! list holds it (with or without feature 32). Only the user bands are
+//! offered: the earbuds name none of their presets, so those are not. The
+//! presets are read (command 1; the user bands are id 0x3F), then the one in
+//! force (2), the user band count (4, up to 7) and the bands (5: first and
+//! last band, an optional gain before them, then per band its frequency, Q,
+//! filter type and gain in 1/60 dB). The bands keep the earbuds' own
+//! frequencies, Qs and filters; only bands of filter type 0 or 13 are
+//! offered. A change writes all bands with command 6, in the layout read,
+//! after choosing the user bands as the preset in force (command 3) when
+//! another preset is: the bands play only while chosen. No answer is sure
+//! to come, so the bands are read back and written once more when they read
+//! otherwise (a write may be lost). Their gains show while they are the
+//! preset in force. Earbuds of other chips take another layout on command
+//! 6: nothing is written unless the read gave this one. Notices of feature
+//! 5 are asked for, and one makes the bands read again. Multipoint (feature
+//! 20) is not used: no write of it was ever seen.
+//!
 //! While another app controls the earbuds, the mode and batteries are taken
 //! from the earbuds' answers to that app's reads, once their answers to its
 //! read of the feature list held feature 32 (for the mode) or 13 (for the
 //! batteries). Without that list nothing is shown. A notice of feature 32
 //! alone changes nothing: what it holds is not known, and the app's read
-//! after it tells.
+//! after it tells. The user bands show the same way from the earbuds'
+//! answers to that app's equalizer reads, once its list held feature 5.
 //!
 //! No Device ID record or service tells Moondrop's earbuds apart yet, so only
 //! developer mode's "Always" uses the protocol. Not tried with real earbuds
@@ -57,7 +77,7 @@ use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
-use ipc::{BudBattery, NoiseMode};
+use ipc::{BudBattery, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -79,14 +99,14 @@ const FLAG_CHECKSUM: u8 = 0x01;
 const FLAG_LONG: u8 = 0x02;
 
 /// The type in a command word
-const COMMAND: u8 = 0;
-const NOTICE: u8 = 1;
-const ANSWER: u8 = 2;
-const ERROR: u8 = 3;
+pub(super) const COMMAND: u8 = 0;
+pub(super) const NOTICE: u8 = 1;
+pub(super) const ANSWER: u8 = 2;
+pub(super) const ERROR: u8 = 3;
 
-const BASIC: u8 = 0;
-const FEATURES_FIRST: u8 = 1;
-const FEATURES_NEXT: u8 = 2;
+pub(super) const BASIC: u8 = 0;
+pub(super) const FEATURES_FIRST: u8 = 1;
+pub(super) const FEATURES_NEXT: u8 = 2;
 
 const CODECS: u8 = 16;
 const LDAC_READ: u8 = 2;
@@ -102,11 +122,11 @@ const MAX_PAGES: usize = 8;
 /// Bytes kept while no packet fits (more: not this protocol)
 const MAX_BUFFER: usize = 1024;
 
-fn word(feature: u8, kind: u8, command: u8) -> u16 {
+pub(super) fn word(feature: u8, kind: u8, command: u8) -> u16 {
     (u16::from(feature & 0x7F) << 9) | (u16::from(kind & 0x03) << 7) | u16::from(command & 0x7F)
 }
 
-fn packet(feature: u8, command: u8, payload: &[u8]) -> Vec<u8> {
+pub(super) fn packet(feature: u8, command: u8, payload: &[u8]) -> Vec<u8> {
     let mut p = vec![START, VERSION, 0x00, payload.len() as u8];
     p.extend(VENDOR.to_be_bytes());
     p.extend(word(feature, COMMAND, command).to_be_bytes());
@@ -220,7 +240,7 @@ fn reply(p: &Packet, feature: u8, command: u8) -> Option<Reply> {
 
 /// A page of the feature list: whether more follow, and the features in it.
 /// None when it is not one: a byte for "more", then (feature, version) pairs.
-fn feature_page(payload: &[u8]) -> Option<(bool, Vec<u8>)> {
+pub(super) fn feature_page(payload: &[u8]) -> Option<(bool, Vec<u8>)> {
     let (&more, pairs) = payload.split_first()?;
     if more > 1 || pairs.len() % 2 != 0 {
         return None;
@@ -239,6 +259,109 @@ fn setting(payload: &[u8]) -> Option<bool> {
 
 fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
+}
+
+/// Qualcomm's music processing feature: the equalizer. Commands: 1 the
+/// preset list (count, ids), 2 the preset in force, 3 chooses one, 4 the
+/// count of user bands, 5 reads them (first and last band), 6 writes them.
+pub(super) const MUSIC: u8 = 5;
+pub(super) const EQ_PRESETS: u8 = 1;
+pub(super) const EQ_SELECTED: u8 = 2;
+pub(super) const EQ_SELECT: u8 = 3;
+pub(super) const EQ_COUNT: u8 = 4;
+pub(super) const EQ_CURVE_READ: u8 = 5;
+pub(super) const EQ_CURVE_WRITE: u8 = 6;
+/// The preset id of the user bands
+pub(super) const USER_SET: u8 = 0x3F;
+/// User bands taken at most (the Moondrop app writes 7 in one packet)
+pub(super) const MAX_EQ_BANDS: u8 = 7;
+/// Filter types whose gain is set: 0 and 13 (parametric) seen on real
+/// earbuds
+const EQ_FILTERS: [u8; 2] = [0, 13];
+
+/// A user band as the earbuds report it: centre frequency (Hz), Q in
+/// 1/4096, filter type, gain in 1/60 dB
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CurveBand {
+    pub hz: u16,
+    pub q: u16,
+    pub filter: u8,
+    pub gain: i16,
+}
+
+/// The user bands read: the first and last band, a gain before them when
+/// the earbuds have one, and the bands
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Curve {
+    pub first: u8,
+    pub last: u8,
+    pub pregain: Option<i16>,
+    pub bands: Vec<CurveBand>,
+}
+
+impl Curve {
+    /// The answer to a read of all `count` bands: 7 bytes a band, with or
+    /// without the 2-byte gain before them; None when it is not that, or a
+    /// band's filter takes no gain
+    pub(super) fn parse(payload: &[u8], count: u8) -> Option<Curve> {
+        let (&[first, last], rest) = payload.split_first_chunk::<2>()?;
+        let n = usize::from(count);
+        if first != 0 || usize::from(last) + 1 != n {
+            return None;
+        }
+        let (pregain, records) = if rest.len() == 7 * n {
+            (None, rest)
+        } else if rest.len() == 2 + 7 * n {
+            (Some(i16::from_be_bytes([rest[0], rest[1]])), &rest[2..])
+        } else {
+            return None;
+        };
+        let bands: Vec<CurveBand> = records
+            .chunks(7)
+            .map(|r| CurveBand {
+                hz: u16::from_be_bytes([r[0], r[1]]),
+                q: u16::from_be_bytes([r[2], r[3]]),
+                filter: r[4],
+                gain: i16::from_be_bytes([r[5], r[6]]),
+            })
+            .collect();
+        bands.iter().all(|b| EQ_FILTERS.contains(&b.filter)).then_some(Curve { first, last, pregain, bands })
+    }
+
+    /// As the read answered it: the write's payload
+    pub(super) fn bytes(&self) -> Vec<u8> {
+        let mut p = vec![self.first, self.last];
+        if let Some(g) = self.pregain {
+            p.extend(g.to_be_bytes());
+        }
+        for b in &self.bands {
+            p.extend(b.hz.to_be_bytes());
+            p.extend(b.q.to_be_bytes());
+            p.push(b.filter);
+            p.extend(b.gain.to_be_bytes());
+        }
+        p
+    }
+
+    /// The gains in tenths of a dB
+    pub(super) fn tenths(&self) -> Vec<i16> {
+        self.bands.iter().map(|b| to_tenths(b.gain)).collect()
+    }
+
+    /// The bands for the app: their own frequencies, `min` to `max` tenths
+    /// of a dB (wider when a gain read is outside), in 0.1 dB steps
+    pub(super) fn eq_bands(&self, min: i16, max: i16) -> Vec<ipc::EqBand> {
+        self.tenths()
+            .into_iter()
+            .zip(&self.bands)
+            .map(|(t, b)| ipc::EqBand { hz: u32::from(b.hz), min: min.min(t), max: max.max(t), step: 1 })
+            .collect()
+    }
+}
+
+/// 1/60 dB to tenths of a dB, rounded
+pub(super) fn to_tenths(gain: i16) -> i16 {
+    ((f32::from(gain)) / 6.0).round() as i16
 }
 
 /// Where the packets go and come from: the control channel, or a test's
@@ -545,23 +668,44 @@ enum Read {
     FeaturesNext,
     Noise,
     Battery,
+    EqPresets,
+    EqSelected,
+    EqCount,
+    /// All user bands, this many
+    EqCurve(u8),
 }
 
 impl Read {
-    fn parts(self) -> (u8, u8, &'static [u8]) {
+    fn parts(self) -> (u8, u8) {
         match self {
-            Read::FeaturesFirst => (BASIC, FEATURES_FIRST, &[]),
-            Read::FeaturesNext => (BASIC, FEATURES_NEXT, &[]),
-            Read::Noise => (NOISE, NOISE_READ, &[]),
-            Read::Battery => (BATTERY, BATTERY_READ, &BATTERY_IDS),
+            Read::FeaturesFirst => (BASIC, FEATURES_FIRST),
+            Read::FeaturesNext => (BASIC, FEATURES_NEXT),
+            Read::Noise => (NOISE, NOISE_READ),
+            Read::Battery => (BATTERY, BATTERY_READ),
+            Read::EqPresets => (MUSIC, EQ_PRESETS),
+            Read::EqSelected => (MUSIC, EQ_SELECTED),
+            Read::EqCount => (MUSIC, EQ_COUNT),
+            Read::EqCurve(_) => (MUSIC, EQ_CURVE_READ),
         }
     }
 
     fn packet(self) -> Vec<u8> {
-        let (feature, command, payload) = self.parts();
-        packet(feature, command, payload)
+        let (feature, command) = self.parts();
+        match self {
+            Read::Battery => packet(feature, command, &BATTERY_IDS),
+            Read::EqCurve(n) => packet(feature, command, &[0, n.saturating_sub(1)]),
+            _ => packet(feature, command, &[]),
+        }
     }
 }
+
+/// The user bands' range offered, tenths of a dB (Moondrop's own app goes
+/// from -12 to +3 dB)
+const EQ_MIN: i16 = -120;
+const EQ_MAX: i16 = 30;
+/// How often one change of the user bands is written when the read-back
+/// does not give it (a write may be lost)
+const EQ_WRITES: u8 = 2;
 
 /// Noise control's state on one channel
 #[derive(Default)]
@@ -570,8 +714,12 @@ struct Noise {
     /// The feature list as read so far, and its pages
     features: Vec<u8>,
     pages: usize,
-    /// The list held feature 32: reads and writes go on
+    /// The list held feature 32 or 5: reads and writes go on
     ready: bool,
+    /// Feature 32 in the list
+    noise: bool,
+    /// Feature 5 (the equalizer) in the list
+    music: bool,
     /// Nothing more is sent
     stopped: bool,
     /// Feature 13 in the list
@@ -594,6 +742,18 @@ struct Noise {
     refresh: Option<Instant>,
     refreshes: u32,
     buds: [Option<BudBattery>; 3],
+    /// The preset list holds the user bands' id
+    user_set: bool,
+    /// The preset in force, by id
+    selected: Option<u8>,
+    /// The user bands as last read
+    curve: Option<Curve>,
+    /// The gains written (1/60 dB), until the read-back gives them, and
+    /// how often they were written
+    eq_asked: Option<(Vec<i16>, u8)>,
+    eq_back: Option<Instant>,
+    /// The user band count another app's read found
+    count: Option<u8>,
 }
 
 impl Noise {
@@ -614,14 +774,73 @@ impl Noise {
     }
 
     fn stop(&mut self, why: &str) {
-        tracing::info!("Moondrop: {why}, no noise control");
+        tracing::info!("Moondrop: {why}, no noise control or equalizer");
         self.stopped = true;
         self.reads.clear();
         self.pending = None;
         self.read_back = None;
+        self.eq_back = None;
         self.refresh = None;
     }
 
+    /// The equalizer: the user bands with their own frequencies, once read
+    /// and the preset list holds them. Their gains show while they are in
+    /// force; no presets, as the earbuds name none.
+    fn eq_status(&self) -> Option<EqStatus> {
+        let curve = self.curve.as_ref().filter(|_| self.music && self.user_set)?;
+        Some(EqStatus {
+            presets: Vec::new(),
+            preset: None,
+            bands: curve.eq_bands(EQ_MIN, EQ_MAX),
+            gains: if self.selected == Some(USER_SET) { curve.tenths() } else { Vec::new() },
+        })
+    }
+
+    fn read_eq(&mut self) {
+        self.queue(Read::EqSelected);
+        if let Some(c) = &self.curve {
+            let n = c.bands.len() as u8;
+            self.queue(Read::EqCurve(n));
+        }
+    }
+
+    /// The user bands read: confirms a write, or writes it once more
+    fn curve_read(&mut self, payload: &[u8], count: u8, now: Instant, out: &mut Out) {
+        let Some(curve) = Curve::parse(payload, count) else {
+            tracing::info!("Moondrop: the user bands are not in the expected form ({} bytes)", payload.len());
+            return;
+        };
+        if self.curve.is_none() {
+            tracing::info!("Moondrop: equalizer found ({count} bands)");
+        }
+        let gains: Vec<i16> = curve.bands.iter().map(|b| b.gain).collect();
+        if let Some((asked, writes)) = self.eq_asked.take() {
+            if asked == gains {
+                tracing::info!("Moondrop: user bands written");
+            } else if writes < EQ_WRITES {
+                // A write may be lost once: again, from the bands just read
+                tracing::info!("Moondrop: the user bands read back otherwise, written again");
+                out.send(packet(MUSIC, EQ_CURVE_WRITE, &with_gains(&curve, &asked).bytes()));
+                self.eq_asked = Some((asked, writes + 1));
+                self.eq_back = Some(now + READ_BACK);
+            } else {
+                tracing::warn!("Moondrop: the user bands did not take the write");
+            }
+        }
+        self.curve = Some(curve);
+    }
+}
+
+/// `curve` with `gains` (1/60 dB), its frequencies, Qs and filters kept
+fn with_gains(curve: &Curve, gains: &[i16]) -> Curve {
+    let mut c = curve.clone();
+    for (b, &g) in c.bands.iter_mut().zip(gains) {
+        b.gain = g;
+    }
+    c
+}
+
+impl Noise {
     fn modes(&self) -> Vec<NoiseMode> {
         if !self.offered {
             return Vec::new();
@@ -639,6 +858,7 @@ impl Noise {
         out.status.noise = if modes.is_empty() { None } else { self.value.and_then(noise_mode) };
         out.status.noise_modes = modes;
         [out.status.left, out.status.right, out.status.case] = self.buds;
+        out.status.eq = self.eq_status();
     }
 
     /// A page of the feature list came
@@ -654,15 +874,25 @@ impl Noise {
             return;
         }
         tracing::info!("Moondrop: features {:?}", self.features);
-        if !self.features.contains(&NOISE) {
+        self.noise = self.features.contains(&NOISE);
+        self.music = self.features.contains(&MUSIC);
+        if !self.noise && !self.music {
             let old = if self.features.contains(&OLD_NOISE) { " (only the older noise control)" } else { "" };
-            self.stop(&format!("feature 32 not in the list{old}"));
+            self.stop(&format!("neither feature 32 nor 5 in the list{old}"));
             return;
         }
         self.ready = true;
-        // Its answer, if any, is passed over
-        out.send(packet(BASIC, NOTICES, &[NOISE]));
-        self.queue(Read::Noise);
+        // Their answers, if any, are passed over
+        if self.noise {
+            out.send(packet(BASIC, NOTICES, &[NOISE]));
+            self.queue(Read::Noise);
+        }
+        if self.music {
+            out.send(packet(BASIC, NOTICES, &[MUSIC]));
+            self.queue(Read::EqPresets);
+            self.queue(Read::EqSelected);
+            self.queue(Read::EqCount);
+        }
         self.battery = self.features.contains(&BATTERY);
         if self.battery {
             self.queue(Read::Battery);
@@ -675,7 +905,7 @@ impl Noise {
             return;
         }
         if let Some((r, ..)) = self.pending {
-            let (feature, command, _) = r.parts();
+            let (feature, command) = r.parts();
             if let Some(reply) = reply(p, feature, command) {
                 self.pending = None;
                 self.answered(r, reply, now, out);
@@ -685,9 +915,13 @@ impl Noise {
         if !self.ready {
             return;
         }
-        if p.feature() == NOISE && p.kind() == NOTICE {
+        if p.feature() == NOISE && p.kind() == NOTICE && self.noise {
             // Changed on the earbuds, or by our write
             self.queue(Read::Noise);
+            return;
+        }
+        if p.feature() == MUSIC && self.music {
+            self.eq_seen(p, now);
             return;
         }
         match reply(p, NOISE, NOISE_WRITE) {
@@ -741,6 +975,52 @@ impl Noise {
                 Some(buds) => self.buds = buds,
                 None => tracing::info!("Moondrop: batteries answered {} bytes", payload.len()),
             },
+            Read::EqPresets => match payload.split_first() {
+                Some((&count, ids)) if usize::from(count) == ids.len() => {
+                    tracing::info!("Moondrop: equalizer presets {ids:?}");
+                    self.user_set = ids.contains(&USER_SET);
+                }
+                _ => tracing::info!("Moondrop: the presets answered {} bytes", payload.len()),
+            },
+            Read::EqSelected => match *payload {
+                [id] => {
+                    if self.selected != Some(id) {
+                        tracing::info!("Moondrop: equalizer preset {id}");
+                    }
+                    self.selected = Some(id);
+                }
+                _ => tracing::info!("Moondrop: the preset in force answered {} bytes", payload.len()),
+            },
+            Read::EqCount => match *payload {
+                [n] if (1..=MAX_EQ_BANDS).contains(&n) => self.queue(Read::EqCurve(n)),
+                _ => tracing::info!("Moondrop: user bands {payload:02X?}, no equalizer"),
+            },
+            Read::EqCurve(n) => self.curve_read(&payload, n, now, out),
+        }
+    }
+
+    /// A packet of the equalizer that answers no read: a notice, or the
+    /// answer to a write
+    fn eq_seen(&mut self, p: &Packet, now: Instant) {
+        match (p.kind(), p.command()) {
+            // Changed on the earbuds, or by our write: read again
+            (NOTICE, _) => self.read_eq(),
+            // Its answer carries the preset chosen (not every firmware answers)
+            (ANSWER, EQ_SELECT) => {
+                if let [id] = p.payload[..] {
+                    self.selected = Some(id);
+                }
+            }
+            (ERROR, EQ_SELECT) => tracing::warn!("Moondrop: the earbuds refused the user bands' preset"),
+            (ERROR, EQ_CURVE_WRITE) => {
+                tracing::warn!("Moondrop: the earbuds refused the user bands");
+                // Not written again; the read-back shows what is in force
+                if let Some((asked, _)) = self.eq_asked.take() {
+                    self.eq_asked = Some((asked, EQ_WRITES));
+                }
+                self.eq_back = Some(now);
+            }
+            _ => {}
         }
     }
 }
@@ -762,7 +1042,9 @@ impl Noise {
             self.features.extend(features);
             self.pages += 1;
             self.listed(more);
-        } else if self.ready
+        } else if self.music && p.feature() == MUSIC {
+            self.eq_watched(p);
+        } else if self.noise
             && let Some(Reply::Answer(payload)) = reply(p, NOISE, NOISE_READ)
         {
             match payload.first() {
@@ -777,17 +1059,41 @@ impl Noise {
         }
     }
 
+    /// An equalizer answer to another app: its reads' answers, and the
+    /// preset its choice was answered with. A band count comes before the
+    /// bands, so their answer is read against it.
+    fn eq_watched(&mut self, p: &Packet) {
+        let Some(Reply::Answer(payload)) = reply(p, MUSIC, p.command()) else { return };
+        match (p.command(), &payload[..]) {
+            (EQ_PRESETS, [count, ids @ ..]) if usize::from(*count) == ids.len() => {
+                self.user_set = ids.contains(&USER_SET);
+            }
+            (EQ_SELECTED | EQ_SELECT, &[id]) => self.selected = Some(id),
+            (EQ_COUNT, &[n]) if (1..=MAX_EQ_BANDS).contains(&n) => self.count = Some(n),
+            (EQ_CURVE_READ, _) => {
+                if let Some(curve) = self.count.and_then(|n| Curve::parse(&payload, n)) {
+                    self.curve = Some(curve);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// A page of the feature list seen; `more` follow
     fn listed(&mut self, more: bool) {
         if more && self.pages < MAX_PAGES {
             return;
         }
         self.listing = false;
-        self.ready = self.features.contains(&NOISE);
+        self.noise = self.features.contains(&NOISE);
+        self.music = self.features.contains(&MUSIC);
         self.battery = self.features.contains(&BATTERY);
         tracing::info!("Moondrop: features {:?} seen", self.features);
-        if !self.ready {
+        if !self.noise {
             self.value = None;
+        }
+        if !self.music {
+            self.curve = None;
         }
         if !self.battery {
             self.buds = [None; 3];
@@ -816,7 +1122,7 @@ impl Protocol for Noise {
     }
 
     fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
-        if !self.ready || !self.modes().contains(&mode) {
+        if !self.noise || !self.modes().contains(&mode) {
             return;
         }
         if self.value.and_then(noise_mode) == Some(mode) {
@@ -838,12 +1144,35 @@ impl Protocol for Noise {
         for p in self.packets.feed(data) {
             self.seen(&p);
         }
-        out.status.noise = if self.ready { self.value.and_then(noise_mode) } else { None };
+        out.status.noise = if self.noise { self.value.and_then(noise_mode) } else { None };
         [out.status.left, out.status.right, out.status.case] = self.buds;
+        out.status.eq = self.eq_status();
+    }
+
+    /// Writes the user bands with their own frequencies, Qs and filters,
+    /// and reads them back (no answer is sure to come). They play only while
+    /// chosen as the preset in force, so that choice is written first when
+    /// another preset is.
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        let Some(curve) = self.curve.as_ref().filter(|c| self.ready && self.user_set && c.bands.len() == gains.len())
+        else {
+            return;
+        };
+        let wire: Vec<i16> = gains.iter().map(|&t| t.saturating_mul(6)).collect();
+        let bytes = with_gains(curve, &wire).bytes();
+        if self.selected != Some(USER_SET) {
+            out.send(packet(MUSIC, EQ_SELECT, &[USER_SET]));
+        }
+        out.send(packet(MUSIC, EQ_CURVE_WRITE, &bytes));
+        self.eq_asked = Some((wire, 1));
+        self.eq_back = Some(Instant::now() + READ_BACK);
     }
 
     fn deadline(&self) -> Option<Instant> {
-        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.read_back, self.refresh].into_iter().flatten().min()
+        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.read_back, self.eq_back, self.refresh]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -864,10 +1193,19 @@ impl Protocol for Noise {
             self.read_back = None;
             self.queue(Read::Noise);
         }
+        if self.eq_back.is_some_and(|t| t <= now) {
+            self.eq_back = None;
+            self.read_eq();
+        }
         if self.ready && self.refresh.is_some_and(|t| t <= now) {
             self.refresh = Some(now + REFRESH);
             self.refreshes += 1;
-            self.queue(Read::Noise);
+            if self.noise {
+                self.queue(Read::Noise);
+            }
+            if self.curve.is_some() {
+                self.queue(Read::EqSelected);
+            }
             if self.battery && self.refreshes.is_multiple_of(BATTERY_EVERY) {
                 self.queue(Read::Battery);
             }
@@ -1385,5 +1723,229 @@ mod tests {
             &[(true, "FF 04 00 03 00 1D 01 02 00 20 01"), (true, "FF 04 00 01 00 1D 41 03 01")],
         );
         assert_eq!(got.0, None);
+    }
+
+    /// The EDGE's user bands: 23 Hz -1.5 dB, 240 Hz +2.7, 1400 Hz +3.0,
+    /// 2300 Hz -2.9, 6900 Hz +3.0, a gain of 0 before them
+    const EDGE_CURVE: &str = "00 04 00 00 00 17 06 66 00 FF A6 00 F0 51 9A 00 00 A2 05 78 64 CD 00 00 B4 08 FC 1C CD 00 FF 52 1A F4 13 33 00 00 B4";
+
+    #[test]
+    fn user_bands_read() {
+        let c = Curve::parse(&hex(EDGE_CURVE), 5).unwrap();
+        assert_eq!(c.pregain, Some(0));
+        assert_eq!(c.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [23, 240, 1400, 2300, 6900]);
+        assert_eq!(c.tenths(), [-15, 27, 30, -29, 30]);
+        assert_eq!(c.bytes(), hex(EDGE_CURVE));
+        let bands = c.eq_bands(EQ_MIN, EQ_MAX);
+        assert_eq!(bands[0], ipc::EqBand { hz: 23, min: -120, max: 30, step: 1 });
+        // Without the gain before them, filter 13
+        let c = Curve::parse(
+            &hex("00 04 00 78 0B 33 0D 00 B4 01 F4 0B 33 0D 00 00 05 DC 0B 33 0D 00 00 13 88 0B 33 0D 00 00 2E E0 0B 33 0D 00 00"),
+            5,
+        )
+        .unwrap();
+        assert_eq!(c.pregain, None);
+        assert_eq!(c.bands[0], CurveBand { hz: 120, q: 0x0B33, filter: 13, gain: 180 });
+        assert_eq!(c.tenths()[0], 30);
+        // Not this layout: another count, a short answer, coefficients,
+        // another filter
+        assert_eq!(Curve::parse(&hex(EDGE_CURVE), 4), None);
+        assert_eq!(Curve::parse(&hex(EDGE_CURVE)[..38], 5), None);
+        assert_eq!(Curve::parse(&[0; 66], 5), None);
+        assert_eq!(Curve::parse(&hex("00 00 00 17 06 66 02 FF A6"), 1), None);
+        assert_eq!(Curve::parse(&hex("00 00 00 17 06 66 00 FF A6"), 1).map(|c| c.tenths()), Some(vec![-15]));
+        assert_eq!(to_tenths(-174), -29);
+        assert_eq!(to_tenths(162), 27);
+    }
+
+    #[test]
+    fn equalizer_packets() {
+        assert_eq!(Read::EqPresets.packet(), hex("FF 04 00 00 00 1D 0A 01"));
+        assert_eq!(Read::EqSelected.packet(), hex("FF 04 00 00 00 1D 0A 02"));
+        assert_eq!(Read::EqCount.packet(), hex("FF 04 00 00 00 1D 0A 04"));
+        assert_eq!(Read::EqCurve(5).packet(), hex("FF 04 00 02 00 1D 0A 05 00 04"));
+        assert_eq!(packet(MUSIC, EQ_SELECT, &[USER_SET]), hex("FF 04 00 01 00 1D 0A 03 3F"));
+        assert_eq!(packet(MUSIC, EQ_CURVE_WRITE, &hex(EDGE_CURVE))[..8], hex("FF 04 00 27 00 1D 0A 06"));
+        assert_eq!(packet(BASIC, NOTICES, &[MUSIC]), hex("FF 04 00 01 00 1D 00 07 05"));
+    }
+
+    /// The answer to an equalizer read
+    fn music_answer(command: u8, payload: &str) -> Vec<u8> {
+        let payload = hex(payload);
+        let mut p = vec![0xFF, 0x04, 0x00, payload.len() as u8, 0x00, 0x1D, 0x0B, command];
+        p.extend(payload);
+        p
+    }
+
+    /// A run of earbuds with the equalizer and no feature 32, up to the
+    /// user bands read; preset `selected` in force
+    fn with_eq(selected: &str) -> (Noise, Out) {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        out.take_sent();
+        n.received(&hex("FF 04 00 03 00 1D 01 01 00 05 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 1D 00 07 05"), hex("FF 04 00 00 00 1D 0A 01")]);
+        n.received(&hex("FF 04 00 00 00 1D 01 07"), &mut out);
+        n.received(&music_answer(1, "06 00 01 02 03 04 3F"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 02")]);
+        n.received(&music_answer(2, selected), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 04")]);
+        n.received(&music_answer(4, "05"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 02 00 1D 0A 05 00 04")]);
+        assert_eq!(out.status.eq, None);
+        // The bands in pieces
+        let answer = music_answer(5, EDGE_CURVE);
+        n.received(&answer[..20], &mut out);
+        n.received(&answer[20..], &mut out);
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+        (n, out)
+    }
+
+    #[test]
+    fn user_bands_written_after_choosing_them_and_read_back() {
+        let (mut n, mut out) = with_eq("01");
+        let eq = out.status.eq.clone().unwrap();
+        assert!(eq.presets.is_empty());
+        assert_eq!(eq.preset, None);
+        assert_eq!(eq.bands.len(), 5);
+        assert_eq!(eq.bands[4].hz, 6900);
+        // Another preset in force: the gains do not play
+        assert!(eq.gains.is_empty());
+        n.set_eq_gains(&[-15, 27, 30, -29, 0], &mut out);
+        let written = hex(&EDGE_CURVE.replace("13 33 00 00 B4", "13 33 00 00 00"));
+        let mut write = hex("FF 04 00 27 00 1D 0A 06");
+        write.extend(&written);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 1D 0A 03 3F"), write.clone()]);
+        assert!(out.status.eq.as_ref().unwrap().gains.is_empty());
+        // No answer to either: read back
+        n.timer(n.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 02")]);
+        n.received(&music_answer(2, "3F"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 02 00 1D 0A 05 00 04")]);
+        // The write was lost: written once more
+        n.received(&music_answer(5, EDGE_CURVE), &mut out);
+        assert_eq!(out.take_sent(), [write]);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-15, 27, 30, -29, 30]);
+        n.timer(n.deadline().unwrap(), &mut out);
+        n.received(&music_answer(2, "3F"), &mut out);
+        assert_eq!(out.take_sent().len(), 2, "the reads");
+        n.received(&music_answer(5, &hex_str(&written)), &mut out);
+        assert!(out.take_sent().is_empty());
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.gains, [-15, 27, 30, -29, 0]);
+        assert_eq!(eq.preset, None);
+        assert_eq!(n.eq_asked, None);
+        // In force already: no choice written; a gain past the range read
+        // is written as asked
+        n.set_eq_gains(&[-120, 27, 30, -29, 0], &mut out);
+        let sent = out.take_sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0][8..],
+            hex(&EDGE_CURVE.replace("00 FF A6", "00 FD 30").replace("13 33 00 00 B4", "13 33 00 00 00"))
+        );
+        // Not one gain per band
+        n.set_eq_gains(&[0; 4], &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    fn hex_str(b: &[u8]) -> String {
+        b.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn user_bands_noticed_and_refused() {
+        let (mut n, mut out) = with_eq("3F");
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-15, 27, 30, -29, 30]);
+        // A notice of feature 5: the preset and the bands read again
+        n.received(&hex("FF 04 00 01 00 1D 0A 82 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 02")]);
+        n.received(&music_answer(2, "02"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 02 00 1D 0A 05 00 04")]);
+        n.received(&music_answer(5, EDGE_CURVE), &mut out);
+        assert!(out.status.eq.as_ref().unwrap().gains.is_empty());
+        // A refused write: read back, never written again
+        n.set_eq_gains(&[0; 5], &mut out);
+        assert_eq!(out.take_sent().len(), 2);
+        n.received(&hex("FF 04 00 01 00 1D 0B 86 05"), &mut out);
+        n.timer(Instant::now(), &mut out);
+        n.received(&music_answer(2, "3F"), &mut out);
+        assert_eq!(out.take_sent().len(), 2, "the reads");
+        n.received(&music_answer(5, EDGE_CURVE), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-15, 27, 30, -29, 30]);
+        // The choice's answer carries the preset
+        n.received(&hex("FF 04 00 01 00 1D 0B 03 01"), &mut out);
+        assert!(out.status.eq.unwrap().gains.is_empty());
+    }
+
+    #[test]
+    fn no_equalizer_without_the_user_bands_or_their_layout() {
+        for (presets, count, curve) in [
+            // No user bands in the list
+            ("05 00 01 02 03 04", "05", EDGE_CURVE),
+            // Another chip's layout
+            ("06 00 01 02 03 04 3F", "05", "00 01 00 00 00 00 00 00 00"),
+            // Too many bands
+            ("06 00 01 02 03 04 3F", "0A", EDGE_CURVE),
+        ] {
+            let mut n = Noise::default();
+            let mut out = Out::default();
+            n.start(&mut out);
+            n.received(&hex("FF 04 00 03 00 1D 01 01 00 05 01"), &mut out);
+            n.received(&music_answer(1, presets), &mut out);
+            n.received(&music_answer(2, "3F"), &mut out);
+            n.received(&music_answer(4, count), &mut out);
+            n.received(&music_answer(5, curve), &mut out);
+            out.take_sent();
+            assert_eq!(out.status.eq, None, "{presets} {count}");
+            n.set_eq_gains(&[0; 5], &mut out);
+            assert!(out.take_sent().is_empty());
+        }
+    }
+
+    #[test]
+    fn noise_control_and_the_equalizer_together() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        out.take_sent();
+        n.received(&hex("FF 04 00 05 00 1D 01 01 00 05 01 20 01"), &mut out);
+        assert_eq!(
+            out.take_sent(),
+            [hex("FF 04 00 01 00 1D 00 07 20"), hex("FF 04 00 01 00 1D 00 07 05"), hex("FF 04 00 00 00 1D 40 03")]
+        );
+        n.received(&hex("FF 04 00 01 00 1D 41 03 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 01")]);
+        assert_eq!(out.status.noise, Some(Anc));
+    }
+
+    #[test]
+    fn another_apps_equalizer_reads_show_the_user_bands() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        let curve = music_answer(5, EDGE_CURVE);
+        // Before the feature list: nothing
+        n.observe(&curve, true, &mut out);
+        assert_eq!(out.status.eq, None);
+        let list = hex("FF 04 00 03 00 1D 01 01 00 05 01");
+        n.observe(&list, true, &mut out);
+        n.observe(&music_answer(1, "06 00 01 02 03 04 3F"), true, &mut out);
+        // The bands before their count: not placed
+        n.observe(&curve, true, &mut out);
+        assert_eq!(out.status.eq, None);
+        n.observe(&music_answer(4, "05"), true, &mut out);
+        n.observe(&curve, true, &mut out);
+        assert!(out.status.eq.as_ref().unwrap().gains.is_empty());
+        n.observe(&music_answer(2, "3F"), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-15, 27, 30, -29, 30]);
+        // The app's own write tells nothing
+        let mut write = hex("FF 04 00 27 00 1D 0A 06");
+        write.extend(vec![0; 39]);
+        n.observe(&write, false, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-15, 27, 30, -29, 30]);
+        assert!(out.take_sent().is_empty());
     }
 }
