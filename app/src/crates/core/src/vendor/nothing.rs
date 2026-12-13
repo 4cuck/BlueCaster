@@ -37,8 +37,20 @@
 //!
 //! Dual connection is offered once the earbuds report it, and read back
 //! after a write as the mode is. Some models restart to apply it: the
-//! channel closes, and the stream and the session connect again. The
-//! earbuds' equalizer is not offered.
+//! channel closes, and the stream and the session connect again.
+//!
+//! The equalizer's presets come in two sets, by the model code: CMF's
+//! earbuds have their own commands and names, Nothing's earbuds theirs.
+//! Sources number most of Nothing's presets differently, so only the two
+//! that every source numbers alike (Balanced, More Treble) are offered
+//! there, and no custom bands (the Custom preset's number differs too).
+//! CMF models whose preset list is known get it, and those with a Custom
+//! preset also its three custom bands (bass, mid, treble; -6 to +6 dB). The
+//! bands apply only while Custom is in force: Custom is chosen first, then
+//! the bands written with the frequencies and Q the earbuds reported (or
+//! the model's own). Spatial audio makes the earbuds acknowledge an
+//! equalizer write and ignore it, so presets and bands are read back before
+//! they are shown. The 8-band advanced equalizer is not offered.
 //!
 //! While another app controls the earbuds over a channel of its own, its
 //! traffic is only watched ([`Protocol::observe`]): the mode, dual
@@ -54,7 +66,7 @@ use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
-use ipc::{BudBattery, NoiseMode};
+use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -439,8 +451,150 @@ const MULTI_PUSH: u16 = 0xE006;
 
 /// Models whose app asks for a restart to change dual connection
 fn restarts_for_multipoint(model: u16) -> bool {
-    // Ear (2), CMF Neckband Pro, CMF Buds, CMF Buds Pro 2
-    matches!(model, 0xB155 | 0xB164 | 0xB168 | 0xB172)
+    // Ear (2), CMF Neckband Pro, CMF Buds, CMF Buds Pro 2 (two codes)
+    matches!(model, 0xB155 | 0xB164 | 0xB168 | 0xB172 | 0xB187)
+}
+
+/// The equalizer's preset of Nothing's earbuds: read, write `[preset, 00]`
+const PRESET_READ: u16 = 0xC01F;
+const PRESET_WRITE: u16 = 0xF010;
+/// The same of CMF's earbuds (their app's "listening mode")
+const CMF_PRESET_READ: u16 = 0xC050;
+const CMF_PRESET_WRITE: u16 = 0xF01D;
+/// The custom bands: read, write
+const CUSTOM_READ: u16 = 0xC044;
+const CUSTOM_WRITE: u16 = 0xF041;
+
+/// Nothing's presets that every source numbers alike
+const NOTHING_PRESETS: &[(u8, &str)] = &[(0x00, "Balanced"), (0x02, "More Treble")];
+/// CMF's presets, in their app's order, without Custom (0x06)
+const CMF_PRESETS: &[(u8, &str)] = &[
+    (0x03, "Pop"),
+    (0x01, "Rock"),
+    (0x02, "Electronic"),
+    (0x04, "Enhance vocals"),
+    (0x05, "Classical"),
+    (0x07, "Dirac"),
+];
+/// The same without Dirac
+const CMF_PRESETS_NO_DIRAC: &[(u8, &str)] = CMF_PRESETS.split_at(5).0;
+const CMF_CUSTOM: u8 = 0x06;
+
+/// A model's equalizer
+struct EqModel {
+    read: u16,
+    write: u16,
+    /// Its presets as (value, name), in its app's order
+    presets: &'static [(u8, &'static str)],
+    /// The preset that plays the custom bands; None: no custom bands offered
+    custom: Option<u8>,
+    /// The treble band's frequency
+    treble_hz: f32,
+}
+
+/// The equalizer of a model, by the code it reports; None: none offered
+fn eq_model(model: u16) -> Option<EqModel> {
+    let cmf = |presets, custom| EqModel {
+        read: CMF_PRESET_READ,
+        write: CMF_PRESET_WRITE,
+        presets,
+        custom,
+        treble_hz: 6900.0,
+    };
+    match model {
+        // CMF Buds 2, CMF Buds Pro 2 (two codes)
+        0xB179 | 0xB172 | 0xB187 => Some(cmf(CMF_PRESETS, Some(CMF_CUSTOM))),
+        // CMF Buds 2 Plus: no Dirac
+        0xB184 => Some(cmf(CMF_PRESETS_NO_DIRAC, Some(CMF_CUSTOM))),
+        // CMF Buds 2a: no Custom
+        0xB185 => Some(cmf(CMF_PRESETS, None)),
+        // CMF models whose presets are not known; Ear (open), whose set
+        // sources disagree on
+        0xB168 | 0xB175 | 0xB189 | 0xB195 | 0xB197 | 0xB174 => None,
+        _ => Some(EqModel {
+            read: PRESET_READ,
+            write: PRESET_WRITE,
+            presets: NOTHING_PRESETS,
+            custom: None,
+            treble_hz: 0.0,
+        }),
+    }
+}
+
+/// The custom bands' filter types, which also tell the band
+const LOW_SHELF: u8 = 0x00;
+const PEAK: u8 = 0x01;
+const HIGH_SHELF: u8 = 0x02;
+/// The custom bands' gains: -6 to +6 dB in 1 dB steps
+const CUSTOM_BAND: EqBand = EqBand { hz: 0, min: -60, max: 60, step: 10 };
+/// A custom band record: type, gain, frequency, Q
+const RECORD: usize = 13;
+/// Zero bytes after the records
+const CUSTOM_PAD: usize = 9;
+
+/// A custom band as the earbuds take it: gain (dB), frequency, Q
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Band {
+    gain: f32,
+    hz: f32,
+    q: f32,
+}
+
+/// The model's own bands, flat: bass, mid, treble
+fn default_bands(treble_hz: f32) -> [Band; 3] {
+    [
+        Band { gain: 0.0, hz: 140.0, q: 0.8 },
+        Band { gain: 0.0, hz: 980.0, q: 0.7 },
+        Band { gain: 0.0, hz: treble_hz, q: 1.0 },
+    ]
+}
+
+fn f32_at(b: &[u8], at: usize) -> Option<f32> {
+    Some(f32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// The custom bands read (bass, mid, treble): `03 | total gain | 3 records
+/// of type, gain, frequency, Q`, floats little endian
+fn custom_reported(payload: &[u8]) -> Option<[Band; 3]> {
+    if payload.first() != Some(&3) {
+        return None;
+    }
+    let mut bands: [Option<Band>; 3] = [None; 3];
+    for i in 0..3 {
+        let at = 5 + i * RECORD;
+        let kind = usize::from(*payload.get(at)?);
+        let band = Band { gain: f32_at(payload, at + 1)?, hz: f32_at(payload, at + 5)?, q: f32_at(payload, at + 9)? };
+        if !(band.gain.is_finite() && band.hz.is_finite() && band.q.is_finite()) {
+            return None;
+        }
+        match bands.get_mut(kind) {
+            Some(slot @ None) => *slot = Some(band),
+            _ => return None,
+        }
+    }
+    Some([bands[0]?, bands[1]?, bands[2]?])
+}
+
+/// The custom bands' write: as read, in the order the app sends them (mid,
+/// treble, bass), after a gain that keeps the loudest band from clipping
+fn custom_payload(bands: &[Band; 3]) -> Vec<u8> {
+    let loudest = bands.iter().map(|b| b.gain).fold(0.0f32, f32::max);
+    let total = if loudest > 0.0 { -loudest } else { 0.0 };
+    let mut out = vec![3];
+    out.extend(total.to_le_bytes());
+    for (kind, b) in [(PEAK, bands[1]), (HIGH_SHELF, bands[2]), (LOW_SHELF, bands[0])] {
+        out.push(kind);
+        out.extend(b.gain.to_le_bytes());
+        out.extend(b.hz.to_le_bytes());
+        out.extend(b.q.to_le_bytes());
+    }
+    out.extend([0; CUSTOM_PAD]);
+    out
+}
+
+/// A band's gain in tenths of a dB
+fn tenths(gain: f32) -> i16 {
+    (gain * 10.0).round().clamp(-1000.0, 1000.0) as i16
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -593,6 +747,12 @@ struct Noise {
     asked: Option<Pending<NoiseMode>>,
     /// Dual connection asked for
     multi_asked: Option<Pending<bool>>,
+    /// The equalizer's preset value and custom bands, as reported
+    eq_value: Option<u8>,
+    custom: Option<[Band; 3]>,
+    /// The preset asked for (by value), and custom gains (tenths of a dB)
+    preset_asked: Option<Pending<u8>>,
+    gains_asked: Option<Pending<[i16; 3]>>,
 }
 
 impl Noise {
@@ -608,7 +768,82 @@ impl Noise {
             refused: Vec::new(),
             asked: None,
             multi_asked: None,
+            eq_value: None,
+            custom: None,
+            preset_asked: None,
+            gains_asked: None,
         }
+    }
+
+    fn eq_model(&self) -> Option<EqModel> {
+        self.model.and_then(eq_model)
+    }
+
+    /// The equalizer shown: once the preset in force is reported
+    fn update_eq(&self, out: &mut Out) {
+        out.status.eq = match (self.eq_model(), self.eq_value) {
+            (Some(m), Some(value)) => Some(EqStatus {
+                presets: m.presets.iter().map(|(_, name)| name.to_string()).collect(),
+                preset: m.presets.iter().position(|(v, _)| *v == value).map(|i| i as u32),
+                bands: match m.custom {
+                    Some(_) => [140, 980, m.treble_hz as u32].map(|hz| EqBand { hz, ..CUSTOM_BAND }).to_vec(),
+                    None => Vec::new(),
+                },
+                gains: match (m.custom, self.custom) {
+                    (Some(_), Some(bands)) => bands.iter().map(|b| tenths(b.gain)).collect(),
+                    _ => Vec::new(),
+                },
+            }),
+            _ => None,
+        };
+    }
+
+    /// The model is known: its equalizer is read after the rest
+    fn read_eq(&mut self) {
+        let Some(m) = self.eq_model() else { return };
+        self.push(m.read, &[]);
+        if m.custom.is_some() {
+            self.push(CUSTOM_READ, &[]);
+        }
+    }
+
+    /// The preset in force reported
+    fn on_preset(&mut self, payload: &[u8], out: &mut Out) {
+        let Some(&value) = payload.first() else { return };
+        if self.eq_value.is_none() {
+            tracing::info!("Nothing: equalizer preset reported ({value})");
+        }
+        if let Some(a) = self.preset_asked.as_mut() {
+            if a.value == value {
+                tracing::info!("Nothing: equalizer preset {value} in force");
+                self.preset_asked = None;
+            } else if a.missed(Instant::now()) {
+                tracing::info!("Nothing: equalizer preset {} not taken", a.value);
+                self.preset_asked = None;
+            }
+        }
+        self.eq_value = Some(value);
+        self.update_eq(out);
+    }
+
+    /// The custom bands reported
+    fn on_custom(&mut self, payload: &[u8], out: &mut Out) {
+        let Some(bands) = custom_reported(payload) else {
+            tracing::info!("Nothing: custom bands of {} bytes not understood", payload.len());
+            return;
+        };
+        let gains = bands.map(|b| tenths(b.gain));
+        if let Some(a) = self.gains_asked.as_mut() {
+            if a.value == gains {
+                tracing::info!("Nothing: custom bands in force");
+                self.gains_asked = None;
+            } else if a.missed(Instant::now()) {
+                tracing::info!("Nothing: custom bands not taken (spatial audio may be on)");
+                self.gains_asked = None;
+            }
+        }
+        self.custom = Some(bands);
+        self.update_eq(out);
     }
 
     fn push(&mut self, command: u16, payload: &[u8]) {
@@ -657,6 +892,18 @@ impl Noise {
                 if let Some(m) = self.model {
                     tracing::info!("Nothing: model {m:04X}");
                 }
+                self.read_eq();
+            }
+            c if c == answer_to(CUSTOM_READ) && accepted => self.on_custom(&f.payload, out),
+            c if c == answer_to(CUSTOM_WRITE) && !accepted && self.gains_asked.take().is_some() => {
+                tracing::info!("Nothing: custom bands refused (status {:02X})", f.status());
+            }
+            c if self.eq_model().is_some_and(|m| c == answer_to(m.read)) && accepted => self.on_preset(&f.payload, out),
+            c if self.eq_model().is_some_and(|m| c == answer_to(m.write))
+                && !accepted
+                && self.preset_asked.take().is_some() =>
+            {
+                tracing::info!("Nothing: equalizer preset refused (status {:02X})", f.status());
             }
             c if c == answer_to(BATTERY_READ) && accepted => self.on_battery(&f.payload, out),
             BATTERY_PUSH => self.on_battery(&f.payload, out),
@@ -771,6 +1018,36 @@ impl Protocol for Noise {
         self.send_next(out);
     }
 
+    fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
+        let Some(m) = self.eq_model() else { return };
+        let Some(&(value, _)) = m.presets.get(preset) else { return };
+        self.queue.retain(|(c, _)| *c != m.write);
+        self.push(m.write, &[value, 0x00]);
+        self.preset_asked = Some(Pending::new(value));
+        self.send_next(out);
+    }
+
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        let Some(m) = self.eq_model() else { return };
+        let (Some(custom), Ok(gains)) = (m.custom, <[i16; 3]>::try_from(gains)) else { return };
+        // Each band's frequency and Q as the earbuds reported them, else
+        // the model's own; only the gains change
+        let mut bands = self.custom.unwrap_or_else(|| default_bands(m.treble_hz));
+        for (b, &g) in bands.iter_mut().zip(&gains) {
+            b.gain = f32::from(g.clamp(CUSTOM_BAND.min, CUSTOM_BAND.max)) / 10.0;
+        }
+        self.queue.retain(|(c, _)| *c != m.write && *c != CUSTOM_WRITE);
+        // The bands play only while Custom is in force: Custom first, then
+        // the bands, as the app does
+        self.push(m.write, &[custom, 0x00]);
+        self.push(CUSTOM_WRITE, &custom_payload(&bands));
+        let preset = Pending::new(custom);
+        // Both read back together
+        self.gains_asked = Some(Pending { read_at: preset.read_at, ..Pending::new(bands.map(|b| tenths(b.gain))) });
+        self.preset_asked = Some(preset);
+        self.send_next(out);
+    }
+
     fn set_multipoint(&mut self, on: bool, out: &mut Out) {
         self.queue.retain(|(c, _)| *c != MULTI_WRITE);
         if let Some(m) = self.model
@@ -788,6 +1065,8 @@ impl Protocol for Noise {
             self.waiting.map(|(_, t)| t),
             self.asked.as_ref().and_then(|a| a.read_at),
             self.multi_asked.as_ref().and_then(|a| a.read_at),
+            self.preset_asked.as_ref().and_then(|a| a.read_at),
+            self.gains_asked.as_ref().and_then(|a| a.read_at),
         ]
         .into_iter()
         .flatten()
@@ -817,6 +1096,18 @@ impl Protocol for Noise {
             {
                 tracing::info!("Nothing: dual connection {} not read back", on_off(a.value));
                 self.multi_asked = None;
+            } else if command == answer_to(CUSTOM_READ)
+                && let Some(a) = self.gains_asked.as_mut()
+                && a.missed(now)
+            {
+                tracing::info!("Nothing: custom bands not read back");
+                self.gains_asked = None;
+            } else if self.eq_model().is_some_and(|m| command == answer_to(m.read))
+                && let Some(a) = self.preset_asked.as_mut()
+                && a.missed(now)
+            {
+                tracing::info!("Nothing: equalizer preset {} not read back", a.value);
+                self.preset_asked = None;
             }
         }
         if let Some(a) = self.asked.as_mut()
@@ -833,6 +1124,21 @@ impl Protocol for Noise {
             a.read_at = None;
             a.reads += 1;
             self.push(MULTI_READ, &[]);
+        }
+        if let Some(m) = self.eq_model()
+            && let Some(a) = self.preset_asked.as_mut()
+            && a.read_at.is_some_and(|t| now >= t)
+        {
+            a.read_at = None;
+            a.reads += 1;
+            self.push(m.read, &[]);
+        }
+        if let Some(a) = self.gains_asked.as_mut()
+            && a.read_at.is_some_and(|t| now >= t)
+        {
+            a.read_at = None;
+            a.reads += 1;
+            self.push(CUSTOM_READ, &[]);
         }
         self.send_next(out);
     }
@@ -862,7 +1168,32 @@ impl Protocol for Noise {
                 }
                 // Changed, or a change taken in: shown again once read
                 c if c == MULTI_PUSH || (c == answer_to(MULTI_WRITE) && accepted) => out.status.multipoint = None,
-                _ => {}
+                // The model tells the equalizer's commands and presets
+                c if c == answer_to(MODEL_READ) && accepted => {
+                    self.model = model(&f.payload);
+                    self.update_eq(out);
+                }
+                c if c == answer_to(CUSTOM_READ) && accepted => {
+                    if let Some(bands) = custom_reported(&f.payload) {
+                        self.custom = Some(bands);
+                        self.update_eq(out);
+                    }
+                }
+                // Taken in, not yet applied: unknown until read
+                c if c == answer_to(CUSTOM_WRITE) && accepted => {
+                    self.custom = None;
+                    self.update_eq(out);
+                }
+                c => {
+                    let Some(m) = self.eq_model() else { continue };
+                    if c == answer_to(m.read) && accepted && !f.payload.is_empty() {
+                        self.eq_value = f.payload.first().copied();
+                        self.update_eq(out);
+                    } else if c == answer_to(m.write) && accepted {
+                        self.eq_value = None;
+                        self.update_eq(out);
+                    }
+                }
             }
         }
     }
@@ -1051,7 +1382,20 @@ mod tests {
         assert_eq!(out.status.multipoint, None);
         p.received(&answer(0x4027, 6, &[0x00]), &mut out);
         assert_eq!(out.status.multipoint, Some(false));
-        assert!(out.take_sent().is_empty());
+        // Then the equalizer, one read at a time: the first preset, flat
+        // custom bands
+        loop {
+            let sent = out.take_sent();
+            let Some(f) = sent.first() else { break };
+            let command = u16::from_le_bytes([f[3], f[4]]);
+            let payload = match command {
+                PRESET_READ => vec![0x00],
+                CMF_PRESET_READ => vec![0x03],
+                CUSTOM_READ => custom_payload(&default_bands(6900.0)),
+                _ => panic!("{command:04X}"),
+            };
+            p.received(&answer(answer_to(command), f[7], &payload), &mut out);
+        }
         assert_eq!(p.deadline(), None);
         (p, out)
     }
@@ -1062,18 +1406,19 @@ mod tests {
         assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
         assert_eq!(out.status.noise_modes, ALL_MODES);
         p.set_noise(NoiseMode::NoiseCancellation, &mut out);
-        assert_eq!(out.take_sent(), [frame(NOISE_WRITE, 7, &[0x01, ANC_HIGH, 0x00])]);
-        p.received(&answer(0x700F, 7, &[]), &mut out);
+        // Sequence 8: the equalizer's preset read took 7
+        assert_eq!(out.take_sent(), [frame(NOISE_WRITE, 8, &[0x01, ANC_HIGH, 0x00])]);
+        p.received(&answer(0x700F, 8, &[]), &mut out);
         // Shown only once read back
         assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
         let at = p.deadline().unwrap();
         p.timer(at, &mut out);
-        assert_eq!(out.take_sent(), [frame(NOISE_READ, 8, NOISE_READ_APP)]);
-        // A slow model: the old mode first, the new one at the next read
-        p.received(&answer(0x401E, 8, &hex("01 07 00 02 01 00")), &mut out);
-        p.timer(p.deadline().unwrap(), &mut out);
         assert_eq!(out.take_sent(), [frame(NOISE_READ, 9, NOISE_READ_APP)]);
-        p.received(&answer(0x401E, 9, &hex("01 01 00 02 01 00")), &mut out);
+        // A slow model: the old mode first, the new one at the next read
+        p.received(&answer(0x401E, 9, &hex("01 07 00 02 01 00")), &mut out);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [frame(NOISE_READ, 10, NOISE_READ_APP)]);
+        p.received(&answer(0x401E, 10, &hex("01 01 00 02 01 00")), &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
         assert_eq!(p.deadline(), None);
         // Changed on the earbuds, reported without a CRC
@@ -1224,7 +1569,10 @@ mod tests {
         assert_eq!(multipoint_reported(&[0x02]), None);
         assert_eq!(multipoint_reported(&[]), None);
         assert!(restarts_for_multipoint(0xB155));
+        assert!(restarts_for_multipoint(0xB187));
         assert!(!restarts_for_multipoint(0xB162));
+        // Sources disagree on Ear (3a)
+        assert!(!restarts_for_multipoint(0xB190));
     }
 
     #[test]
@@ -1232,20 +1580,21 @@ mod tests {
         // Ear (a)
         let (mut p, mut out) = started(&hex("62 B1"), OFF);
         p.set_multipoint(true, &mut out);
-        assert_eq!(out.take_sent(), [frame(MULTI_WRITE, 7, &[0x01])]);
-        p.received(&answer(0x701A, 7, &[]), &mut out);
+        // Sequence 8: the equalizer's preset read took 7
+        assert_eq!(out.take_sent(), [frame(MULTI_WRITE, 8, &[0x01])]);
+        p.received(&answer(0x701A, 8, &[]), &mut out);
         // Shown only once read back
         assert_eq!(out.status.multipoint, Some(false));
         p.timer(p.deadline().unwrap(), &mut out);
-        assert_eq!(out.take_sent(), [frame(MULTI_READ, 8, &[])]);
-        p.received(&answer(0x4027, 8, &[0x01]), &mut out);
+        assert_eq!(out.take_sent(), [frame(MULTI_READ, 9, &[])]);
+        p.received(&answer(0x4027, 9, &[0x01]), &mut out);
         assert_eq!(out.status.multipoint, Some(true));
         assert_eq!(p.deadline(), None);
         // Changed elsewhere: the report brings a read
         p.received(&answer(MULTI_PUSH, 1, &[0x00]), &mut out);
-        assert_eq!(out.take_sent(), [frame(MULTI_READ, 9, &[])]);
+        assert_eq!(out.take_sent(), [frame(MULTI_READ, 10, &[])]);
         assert_eq!(out.status.multipoint, Some(true));
-        p.received(&answer(0x4027, 9, &[0x00]), &mut out);
+        p.received(&answer(0x4027, 10, &[0x00]), &mut out);
         assert_eq!(out.status.multipoint, Some(false));
         // The noise mode is untouched by all of it
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
@@ -1262,7 +1611,7 @@ mod tests {
         // Acknowledged, read back twice as off: given up, still off
         p.set_multipoint(true, &mut out);
         p.received(&answer(0x701A, 8, &[]), &mut out);
-        for seq in [9, 10] {
+        for seq in [10, 11] {
             p.timer(p.deadline().unwrap(), &mut out);
             assert_eq!(out.take_sent().last(), Some(&frame(MULTI_READ, seq, &[])));
             p.received(&answer(0x4027, seq, &[0x00]), &mut out);
@@ -1322,6 +1671,244 @@ mod tests {
         // A read answer as the app's request is never a report
         p.observe(&answer(0x4027, 5, &[0x01]), false, &mut out);
         assert_eq!(out.status.multipoint, None);
+        assert!(out.take_sent().is_empty());
+    }
+
+    /// The custom bands' answer or write of the sheet's example: Ear (2),
+    /// bass +3, mid 0, treble -2 dB at 3400 Hz
+    fn ear2_bands() -> [Band; 3] {
+        [
+            Band { gain: 3.0, hz: 140.0, q: 0.8 },
+            Band { gain: 0.0, hz: 980.0, q: 0.7 },
+            Band { gain: -2.0, hz: 3400.0, q: 1.0 },
+        ]
+    }
+
+    #[test]
+    fn equalizer_frames() {
+        assert_eq!(frame(PRESET_READ, 0x20, &[]), hex("55 60 01 1F C0 00 00 20 4C C5"));
+        assert_eq!(frame(PRESET_WRITE, 0x21, &[0x03, 0x00]), hex("55 60 01 10 F0 02 00 21 03 00 26 93"));
+        assert_eq!(frame(PRESET_WRITE, 0x22, &[0x00, 0x00]), hex("55 60 01 10 F0 02 00 22 00 00 D6 63"));
+        assert_eq!(frame(CMF_PRESET_READ, 0x23, &[]), hex("55 60 01 50 C0 00 00 23 59 0A"));
+        assert_eq!(frame(CMF_PRESET_WRITE, 0x24, &[0x01, 0x00]), hex("55 60 01 1D F0 02 00 24 01 00 EB 32"));
+        assert_eq!(frame(CUSTOM_READ, 0x25, &[]), hex("55 60 01 44 C0 00 00 25 E9 0B"));
+        let write = hex("55 60 01 41 F0 35 00 28 03 00 00 40 C0
+             01 00 00 00 00 00 00 75 44 33 33 33 3F
+             02 00 00 00 C0 00 80 54 45 00 00 80 3F
+             00 00 00 40 40 00 00 0C 43 CD CC 4C 3F
+             00 00 00 00 00 00 00 00 00 34 89");
+        assert_eq!(frame(CUSTOM_WRITE, 0x28, &custom_payload(&ear2_bands())), write);
+        // Read back in the same layout
+        assert_eq!(custom_reported(&write[HEADER..write.len() - 2]), Some(ear2_bands()));
+        // All flat: no gain before the bands (+0.0, not -0.0)
+        let flat = custom_payload(&default_bands(6900.0));
+        assert_eq!(flat.len(), 53);
+        assert_eq!(flat[1..5], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn custom_bands_not_understood() {
+        let good = custom_payload(&ear2_bands());
+        assert!(custom_reported(&good).is_some());
+        // Another count, cut short, a band twice, a type not known, NaN
+        let mut other = good.clone();
+        other[0] = 2;
+        assert_eq!(custom_reported(&other), None);
+        assert_eq!(custom_reported(&good[..40]), None);
+        let mut twice = good.clone();
+        twice[5 + RECORD] = PEAK;
+        assert_eq!(custom_reported(&twice), None);
+        let mut kind = good.clone();
+        kind[5] = 0x07;
+        assert_eq!(custom_reported(&kind), None);
+        let mut nan = good.clone();
+        nan[6..10].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(custom_reported(&nan), None);
+    }
+
+    #[test]
+    fn equalizer_by_model() {
+        let buds_pro_2 = eq_model(0xB172).unwrap();
+        assert_eq!(
+            (buds_pro_2.read, buds_pro_2.write, buds_pro_2.custom),
+            (CMF_PRESET_READ, CMF_PRESET_WRITE, Some(6))
+        );
+        assert_eq!(buds_pro_2.presets.len(), 6);
+        assert_eq!(eq_model(0xB187).unwrap().presets, CMF_PRESETS);
+        let plus = eq_model(0xB184).unwrap();
+        assert!(plus.presets.iter().all(|(v, _)| *v != 0x07));
+        assert_eq!(plus.presets.len(), 5);
+        assert_eq!(eq_model(0xB185).unwrap().custom, None);
+        // Not known, or sources disagree: none
+        for m in [0xB168, 0xB175, 0xB174] {
+            assert!(eq_model(m).is_none(), "{m:04X}");
+        }
+        // Nothing's earbuds: the two presets every source numbers alike
+        let ear2 = eq_model(0xB155).unwrap();
+        assert_eq!((ear2.read, ear2.write, ear2.custom), (PRESET_READ, PRESET_WRITE, None));
+        assert_eq!(ear2.presets, NOTHING_PRESETS);
+    }
+
+    #[test]
+    fn nothing_presets_written_and_read_back() {
+        // Ear (a): More Bass in force by one numbering, Voice by the other:
+        // none of the two offered
+        let (mut p, mut out) = started(&hex("62 B1"), OFF);
+        p.received(&answer(0x401F, 1, &[0x03]), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.presets, ["Balanced", "More Treble"]);
+        assert_eq!(eq.preset, None);
+        assert!(eq.bands.is_empty() && eq.gains.is_empty());
+        p.set_eq_preset(1, &mut out);
+        assert_eq!(out.take_sent(), [frame(PRESET_WRITE, 8, &[0x02, 0x00])]);
+        p.received(&answer(0x7010, 8, &[]), &mut out);
+        // Shown only once read back
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, None);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [frame(PRESET_READ, 9, &[])]);
+        p.received(&answer(0x401F, 9, &[0x02]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        assert_eq!(p.deadline(), None);
+        // Not offered: not written; custom bands not offered
+        p.set_eq_preset(2, &mut out);
+        p.set_eq_gains(&[10, 0, 0], &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn cmf_presets_and_custom_bands() {
+        // CMF Buds Pro 2: Pop in force, flat bands
+        let (mut p, mut out) = started(&hex("72 B1"), OFF);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.presets[0], "Pop");
+        assert_eq!(eq.preset, Some(0));
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [140, 980, 6900]);
+        assert_eq!(eq.bands[0], EqBand { hz: 140, min: -60, max: 60, step: 10 });
+        assert_eq!(eq.gains, [0, 0, 0]);
+        // Rock
+        p.set_eq_preset(1, &mut out);
+        assert_eq!(out.take_sent(), [frame(CMF_PRESET_WRITE, 9, &[0x01, 0x00])]);
+        p.received(&answer(0x701D, 9, &[]), &mut out);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [frame(CMF_PRESET_READ, 10, &[])]);
+        p.received(&answer(0x4050, 10, &[0x01]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        // Custom bands: Custom first, then the bands with the frequencies
+        // and Q the earbuds reported
+        p.set_eq_gains(&[30, 0, -20], &mut out);
+        let mut bands = default_bands(6900.0);
+        bands[0].gain = 3.0;
+        bands[2].gain = -2.0;
+        assert_eq!(out.take_sent(), [frame(CMF_PRESET_WRITE, 11, &[CMF_CUSTOM, 0x00])]);
+        p.received(&answer(0x701D, 11, &[]), &mut out);
+        assert_eq!(out.take_sent(), [frame(CUSTOM_WRITE, 12, &custom_payload(&bands))]);
+        p.received(&answer(0x7041, 12, &[]), &mut out);
+        // Shown only once read back
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [0, 0, 0]);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [frame(CMF_PRESET_READ, 13, &[])]);
+        p.received(&answer(0x4050, 13, &[CMF_CUSTOM]), &mut out);
+        assert_eq!(out.take_sent(), [frame(CUSTOM_READ, 14, &[])]);
+        p.received(&answer(0x4044, 14, &custom_payload(&bands)), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!((eq.preset, eq.gains), (None, vec![30, 0, -20]));
+        assert_eq!(p.deadline(), None);
+    }
+
+    #[test]
+    fn custom_bands_ignored_or_refused() {
+        // CMF Buds 2 Plus; acknowledged but ignored (spatial audio on):
+        // gains stay as read after two read-backs
+        let (mut p, mut out) = started(&hex("84 B1"), OFF);
+        p.set_eq_gains(&[60, 60, 60], &mut out);
+        let mut reads = 0;
+        loop {
+            // Every request answered as it is sent: the old values read
+            while let Some(f) = out.take_sent().pop() {
+                let command = u16::from_le_bytes([f[3], f[4]]);
+                let payload = match command {
+                    CMF_PRESET_READ => vec![0x03],
+                    CUSTOM_READ => custom_payload(&default_bands(6900.0)),
+                    _ => Vec::new(),
+                };
+                reads += usize::from(command == CUSTOM_READ);
+                p.received(&answer(answer_to(command), f[7], &payload), &mut out);
+            }
+            let Some(at) = p.deadline() else { break };
+            p.timer(at, &mut out);
+        }
+        assert_eq!(reads, READ_BACKS as usize);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!((eq.preset, eq.gains), (Some(0), vec![0, 0, 0]));
+        // Refused: no read-back
+        p.set_eq_gains(&[10, 10, 10], &mut out);
+        out.take_sent();
+        p.received(&answer(0x701D, 1, &[]), &mut out);
+        out.take_sent();
+        p.received(&refusal(0x7041, 2, &[]), &mut out);
+        assert!(p.gains_asked.is_none());
+        p.received(&refusal(0x701D, 2, &[]), &mut out);
+        assert!(p.preset_asked.is_none());
+        // CMF Buds 2a: no custom bands
+        let (mut p, mut out) = started(&hex("85 B1"), OFF);
+        assert!(out.status.eq.as_ref().unwrap().bands.is_empty());
+        p.set_eq_gains(&[10, 10, 10], &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn no_equalizer_without_a_model_or_an_answer() {
+        // Ear (open): no reads
+        let (_, out) = started(&hex("74 B1"), OFF);
+        assert_eq!(out.status.eq, None);
+        // No answer to the preset read: nothing offered
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        for (command, payload) in [
+            (0x4001, &b"4.0"[..]),
+            (0x7001, &[]),
+            (0x401C, &[0x55, 0xB1]),
+            (0x4007, &[]),
+            (0x401E, &[0x01, OFF, 0x00]),
+            (0x4027, &[0x01]),
+        ] {
+            p.received(&answer(command, 1, payload), &mut out);
+        }
+        assert_eq!(out.take_sent().last(), Some(&frame(PRESET_READ, 7, &[])));
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(p.deadline(), None);
+        assert_eq!(out.status.eq, None);
+    }
+
+    #[test]
+    fn another_apps_equalizer_is_watched() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        // Before the model: a preset answer cannot be placed
+        p.observe(&answer(0x4050, 1, &[0x01]), true, &mut out);
+        assert_eq!(out.status.eq, None);
+        p.observe(&answer(0x401C, 2, &[0x79, 0xB1]), true, &mut out);
+        p.observe(&answer(0x4050, 3, &[0x01]), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        p.observe(&answer(0x4044, 4, &custom_payload(&ear2_bands())), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, -20]);
+        // The app's write alone changes nothing; its acknowledgement leaves
+        // the preset unknown, the read brings it
+        p.observe(&frame(CMF_PRESET_WRITE, 5, &[0x06, 0x00]), false, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        p.observe(&answer(0x701D, 5, &[]), true, &mut out);
+        assert_eq!(out.status.eq, None);
+        p.observe(&answer(0x4050, 6, &[0x06]), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, None);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, -20]);
+        // Bands written: unknown until read
+        p.observe(&answer(0x7041, 7, &[]), true, &mut out);
+        assert!(out.status.eq.as_ref().unwrap().gains.is_empty());
+        // A read answer as the app's request is never a report
+        p.observe(&answer(0x4050, 8, &[0x03]), false, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, None);
         assert!(out.take_sent().is_empty());
     }
 }
