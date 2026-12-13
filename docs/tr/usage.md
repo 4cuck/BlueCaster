@@ -332,20 +332,18 @@ BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek ve Qualcom
 
 ### Ayarlar
 
-| Bölüm | Ayarlar |
+| Sekme | Ayarlar |
 |:------|:--------|
-| Görünüm | Dil, tema (Sistem / Açık / Koyu) |
-| Başlangıç | **Windows ile başlat** ve **Bildirim alanında başlat** (bkz. [Windows ile başlatma](#autostart)), **Bildirim alanına küçült** ve **Bildirim alanı penceresini açan yer** (bkz. [Bildirim alanı ve pencere](#tray)) |
-| Klavye kısayolları | **Bağlan veya bağlantıyı kes**, **Sonraki cihaza geç**, **Mikrofonu sessize al veya sesini aç** ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) için kısayollar. **Gürültü denetimi** altında AirPods için **Sonraki mod** ve her mod için bir kısayol bulunur. Kısayol atamak için kısayolun düğmesini seçip tuşlara basın: Ctrl, Alt, Shift veya Win ile birlikte bir harf, rakam, F1–F24, Boşluk, ok tuşu, Insert, Delete, Home, End, Page Up veya Page Down. Kısayollar oyunlar dahil her uygulamada çalışır. Başka bir uygulama bir kısayolu zaten kullanıyorsa, bu durum o kısayolun satırında belirtilir. |
-| Bildirimler | **Bir cihaz bağlandığında bildir** (varsayılan olarak açık); **Pil azaldığında bildir**: **%20 altında** (varsayılan), **%10 altında**, **%5 altında** veya **Hiçbir zaman**, her bağlantıda bir kez |
+| Genel | Görünüm: Dil, tema (Sistem / Açık / Koyu)<br>Başlangıç: **Windows ile başlat** ve **Bildirim alanında başlat** (bkz. [Windows ile başlatma](#autostart)), **Bildirim alanına küçült** ve **Bildirim alanı penceresini açan yer** (bkz. [Bildirim alanı ve pencere](#tray))<br>Bildirimler: **Bir cihaz bağlandığında bildir** (varsayılan olarak açık); **Pil azaldığında bildir**: **%20 altında** (varsayılan), **%10 altında**, **%5 altında** veya **Hiçbir zaman**, her bağlantıda bir kez |
+| Kısayollar | **Bağlan veya bağlantıyı kes**, **Sonraki cihaza geç**, **Mikrofonu sessize al veya sesini aç** ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) için kısayollar. **Gürültü denetimi** altında AirPods için **Sonraki mod** ve her mod için bir kısayol bulunur. Kısayol atamak için kısayolun düğmesini seçip tuşlara basın: Ctrl, Alt, Shift veya Win ile birlikte bir harf, rakam, F1–F24, Boşluk, ok tuşu, Insert, Delete, Home, End, Page Up veya Page Down. Kısayollar oyunlar dahil her uygulamada çalışır. Başka bir uygulama bir kısayolu zaten kullanıyorsa, bu durum o kısayolun satırında belirtilir. |
 | Güncelleştirmeler | **Güncelleştirmeleri denetle**, **Başlangıçta güncelleştirmeleri denetle**, **Güncelleştirme denetimine ön sürümleri dahil et**, **Şimdi güncelleştir** (bkz. [Güncelleştirmeler](#updates)) |
 | Gelişmiş | **Geliştirici modu** (bkz. [Gelişmiş özellikler ve geliştirici modu](advanced#developer-mode)), **Ayarlar klasörünü aç**, **Kurulumu başlat**, **Yedekle**, **Geri yükle**, **Tüm ayarları sıfırla** |
 
-**BlueCaster'dan çık** en alttadır. **Hakkında** ekranı sürümü, lisansları ve sanal ses kabloları iletişim kutusunu gösterir.
+**BlueCaster'dan çık** her sekmenin en altındadır. **Hakkında** ekranı sürümü, lisansları ve sanal ses kabloları iletişim kutusunu gösterir.
 
 ### İlk çalıştırma kurulumu
 
-**Kurulum sihirbazı**, siz bir kez tamamlayana veya atlayana kadar ilk başlatmada açılır. **Ayarlar > Kurulumu başlat** sihirbazı yeniden açar. Bkz. [Kurulum](setup#first-run).
+**Kurulum sihirbazı**, siz bir kez tamamlayana veya atlayana kadar ilk başlatmada açılır. **Ayarlar > Gelişmiş > Kurulumu başlat** sihirbazı yeniden açar. Bkz. [Kurulum](setup#first-run).
 
 1. Bağdaştırıcıyı, sürücüyü ve üretici yazılımını seçin. Windows'un bu bağdaştırıcı üzerinden eşleştirdiği cihazlar en başta listelenir, çünkü bu cihazlar Windows ile çalışmayı bırakır.
 2. Ses cihazlarınızı bulun. **Bağlan**, cihazı kendisi için en iyi ayarlarla kaydeder ve bağlar. **Eşleştirmeleri Windows'tan içe aktar**, Windows'un eşleştirdiği cihazları devralır (bkz. [Windows'tan eşleştirmeleri içe aktarma](#import-pairings)). **İleri** cihaz olmadan da çalışır.
@@ -361,7 +359,7 @@ BlueCaster, pencere açık olsun ya da olmasın bildirim alanında çalışmaya 
 
 ### Pencerenin açıldığı yer {#flyout-position}
 
-**Ayarlar > Bildirim alanı penceresini açan yer**:
+**Ayarlar > Genel > Bildirim alanı penceresini açan yer**:
 
 | Seçenek | Bildirim alanı simgesinin açtığı | Bildirim alanı penceresi |
 |:--------|:---------------------------------|:-------------------------|
@@ -371,20 +369,20 @@ BlueCaster, pencere açık olsun ya da olmasın bildirim alanında çalışmaya 
 
 ### Küçültme ve kapatma {#tray-minimize}
 
-- **Ayarlar > Bildirim alanına küçült** açıkken (varsayılan) pencereyi küçültmek veya kapatmak pencereyi yalnızca bildirim alanına gizler. Akış devam eder.
+- **Ayarlar > Genel > Bildirim alanına küçült** açıkken (varsayılan) pencereyi küçültmek veya kapatmak pencereyi yalnızca bildirim alanına gizler. Akış devam eder.
 - Ayar kapalıyken pencere görev çubuğuna küçülür ve pencereyi kapatmak BlueCaster'dan çıkar.
 - Bildirim alanı menüsündeki **Çıkış** veya **Ayarlar > BlueCaster'dan çık**, akışı durdurur, bağdaştırıcıyı serbest bırakır ve BlueCaster'ı tamamen kapatır.
 
 ## Windows ile başlatma {#autostart}
 
-**Ayarlar > Windows ile başlat**, oturum açtığınızda BlueCaster'ı başlatır.
+**Ayarlar > Genel > Windows ile başlat**, oturum açtığınızda BlueCaster'ı başlatır.
 
 - **Bildirim alanında başlat** açıkken yalnızca bildirim alanı simgesi görünür.
 - **Bildirim alanında başlat** kapalıyken (varsayılan) ana pencere açılır.
 
 ## Ayarlar klasörü {#settings-folder}
 
-BlueCaster ayarlarını, kayıtlı cihazlarını, eşleştirmelerini ve günlüklerini `%AppData%\BlueCaster` klasöründe saklar (**Ayarlar > Ayarlar klasörünü aç**). Aynı bilgisayardaki birkaç Windows kurulumunun paylaştığı bir klasör gibi farklı bir klasör kullanmak için:
+BlueCaster ayarlarını, kayıtlı cihazlarını, eşleştirmelerini ve günlüklerini `%AppData%\BlueCaster` klasöründe saklar (**Ayarlar > Gelişmiş > Ayarlar klasörünü aç**). Aynı bilgisayardaki birkaç Windows kurulumunun paylaştığı bir klasör gibi farklı bir klasör kullanmak için:
 
 1. BlueCaster'dan çıkın (**Ayarlar > BlueCaster'dan çık**).
 2. Geçerli ayarlarınızı korumak için `%AppData%\BlueCaster` içindeki her şeyi yeni klasöre kopyalayın.
@@ -399,7 +397,7 @@ BlueCaster'ı aynı klasörü kullanan iki kurulumda aynı anda çalıştırmay�
 
 ## Yedekleme, geri yükleme ve sıfırlama {#backup}
 
-**Ayarlar > Yedekleme**, ayarlarınızı, profillerinizi, kayıtlı cihazlarınızı ve üretici yazılımı dosyalarını tek bir .zip dosyasına kaydeder.
+**Ayarlar > Gelişmiş > Yedekleme**, ayarlarınızı, profillerinizi, kayıtlı cihazlarınızı ve üretici yazılımı dosyalarını tek bir .zip dosyasına kaydeder.
 
 - **Yedekle**, dosyanın nereye kaydedileceğini sorar. Kulaklığınızın eşleştirmelerini de saklamak için **Eşleştirmeleri dahil et** seçeneğini açın. Eşleştirme anahtarları şifreli kalır, bu yüzden bunları yalnızca aynı Windows hesabı geri yükleyebilir.
 - **Geri yükle**, bir yedeği açar ve ne zaman oluşturulduğunu gösterir. Geri yükleme, mevcut ayarlarınızı ve kayıtlı cihazlarınızı, yedekte varsa eşleştirmeleri de bu yedekle değiştirir. Yedekte olmayan eşleştirmeler korunur. BlueCaster'ın daha yeni bir sürümüyle oluşturulan yedek geri yüklenemez.
@@ -788,7 +786,7 @@ Bazı kulaklıklar zayıf bir bağlantıdan sonra yeniden bağlanana kadar fazla
 
 - BlueCaster, 100 ms içinde kulaklığa ulaşamayan sesi atar. Böylece geç kalan ses kalıcı bir gecikme yerine kısa bir ses kesintisine yol açar.
 - Zayıf bir bağlantı sesin büyük bölümünü kaybederse BlueCaster, bağlantı düzelir düzelmez akışı otomatik olarak yeniden başlatır. Ses bir anlığına durur, ardından kulaklık normal gecikmesiyle çalmaya devam eder.
-- Gecikme, bilgisayarla bağlantı iyiyken de artabilir; örneğin bir kulaklık diğerinden uzaktaysa. Bu gecikmeyi gidermek için **Ayarlar > Klavye kısayolları > Ses gecikmesini sıfırla** ile ayarlanan kısayola basın.
+- Gecikme, bilgisayarla bağlantı iyiyken de artabilir; örneğin bir kulaklık diğerinden uzaktaysa. Bu gecikmeyi gidermek için **Ayarlar > Kısayollar > Ses gecikmesini sıfırla** ile ayarlanan kısayola basın.
 
 ### Gönderim kuyruğu sınırı {#send-queue-limit}
 
@@ -838,7 +836,7 @@ Komut satırı için bkz. [LE Audio seçenekleri](advanced#le-audio-cli).
 
 ## Güncelleştirmeler {#updates}
 
-BlueCaster, yeni sürümleri en fazla günde bir kez GitHub Releases'ta denetler (**Ayarlar > Başlangıçta güncelleştirmeleri denetle**). **Güncelleştirme denetimine ön sürümleri dahil et** beta sürümlerini de sunar.
+BlueCaster, yeni sürümleri en fazla günde bir kez GitHub Releases'ta denetler (**Ayarlar > Güncelleştirmeler > Başlangıçta güncelleştirmeleri denetle**). **Güncelleştirme denetimine ön sürümleri dahil et** beta sürümlerini de sunar.
 
 - Yeni bir sürüm çıktığında yenilikleri, **Şimdi güncelleştir** ve **Daha sonra** düğmelerini içeren bir iletişim kutusu görünür. **Daha sonra**, güncelleştirmeyi bir sonraki sürüm çıkana kadar Ayarlar'da tutar.
 - **Şimdi güncelleştir** imzalı güncelleştirmeyi indirir. Bir ses cihazı bağlıysa BlueCaster cihazın bağlantısı kesilene kadar bekler. BlueCaster ardından yeni sürümü yükler ve otomatik olarak yeniden başlar.

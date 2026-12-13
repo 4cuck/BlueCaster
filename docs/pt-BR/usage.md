@@ -332,20 +332,18 @@ Um adaptador que o BlueCaster não pode usar (alguns modelos MediaTek e Qualcomm
 
 ### Configurações
 
-| Seção | Configurações |
+| Guia | Configurações |
 |:------|:--------------|
-| Aparência | Idioma, tema (Sistema / Claro / Escuro) |
-| Inicialização | **Iniciar com o Windows** e **Iniciar na área de notificação** (consulte [Iniciar com o Windows](#autostart)), **Minimizar para a área de notificação** e **Abrir a janela da área de notificação a partir de** (consulte [Ícone e janela da área de notificação](#tray)) |
-| Atalhos de teclado | Atalhos para **Conectar ou desconectar**, **Mudar para o próximo dispositivo**, **Silenciar ou reativar o microfone** e **Redefinir atraso de áudio** (consulte [Atraso que aumenta](#growing-delay)). Em **Controle de ruído**, para AirPods: **Próximo modo** e um atalho para cada modo. Para definir um atalho, selecione o botão dele e pressione as teclas: Ctrl, Alt, Shift ou Win com uma letra, um número, F1 a F24, Espaço, uma tecla de seta, Insert, Delete, Home, End, Page Up ou Page Down. Os atalhos funcionam em todos os aplicativos, inclusive em jogos. Se outro aplicativo já usa um atalho, a linha desse atalho avisa. |
-| Notificações | **Notificar quando um dispositivo se conectar** (ativado por padrão); **Notificar quando a bateria estiver fraca**: **Abaixo de 20%** (o padrão), **Abaixo de 10%**, **Abaixo de 5%** ou **Nunca**, uma vez por conexão |
+| Geral | Aparência: Idioma, tema (Sistema / Claro / Escuro)<br>Inicialização: **Iniciar com o Windows** e **Iniciar na área de notificação** (consulte [Iniciar com o Windows](#autostart)), **Minimizar para a área de notificação** e **Abrir a janela da área de notificação a partir de** (consulte [Ícone e janela da área de notificação](#tray))<br>Notificações: **Notificar quando um dispositivo se conectar** (ativado por padrão); **Notificar quando a bateria estiver fraca**: **Abaixo de 20%** (o padrão), **Abaixo de 10%**, **Abaixo de 5%** ou **Nunca**, uma vez por conexão |
+| Atalhos | Atalhos para **Conectar ou desconectar**, **Mudar para o próximo dispositivo**, **Silenciar ou reativar o microfone** e **Redefinir atraso de áudio** (consulte [Atraso que aumenta](#growing-delay)). Em **Controle de ruído**, para AirPods: **Próximo modo** e um atalho para cada modo. Para definir um atalho, selecione o botão dele e pressione as teclas: Ctrl, Alt, Shift ou Win com uma letra, um número, F1 a F24, Espaço, uma tecla de seta, Insert, Delete, Home, End, Page Up ou Page Down. Os atalhos funcionam em todos os aplicativos, inclusive em jogos. Se outro aplicativo já usa um atalho, a linha desse atalho avisa. |
 | Atualizações | **Verificar atualizações**, **Verificar atualizações na inicialização**, **Incluir versões preliminares na busca por atualizações**, **Atualizar agora** (consulte [Atualizações](#updates)) |
 | Avançado | **Modo de desenvolvedor** (consulte [Recursos avançados e modo de desenvolvedor](advanced#developer-mode)), **Abrir pasta de configurações**, **Executar configuração**, **Fazer backup**, **Restaurar**, **Redefinir todas as configurações** |
 
-**Sair do BlueCaster** fica na parte inferior. A tela **Sobre** mostra a versão, as licenças e a caixa de diálogo dos cabos de áudio virtuais.
+**Sair do BlueCaster** fica na parte inferior de todas as guias. A tela **Sobre** mostra a versão, as licenças e a caixa de diálogo dos cabos de áudio virtuais.
 
 ### Configuração inicial
 
-O **Assistente de configuração** abre na primeira inicialização, até você concluí-lo ou ignorá-lo uma vez. **Configurações > Executar configuração** abre o assistente de novo. Consulte [Instalação](setup#first-run).
+O **Assistente de configuração** abre na primeira inicialização, até você concluí-lo ou ignorá-lo uma vez. **Configurações > Avançado > Executar configuração** abre o assistente de novo. Consulte [Instalação](setup#first-run).
 
 1. Escolha o adaptador, o driver e o firmware. Os dispositivos que o Windows pareou por esse adaptador aparecem primeiro, porque esses dispositivos deixam de funcionar no Windows.
 2. Encontre seus dispositivos de áudio. **Conectar** salva um dispositivo com as melhores configurações para ele e o conecta. **Importar pareamentos do Windows** assume os dispositivos que o Windows pareou (consulte [Importar pareamentos do Windows](#import-pairings)). **Avançar** funciona mesmo sem um dispositivo.
@@ -361,7 +359,7 @@ O BlueCaster continua em execução na área de notificação, com ou sem a jane
 
 ### Onde a janela da área de notificação abre {#flyout-position}
 
-**Configurações > Abrir a janela da área de notificação a partir de**:
+**Configurações > Geral > Abrir a janela da área de notificação a partir de**:
 
 | Opção | O ícone da área de notificação abre | A janela da área de notificação |
 |:------|:------------------------------------|:--------------------------------|
@@ -371,20 +369,20 @@ O BlueCaster continua em execução na área de notificação, com ou sem a jane
 
 ### Minimizar e fechar {#tray-minimize}
 
-- Com **Configurações > Minimizar para a área de notificação** ativado (o padrão), minimizar ou fechar a janela apenas a oculta na área de notificação. A transmissão continua.
+- Com **Configurações > Geral > Minimizar para a área de notificação** ativado (o padrão), minimizar ou fechar a janela apenas a oculta na área de notificação. A transmissão continua.
 - Com a opção desativada, a janela é minimizada para a barra de tarefas, e fechá-la encerra o BlueCaster.
 - **Sair** no menu da área de notificação, ou **Configurações > Sair do BlueCaster**, interrompe a transmissão, libera o adaptador e fecha o BlueCaster completamente.
 
 ## Iniciar com o Windows {#autostart}
 
-**Configurações > Iniciar com o Windows** inicia o BlueCaster quando você entra no Windows.
+**Configurações > Geral > Iniciar com o Windows** inicia o BlueCaster quando você entra no Windows.
 
 - Com **Iniciar na área de notificação** ativado, só o ícone da área de notificação aparece.
 - Com **Iniciar na área de notificação** desativado (o padrão), a janela principal é aberta.
 
 ## Pasta de configurações {#settings-folder}
 
-O BlueCaster guarda as configurações, os dispositivos salvos, os pareamentos e os registros em `%AppData%\BlueCaster` (**Configurações > Abrir pasta de configurações**). Para usar outra pasta, como uma compartilhada por várias instalações do Windows no mesmo PC:
+O BlueCaster guarda as configurações, os dispositivos salvos, os pareamentos e os registros em `%AppData%\BlueCaster` (**Configurações > Avançado > Abrir pasta de configurações**). Para usar outra pasta, como uma compartilhada por várias instalações do Windows no mesmo PC:
 
 1. Saia do BlueCaster (**Configurações > Sair do BlueCaster**).
 2. Para manter as configurações atuais, copie todo o conteúdo de `%AppData%\BlueCaster` para a nova pasta.
@@ -399,7 +397,7 @@ Não execute o BlueCaster em duas instalações com a mesma pasta ao mesmo tempo
 
 ## Backup, restauração e redefinição {#backup}
 
-**Configurações > Backup** salva suas configurações, perfis, dispositivos salvos e arquivos de firmware em um único arquivo .zip.
+**Configurações > Avançado > Backup** salva suas configurações, perfis, dispositivos salvos e arquivos de firmware em um único arquivo .zip.
 
 - **Fazer backup** pergunta onde salvar o arquivo. Ative **Incluir pareamentos** para guardar também os pareamentos dos seus fones. As chaves de pareamento continuam criptografadas, então só a mesma conta do Windows pode restaurá-las.
 - **Restaurar** abre um backup e mostra quando ele foi criado. A restauração substitui suas configurações e dispositivos salvos atuais e, se o backup tiver pareamentos, também os pareamentos. Os pareamentos que não estão no backup são mantidos. Não é possível restaurar um backup de uma versão mais recente do BlueCaster.
@@ -788,7 +786,7 @@ Alguns fones mantêm um atraso extra depois de uma conexão fraca, até se recon
 
 - O BlueCaster descarta o áudio que não conseguiu chegar aos fones em 100 ms. Assim, o áudio atrasado causa uma falha curta em vez de um atraso permanente.
 - Se uma conexão fraca perder grande parte do áudio, o BlueCaster reinicia a transmissão automaticamente quando a conexão se recupera. O som para por um instante, e depois os fones voltam com o atraso normal.
-- O atraso também pode aumentar com uma boa conexão com o PC, por exemplo quando um fone está longe do outro. Para remover esse atraso, pressione o atalho definido em **Configurações > Atalhos de teclado > Redefinir atraso de áudio**.
+- O atraso também pode aumentar com uma boa conexão com o PC, por exemplo quando um fone está longe do outro. Para remover esse atraso, pressione o atalho definido em **Configurações > Atalhos > Redefinir atraso de áudio**.
 
 ### Limite da fila de envio {#send-queue-limit}
 
@@ -838,7 +836,7 @@ Para a linha de comando, consulte [Opções de LE Audio](advanced#le-audio-cli).
 
 ## Atualizações {#updates}
 
-O BlueCaster verifica se há novas versões no GitHub Releases no máximo uma vez por dia (**Configurações > Verificar atualizações na inicialização**). **Incluir versões preliminares na busca por atualizações** também oferece as versões beta.
+O BlueCaster verifica se há novas versões no GitHub Releases no máximo uma vez por dia (**Configurações > Atualizações > Verificar atualizações na inicialização**). **Incluir versões preliminares na busca por atualizações** também oferece as versões beta.
 
 - Uma nova versão mostra uma caixa de diálogo com as novidades, **Atualizar agora** e **Mais tarde**. **Mais tarde** mantém a atualização em Configurações até a próxima versão sair.
 - **Atualizar agora** baixa a atualização assinada. Se houver um dispositivo de áudio conectado, o BlueCaster espera até o dispositivo se desconectar. Depois, o BlueCaster instala a nova versão e reinicia automaticamente.

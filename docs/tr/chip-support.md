@@ -43,7 +43,7 @@ Bu yapının ardındaki tasarım ve açık konular [geliştirici notunda](../chi
 
 ## Adım 1: Bağdaştırıcıyı BlueCaster'a verin
 
-1. **Ayarlar > Geliştirici modu** seçeneğini açın.
+1. **Ayarlar > Gelişmiş > Geliştirici modu** seçeneğini açın.
 2. **Bağdaştırıcılar** ekranında bağdaştırıcının kartındaki **WinUSB sürücüsüyle değiştir** düğmesine tıklayın (Windows yönetici izni ister). BlueCaster'ın henüz kullanamadığı bir yongada bu düğme yalnızca geliştirici modunda etkindir.
 3. Kartta **Yeniden takın veya Windows'u yeniden başlatın** yazıyorsa bunu yapın.
 

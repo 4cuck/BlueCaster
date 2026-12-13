@@ -68,8 +68,9 @@ fn tab_walks_the_navigation_then_every_setting_in_order(cx: &mut TestAppContext)
         seen.push(focused(&mut h, cx, w));
     }
     let at = |id: &str| seen.iter().position(|s| s.contains(&format!("\"{id}\"")));
-    // Every control of the screen is reached, in the screen's order; "Start
-    // minimized" is off while "Start with Windows" is, and skipped
+    // Every control of the General tab is reached, in the screen's order;
+    // "Start minimized" is off while "Start with Windows" is, and skipped.
+    // The other tabs' controls are not on the screen
     let order = [
         "language",
         "start-with-windows",
@@ -77,14 +78,10 @@ fn tab_walks_the_navigation_then_every_setting_in_order(cx: &mut TestAppContext)
         "flyout-from",
         "notify-connected",
         "battery-low",
-        "check-update",
-        "check-updates",
-        "include-prereleases",
-        "developer-mode",
-        "run-setup",
         "quit",
     ];
     assert_eq!(at("start-minimized"), None);
+    assert_eq!(at("check-update"), None);
     let places: Vec<Option<usize>> = order.iter().map(|id| at(id)).collect();
     for (id, p) in order.iter().zip(&places) {
         assert!(p.is_some(), "Tab never reached {id}: {seen:?}");

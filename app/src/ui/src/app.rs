@@ -118,6 +118,9 @@ pub struct AppState {
     /// Another screen asked for Devices' dialog to add a device: Devices
     /// opens it and takes this back
     add_device: bool,
+    /// Another screen asked for Settings' Updates tab: Settings opens it
+    /// and takes this back
+    settings_updates: bool,
     notice_timer: Option<Task<()>>,
 }
 
@@ -128,6 +131,7 @@ impl AppState {
             notice: None,
             setup_active: false,
             add_device: false,
+            settings_updates: false,
             notice_timer: None,
         }
     }
@@ -135,6 +139,11 @@ impl AppState {
     /// Whether the dialog to add a device was asked for, once
     pub fn take_add_device(&mut self) -> bool {
         std::mem::take(&mut self.add_device)
+    }
+
+    /// Whether Settings' Updates tab was asked for, once
+    pub fn take_settings_updates(&mut self) -> bool {
+        std::mem::take(&mut self.settings_updates)
     }
 
     pub fn navigate(&mut self, route: impl Into<Route>, cx: &mut Context<Self>) {
@@ -224,6 +233,15 @@ pub fn add_device(cx: &mut App) {
     state(cx).update(cx, |s, cx| {
         s.add_device = true;
         s.route = RouteName::Devices.into();
+        cx.notify();
+    });
+}
+
+/// Settings, on its Updates tab
+pub fn update_settings(cx: &mut App) {
+    state(cx).update(cx, |s, cx| {
+        s.settings_updates = true;
+        s.route = RouteName::Settings.into();
         cx.notify();
     });
 }

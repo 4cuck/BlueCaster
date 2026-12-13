@@ -49,7 +49,7 @@ v1 veya 2.0.x (A2DP Windows Bridge) sürümünden mi yükseltiyorsunuz? Kurulum 
 USB Bluetooth bağdaştırıcısını takın ve BlueCaster'ı başlatın. **Kurulum sihirbazı**, dört adımda ilk bağlantınızı kurmanızı sağlar.
 
 - Henüz ses cihazı yoksa veya WinUSB atanmış bir bağdaştırıcı yoksa sihirbaz açılır.
-- **Daha sonra kur** kalan adımları atlar. Sihirbazı yeniden açmak için **Ayarlar > Kurulumu başlat** seçeneğini kullanın.
+- **Daha sonra kur** kalan adımları atlar. Sihirbazı yeniden açmak için **Ayarlar > Gelişmiş > Kurulumu başlat** seçeneğini kullanın.
 
 ### 1. Bağdaştırıcıyı seçin
 

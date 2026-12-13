@@ -10,7 +10,7 @@ nav_order: 2.3
 
 Ferramentas para testar dispositivos, ajustar a conexão e verificar o que o BlueCaster envia. A maioria dos usuários nunca precisa delas.
 
-- A maioria dessas ferramentas exige **Configurações > Modo de desenvolvedor**.
+- A maioria dessas ferramentas exige **Configurações > Avançado > Modo de desenvolvedor**.
 - As demais são ferramentas para usuários avançados: a linha de comando, as capturas HCI e o teste com receptor remoto.
 
 ## Sumário
@@ -23,7 +23,7 @@ Ferramentas para testar dispositivos, ajustar a conexão e verificar o que o Blu
 
 ## Modo de desenvolvedor {#developer-mode}
 
-**Configurações > Modo de desenvolvedor** entra em vigor sem reiniciar. O modo de desenvolvedor adiciona:
+**Configurações > Avançado > Modo de desenvolvedor** entra em vigor sem reiniciar. O modo de desenvolvedor adiciona:
 
 - as telas [Desenvolvedor](#developer) e **Ferramentas**
 - a **Configuração de quadros** do SBC nas configurações do codec (consulte [Opções de codec](#developer-codec-options))

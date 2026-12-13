@@ -10,7 +10,7 @@ nav_order: 2.3
 
 Werkzeuge, um Geräte zu testen, die Verbindung abzustimmen und zu prüfen, was BlueCaster sendet. Die meisten Nutzer brauchen sie nie.
 
-- Die meisten dieser Werkzeuge erfordern **Einstellungen > Entwicklermodus**.
+- Die meisten dieser Werkzeuge erfordern **Einstellungen > Erweitert > Entwicklermodus**.
 - Die übrigen sind Werkzeuge für Fortgeschrittene: die Befehlszeile, HCI-Aufzeichnungen und der Peer-Empfängertest.
 
 ## Inhalt
@@ -23,7 +23,7 @@ Werkzeuge, um Geräte zu testen, die Verbindung abzustimmen und zu prüfen, was 
 
 ## Entwicklermodus {#developer-mode}
 
-**Einstellungen > Entwicklermodus** gilt ohne Neustart. Der Entwicklermodus fügt hinzu:
+**Einstellungen > Erweitert > Entwicklermodus** gilt ohne Neustart. Der Entwicklermodus fügt hinzu:
 
 - die Seiten [Entwickler](#developer) und **Tools**
 - den SBC-**Frame-Aufbau** in den Codec-Einstellungen (siehe [Codec-Optionen](#developer-codec-options))

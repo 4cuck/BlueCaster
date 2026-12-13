@@ -1,5 +1,6 @@
-//! Settings: the general ones only: language, theme, startup, notifications,
-//! updates, developer mode, the settings folder. (A device's buttons and
+//! Settings: the general ones only, one topic per tab: General (language,
+//! theme, startup, notifications), Keyboard shortcuts, Updates, Advanced
+//! (developer mode, the settings folder, backup). (A device's buttons and
 //! remembered volume are on Audio Devices; LE Audio and its GMAP low latency
 //! are chosen per profile.)
 
@@ -86,6 +87,39 @@ pub fn battery_low_choice(settings: &CoreSettings, cx: &App) -> impl IntoElement
     )
 }
 
+/// A tab of Settings
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    /// Appearance, startup, notifications
+    General,
+    Shortcuts,
+    Updates,
+    /// Developer mode, the settings folder, backup, reset, the setup
+    Advanced,
+}
+
+impl Tab {
+    const ALL: [Tab; 4] = [Tab::General, Tab::Shortcuts, Tab::Updates, Tab::Advanced];
+
+    fn name(self) -> String {
+        match self {
+            Tab::General => t("ui.settings.general"),
+            Tab::Shortcuts => t("ui.settings.shortcuts"),
+            Tab::Updates => t("ui.settings.updates"),
+            Tab::Advanced => t("ui.settings.advanced"),
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Tab::General => IconName::Settings,
+            Tab::Shortcuts => IconName::Keyboard,
+            Tab::Updates => IconName::ArrowSync,
+            Tab::Advanced => IconName::Wrench,
+        }
+    }
+}
+
 /// Where the flyout opens from
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FlyoutFrom {
@@ -97,6 +131,7 @@ enum FlyoutFrom {
 pub struct Settings {
     core: Entity<Core>,
     host: Entity<HostState>,
+    tab: Tab,
     /// Shortcut keys: the row that waits for a key press
     recording: Option<HotkeyAction>,
     /// Takes the key press while a row records
@@ -109,6 +144,8 @@ impl Settings {
         let host = host::state(cx);
         cx.observe(&core, |_, _, cx| cx.notify()).detach();
         cx.observe(&host, |_, _, cx| cx.notify()).detach();
+        // The update notice opens the Updates tab, also while Settings shows
+        cx.observe(&app::state(cx), |this: &mut Settings, _, cx| this.open_asked_updates(cx)).detach();
         let key_focus = cx.focus_handle();
         // A click elsewhere ends the recording
         cx.on_blur(&key_focus, window, |this: &mut Settings, _, cx| {
@@ -117,7 +154,35 @@ impl Settings {
             }
         })
         .detach();
-        Settings { core, host, recording: None, key_focus }
+        let mut this = Settings { core, host, tab: Tab::General, recording: None, key_focus };
+        // Asked for before this screen was made
+        let me = cx.weak_entity();
+        window.defer(cx, move |_, cx| {
+            let _ = me.update(cx, |this, cx| this.open_asked_updates(cx));
+        });
+        // For looking at one screen: open another tab first
+        if let Some(name) = crate::demo::settings_tab() {
+            this.tab = match name.as_str() {
+                "shortcuts" => Tab::Shortcuts,
+                "updates" => Tab::Updates,
+                "advanced" => Tab::Advanced,
+                _ => Tab::General,
+            };
+        }
+        this
+    }
+
+    fn open_asked_updates(&mut self, cx: &mut Context<Self>) {
+        if app::state(cx).update(cx, |s, _| s.take_settings_updates()) {
+            self.select_tab(Tab::Updates, cx);
+        }
+    }
+
+    fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        // A row that waits for a key stops waiting on another tab
+        self.recording = None;
+        cx.notify();
     }
 
     /// A key pressed while a shortcut row records: Esc ends the recording, a
@@ -567,13 +632,26 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(snap) = self.core.read(cx).snap().cloned() else { return div().into_any_element() };
+        let tabs = Tab::ALL.into_iter().map(|tab| Choice::new(tab, tab.name()).icon(tab.icon())).collect();
+        let panel = div().flex().flex_col().gap(theme::S4);
+        let panel = match self.tab {
+            Tab::General => panel
+                .child(self.appearance(&snap.settings, cx))
+                .child(self.startup(&snap, cx))
+                .child(self.notifications(&snap.settings, cx)),
+            Tab::Shortcuts => panel.child(self.shortcuts(&snap, cx)),
+            Tab::Updates => panel.child(self.updates(&snap, cx)),
+            Tab::Advanced => panel.child(self.advanced(&snap, cx)),
+        };
         ui::page("settings", t("settings.header"))
-            .child(self.appearance(&snap.settings, cx))
-            .child(self.startup(&snap, cx))
-            .child(self.notifications(&snap.settings, cx))
-            .child(self.shortcuts(&snap, cx))
-            .child(self.updates(&snap, cx))
-            .child(self.advanced(&snap, cx))
+            .child(ui::tab_bar(
+                "settings-tabs",
+                &self.tab,
+                tabs,
+                cx.listener(|this, tab: &Tab, _, cx| this.select_tab(*tab, cx)),
+            ))
+            .child(panel)
+            // Quit shows under every tab
             .child(
                 div().flex().child(
                     ui::button("quit", t("ui.settings.quit"), ButtonKind::Danger)

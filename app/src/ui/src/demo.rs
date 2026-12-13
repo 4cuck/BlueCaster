@@ -7,11 +7,12 @@
 //! ("codecs", "adapter/afh", "setup", or "flyout" for the tray flyout); the
 //! window then opens without taking the focus, and
 //! `BLUECASTER_UI_SIZE=<width>x<height>` sets its size. With a route set,
-//! three more open one part of a screen: `BLUECASTER_UI_SETUP_STEP=<n>` the
+//! four more open one part of a screen: `BLUECASTER_UI_SETUP_STEP=<n>` the
 //! setup's step n (0 is the first), `BLUECASTER_UI_DIAG_TAB=<tab>` that tab
 //! of Diagnostics ("radio", "sharing", "capture", "mic", "flow", "log"),
 //! `BLUECASTER_UI_DEV_TAB=<tab>` that tab of Developer ("auracast", "tws",
-//! "measure", ...), and
+//! "measure", ...), `BLUECASTER_UI_SETTINGS_TAB=<tab>` that tab of Settings
+//! ("general", "shortcuts", "updates", "advanced"), and
 //! `BLUECASTER_UI_DIAG_SCAN=1` starts the Wi-Fi scan of Diagnostics > Radio.
 //! `BLUECASTER_UI_DEMO_CALLS=<file>` writes every request to that file.
 //! A build with the `ui-shot` feature also takes a picture of the screen
@@ -64,6 +65,11 @@ pub fn diag_tab() -> Option<String> {
 /// The Developer tab to open on
 pub fn dev_tab() -> Option<String> {
     with_route("BLUECASTER_UI_DEV_TAB")
+}
+
+/// The Settings tab to open on
+pub fn settings_tab() -> Option<String> {
+    with_route("BLUECASTER_UI_SETTINGS_TAB")
 }
 
 /// Diagnostics > Radio scans for Wi-Fi at once
