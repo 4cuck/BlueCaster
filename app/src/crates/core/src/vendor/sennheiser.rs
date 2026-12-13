@@ -30,6 +30,20 @@
 //! once every switch it depends on is known (transparency's, read or
 //! lacking; adaptive's, while noise cancellation is on).
 //!
+//! The equalizer: five custom bands of the second generation of
+//! Sennheiser's equalizer, which a model has from a firmware version on;
+//! the firmware and model are read at the start, then the bands' range and
+//! gains (and notifications of them turned on). Older firmware, and a
+//! model not recognised on older firmware than every known model's second
+//! generation, get no equalizer. Sennheiser's presets are curves its app
+//! writes as the five gains: offered for a model recognised, the one in
+//! force found by its curve. "Neutral" is the headphones' own tuning, a
+//! sound mode of its own; the bands are heard only in the user equalizer's
+//! sound mode, so a write of the bands turns that mode on after them. A
+//! write is shown once the gains (and the sound mode) are read back or
+//! notified. A refused band write stops the offer. Multipoint is not
+//! offered: the headphones' switch for it is not known.
+//!
 //! Sennheiser's older headphones speak other protocols, on other services:
 //! they are not controlled. Not tried with real headphones yet: used only
 //! in developer mode ([`super::Vendor::untested`]).
@@ -37,7 +51,7 @@
 use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
-use ipc::{BudBattery, BudsStatus, NoiseMode};
+use ipc::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
 
 use super::Place;
 use super::control::{Control, Out, Protocol};
@@ -78,6 +92,22 @@ const PAIRS_SET: u16 = 0x1A00;
 const PAIRS_GET: u16 = 0x1A01;
 const ANC_SET: u16 = 0x1A04;
 const ANC_GET: u16 = 0x1A05;
+const FIRMWARE_GET: u16 = 0x1201;
+const MODEL_GET: u16 = 0x1206;
+const SOUND_MODE_SET: u16 = 0x0803;
+const SOUND_MODE_GET: u16 = 0x0804;
+const EQ_CONFIG_GET: u16 = 0x1000;
+const EQ_BAND_SET: u16 = 0x1001;
+/// Its notification (0x1082) carries all the gains
+const EQ_GAINS_NOTIFIED: u16 = 0x1002;
+const EQ_GAINS_GET: u16 = 0x1003;
+
+/// Features whose notifications are asked for once the equalizer is
+/// offered: generic audio (the sound mode), user equalizer
+const EQ_NOTIFY: [u8; 2] = [4, 8];
+/// Sound modes: the headphones' own tuning ("Neutral"), the user equalizer
+const NEUTRAL: u16 = 0;
+const USER_EQ: u16 = 1;
 
 /// Features whose notifications are asked for: battery, transparency,
 /// noise cancellation
@@ -202,6 +232,199 @@ impl Read {
     }
 }
 
+/// A model whose equalizer is known, from its model string
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Model {
+    Momentum4,
+    /// ACCENTUM Wireless and ACCENTUM Plus
+    Accentum,
+    AccentumTw,
+    Mtw3,
+    Mtw4,
+    MomentumSport,
+}
+
+/// The gains of a preset's curve, tenths of a dB, low band first
+type Curve = [i16; 5];
+
+const MOMENTUM_4_PRESETS: &[(&str, Curve)] = &[
+    ("Rock", [0, 20, 25, 15, -20]),
+    ("Pop", [0, -25, 0, 25, 0]),
+    ("Dance", [35, 20, -15, 15, 30]),
+    ("Hip-Hop", [30, 15, -15, 0, -15]),
+    ("Classical", [-20, -15, 0, 35, 40]),
+    ("Movie", [0, 0, 20, 20, -20]),
+    ("Jazz", [-32, 0, 22, 22, 0]),
+];
+const ACCENTUM_PRESETS: &[(&str, Curve)] = &[
+    ("Rock", [0, 0, 30, 30, -10]),
+    ("Pop", [0, -50, 0, 50, 0]),
+    ("Dance", [20, -30, -30, 10, 10]),
+    ("Hip-Hop", [30, -10, -40, 20, 0]),
+    ("Classical", [0, 0, 0, 10, 20]),
+    ("Movie", [0, 0, 20, 20, -10]),
+    ("Jazz", [-30, 0, 20, 20, 0]),
+];
+const TRUE_WIRELESS_PRESETS: &[(&str, Curve)] = &[
+    ("Rock", [-25, 5, 25, -5, -35]),
+    ("Pop", [0, -25, 0, 25, -10]),
+    ("Dance", [30, -10, -20, 0, 10]),
+    ("Hip-Hop", [25, 15, -15, -15, -15]),
+    ("Classical", [-35, -15, 0, 15, 5]),
+    ("Movie", [-30, -10, 0, 10, -40]),
+    ("Jazz", [-40, 0, 10, 30, -10]),
+];
+/// Momentum Sport's own preset, before the true wireless ones
+const NATURAL: (&str, Curve) = ("Natural", [-20, 10, 0, 7, 0]);
+
+impl Model {
+    /// The model a model string names; None: not one recognised. The
+    /// strings' exact wording is not known: matched loosely, true wireless
+    /// models first.
+    fn of(name: &str) -> Option<Model> {
+        let n: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_uppercase();
+        let tw = n.contains("TRUEWIRELESS") || n.contains("MTW");
+        if n.contains("MOMENTUM") && n.contains("SPORT") {
+            Some(Model::MomentumSport)
+        } else if n.contains("ACCENTUM") {
+            Some(if tw { Model::AccentumTw } else { Model::Accentum })
+        } else if tw && n.ends_with('4') {
+            Some(Model::Mtw4)
+        } else if tw && n.ends_with('3') {
+            Some(Model::Mtw3)
+        } else if n.contains("MOMENTUM4") {
+            Some(Model::Momentum4)
+        } else {
+            None
+        }
+    }
+
+    /// The firmware from which the model has the second generation
+    /// equalizer; None: never
+    fn eq_since(self) -> Option<Firmware> {
+        match self {
+            Model::Momentum4 => Some([3, 18, 0]),
+            Model::Accentum | Model::MomentumSport => Some([3, 16, 4]),
+            Model::AccentumTw => Some([5, 0, 26]),
+            Model::Mtw4 => Some([5, 0, 0]),
+            Model::Mtw3 => None,
+        }
+    }
+
+    /// Sennheiser's app's presets, in its order
+    fn presets(self) -> Vec<(&'static str, Curve)> {
+        match self {
+            Model::Momentum4 => MOMENTUM_4_PRESETS.to_vec(),
+            Model::Accentum => ACCENTUM_PRESETS.to_vec(),
+            Model::AccentumTw | Model::Mtw3 | Model::Mtw4 => TRUE_WIRELESS_PRESETS.to_vec(),
+            Model::MomentumSport => [NATURAL].into_iter().chain(TRUE_WIRELESS_PRESETS.iter().copied()).collect(),
+        }
+    }
+
+    /// The bands' frequencies as Sennheiser's app labels them; zeros: not
+    /// known
+    fn band_hz(self) -> [u32; 5] {
+        match self {
+            Model::Momentum4 => [63, 250, 1000, 4000, 8000],
+            Model::Accentum => [50, 250, 800, 3000, 8000],
+            _ => [0; 5],
+        }
+    }
+}
+
+/// Major, minor, patch
+type Firmware = [u16; 3];
+
+/// The second generation equalizer: from the firmware a model has it on;
+/// a model not recognised, from the latest such firmware of the models
+/// with a firmware 3 (a probe that the headphones must answer too)
+fn has_eq(firmware: Firmware, model: Option<Model>) -> bool {
+    match model {
+        Some(m) => m.eq_since().is_some_and(|since| firmware >= since),
+        None => firmware >= [3, 18, 0],
+    }
+}
+
+/// The equalizer's range: (bands, min, max) in tenths of a dB
+fn eq_config(payload: &[u8]) -> Option<(usize, i16, i16)> {
+    let &[bands, min, max, ..] = payload else { return None };
+    let (min, max) = (i16::from(min as i8), i16::from(max as i8));
+    (bands == 5 && payload.len() == 5 && min < 0 && max > 0).then_some((5, min, max))
+}
+
+/// A preset offered
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Preset {
+    /// The headphones' own tuning: a sound mode
+    Neutral,
+    Curve(&'static str, Curve),
+}
+
+/// What is known of the equalizer
+#[derive(Default)]
+struct Equalizer {
+    firmware: Option<Firmware>,
+    /// None while not read; Some(None): a model not recognised
+    model: Option<Option<Model>>,
+    /// (bands, min, max)
+    config: Option<(usize, i16, i16)>,
+    gains: Vec<i16>,
+    sound_mode: Option<u16>,
+    /// The sound mode write was refused: not written again
+    mode_refused: bool,
+    /// A band write was refused: no longer offered
+    refused: bool,
+}
+
+impl Equalizer {
+    fn model(&self) -> Option<Model> {
+        self.model.flatten()
+    }
+
+    fn presets(&self) -> Vec<Preset> {
+        let Some(m) = self.model() else { return Vec::new() };
+        let Some((_, min, max)) = self.config else { return Vec::new() };
+        let neutral = self.sound_mode.is_some() && !self.mode_refused;
+        let curves = m.presets().into_iter().filter(|(_, c)| c.iter().all(|g| (min..=max).contains(g)));
+        neutral.then_some(Preset::Neutral).into_iter().chain(curves.map(|(n, c)| Preset::Curve(n, c))).collect()
+    }
+
+    /// The equalizer shown; None: not offered, or not read yet
+    fn status(&self) -> Option<EqStatus> {
+        let (bands, min, max) = self.config?;
+        if self.refused || !self.firmware.is_some_and(|f| has_eq(f, self.model())) || self.gains.len() != bands {
+            return None;
+        }
+        let hz = self.model().map_or([0; 5], |m| m.band_hz());
+        let presets = self.presets();
+        let preset = presets.iter().position(|p| match p {
+            Preset::Neutral => self.sound_mode == Some(NEUTRAL),
+            Preset::Curve(_, c) => self.sound_mode != Some(NEUTRAL) && self.gains == c,
+        });
+        Some(EqStatus {
+            presets: presets
+                .iter()
+                .map(|p| match p {
+                    Preset::Neutral => "Neutral".to_string(),
+                    Preset::Curve(n, _) => n.to_string(),
+                })
+                .collect(),
+            preset: preset.map(|i| i as u32),
+            bands: hz.iter().map(|&hz| EqBand { hz, min, max, step: 1 }).collect(),
+            gains: self.gains.clone(),
+        })
+    }
+}
+
+/// An equalizer write that waits for its confirmation
+#[derive(Debug, Clone)]
+struct EqAsked {
+    gains: Vec<i16>,
+    sound_mode: Option<u16>,
+    until: Instant,
+    read_back: bool,
+}
+
 /// A switch's value: one byte, 0 off, 1 on
 fn switch(payload: &[u8]) -> Option<bool> {
     match payload.first()? {
@@ -241,6 +464,10 @@ struct Gaia {
     adaptive: Read,
     asked: Option<Asked>,
     refused: Vec<NoiseMode>,
+    eq: Equalizer,
+    /// The equalizer's reads: sent once the firmware is known
+    eq_probed: bool,
+    eq_asked: Option<EqAsked>,
     status: BudsStatus,
     /// The packets sent, for the tests
     #[cfg(test)]
@@ -258,6 +485,9 @@ impl Gaia {
             adaptive: Read::Waiting,
             asked: None,
             refused: Vec::new(),
+            eq: Equalizer::default(),
+            eq_probed: false,
+            eq_asked: None,
             status: BudsStatus::default(),
             #[cfg(test)]
             sent: Vec::new(),
@@ -339,8 +569,12 @@ impl Gaia {
         }
     }
 
-    fn on_packet(&mut self, p: Packet) {
+    fn on_packet(&mut self, p: Packet, out: &mut Out) {
         if p.vendor != VENDOR {
+            return;
+        }
+        if self.on_eq_packet(&p) {
+            self.eq_start(out, false);
             return;
         }
         if !self.learn(&p)
@@ -403,6 +637,129 @@ impl Gaia {
         self.update();
         tracing::info!("Sennheiser: noise control offers {:?}", self.status.noise_modes);
     }
+
+    /// Takes what a packet of the headphones reports of the equalizer, the
+    /// firmware or the model. False: none of that.
+    fn learn_eq(&mut self, p: &Packet) -> bool {
+        let eq = &mut self.eq;
+        match (p.command(), p.kind()) {
+            (FIRMWARE_GET, ANSWER) => {
+                if let [a, b, c, d, e, f] = p.payload[..] {
+                    let v = [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]), u16::from_be_bytes([e, f])];
+                    eq.firmware = Some(v);
+                }
+            }
+            (MODEL_GET, ANSWER) => {
+                let name = p.payload.split(|&b| b == 0).next().unwrap_or_default();
+                eq.model = Some(std::str::from_utf8(name).ok().and_then(Model::of));
+            }
+            (MODEL_GET, ERROR) => {
+                eq.model.get_or_insert(None);
+            }
+            (EQ_CONFIG_GET, ANSWER) => {
+                if let Some(c) = eq_config(&p.payload) {
+                    eq.config = Some(c);
+                }
+            }
+            (EQ_GAINS_GET, ANSWER) | (EQ_GAINS_NOTIFIED, NOTIFICATION) => {
+                eq.gains = p.payload.iter().map(|&g| i16::from(g as i8)).collect();
+            }
+            (SOUND_MODE_GET, ANSWER | NOTIFICATION) => {
+                if let [a, b] = p.payload[..] {
+                    eq.sound_mode = Some(u16::from_be_bytes([a, b]));
+                }
+            }
+            _ => return false,
+        }
+        self.status.eq = self.eq.status();
+        true
+    }
+
+    /// The equalizer's packets, refusals of its writes included. False:
+    /// not one of them.
+    fn on_eq_packet(&mut self, p: &Packet) -> bool {
+        if self.learn_eq(p) {
+            if let Some(a) = &self.eq_asked
+                && self.eq.gains == a.gains
+                && (a.sound_mode.is_none() || self.eq.sound_mode == a.sound_mode)
+            {
+                self.eq_asked = None;
+            }
+            return true;
+        }
+        match (p.command(), p.kind()) {
+            (EQ_BAND_SET, ERROR) => {
+                let code = p.payload.first().copied().unwrap_or(0);
+                tracing::info!("Sennheiser: equalizer band write refused (error {code})");
+                self.eq.refused = true;
+                self.eq_asked = None;
+            }
+            (SOUND_MODE_SET, ERROR) => {
+                let code = p.payload.first().copied().unwrap_or(0);
+                tracing::info!("Sennheiser: sound mode write refused (error {code})");
+                self.eq.mode_refused = true;
+                if let Some(a) = &mut self.eq_asked {
+                    a.sound_mode = None;
+                }
+            }
+            // A write's empty answer: the read-back or notification tells
+            (EQ_BAND_SET | SOUND_MODE_SET, ANSWER) => {}
+            _ => return false,
+        }
+        self.status.eq = self.eq.status();
+        true
+    }
+
+    /// Once the firmware (and the model, unless `timed_out`) are known:
+    /// the equalizer's notifications and reads, for firmware that has it
+    fn eq_start(&mut self, out: &mut Out, timed_out: bool) {
+        let Some(firmware) = self.eq.firmware else { return };
+        if self.eq_probed || (self.eq.model.is_none() && !timed_out) {
+            return;
+        }
+        self.eq_probed = true;
+        let model = self.eq.model();
+        if !has_eq(firmware, model) {
+            tracing::info!("Sennheiser: no equalizer on this firmware ({model:?})");
+            return;
+        }
+        tracing::info!("Sennheiser: reading the equalizer ({model:?})");
+        for feature in EQ_NOTIFY {
+            self.send(out, REGISTER, &[feature]);
+        }
+        self.send(out, EQ_CONFIG_GET, &[]);
+        self.eq_read(out);
+    }
+
+    fn eq_read(&mut self, out: &mut Out) {
+        self.send(out, EQ_GAINS_GET, &[0]);
+        self.send(out, SOUND_MODE_GET, &[]);
+    }
+
+    /// Writes the bands that differ from `gains`, then the user equalizer's
+    /// sound mode (the bands are heard only in it; Sennheiser's app turns
+    /// it on after the bands too)
+    fn write_eq(&mut self, gains: &[i16], out: &mut Out) {
+        let changed: Vec<(u8, i16)> = (0u8..)
+            .zip(gains)
+            .filter(|&(i, g)| self.eq.gains.get(usize::from(i)) != Some(g))
+            .map(|(i, &g)| (i, g))
+            .collect();
+        for (band, gain) in changed {
+            self.send(out, EQ_BAND_SET, &[band, gain as i8 as u8]);
+        }
+        let mode = self.eq.sound_mode.filter(|_| !self.eq.mode_refused).map(|_| USER_EQ);
+        if mode.is_some() && self.eq.sound_mode != mode {
+            self.send(out, SOUND_MODE_SET, &USER_EQ.to_be_bytes());
+        }
+        self.eq_read(out);
+        self.eq_asked = Some(EqAsked {
+            gains: gains.to_vec(),
+            sound_mode: mode,
+            until: Instant::now() + CONFIRM_WAIT,
+            read_back: false,
+        });
+    }
 }
 
 impl Protocol for Gaia {
@@ -416,13 +773,16 @@ impl Protocol for Gaia {
         }
         self.send(out, BATTERY_GET, &[]);
         self.read_all(out);
+        // For the equalizer
+        self.send(out, FIRMWARE_GET, &[]);
+        self.send(out, MODEL_GET, &[]);
         self.stage = Stage::Probe(Instant::now() + PROBE_WAIT);
         out.status = self.status.clone();
     }
 
     fn received(&mut self, data: &[u8], out: &mut Out) {
         for p in self.packets.feed(data) {
-            self.on_packet(p);
+            self.on_packet(p, out);
         }
         out.status = self.status.clone();
     }
@@ -462,7 +822,7 @@ impl Protocol for Gaia {
             Stage::Probe(t) => Some(t),
             Stage::Ready => None,
         };
-        [stage, self.asked.map(|a| a.until)].into_iter().flatten().min()
+        [stage, self.asked.map(|a| a.until), self.eq_asked.as_ref().map(|a| a.until)].into_iter().flatten().min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -470,6 +830,7 @@ impl Protocol for Gaia {
             && now >= t
         {
             self.decide();
+            self.eq_start(out, true);
         }
         if let Some(a) = self.asked
             && now >= a.until
@@ -482,6 +843,43 @@ impl Protocol for Gaia {
                 self.asked = Some(Asked { until: now + CONFIRM_WAIT, read_back: true, ..a });
             }
         }
+        if let Some(a) = self.eq_asked.take_if(|a| now >= a.until) {
+            if a.read_back {
+                tracing::info!("Sennheiser: equalizer write not confirmed");
+            } else {
+                self.eq_read(out);
+                self.eq_asked = Some(EqAsked { until: now + CONFIRM_WAIT, read_back: true, ..a });
+            }
+        }
+        out.status = self.status.clone();
+    }
+
+    fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
+        if self.status.eq.is_none() {
+            return;
+        }
+        match self.eq.presets().get(preset).copied() {
+            Some(Preset::Neutral) => {
+                self.send(out, SOUND_MODE_SET, &NEUTRAL.to_be_bytes());
+                self.eq_read(out);
+                self.eq_asked = Some(EqAsked {
+                    gains: self.eq.gains.clone(),
+                    sound_mode: Some(NEUTRAL),
+                    until: Instant::now() + CONFIRM_WAIT,
+                    read_back: false,
+                });
+            }
+            Some(Preset::Curve(_, curve)) => self.write_eq(&curve, out),
+            None => return,
+        }
+        out.status = self.status.clone();
+    }
+
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        if self.status.eq.as_ref().is_none_or(|e| e.gains.len() != gains.len()) {
+            return;
+        }
+        self.write_eq(gains, out);
         out.status = self.status.clone();
     }
 
@@ -490,7 +888,7 @@ impl Protocol for Gaia {
             return;
         }
         for p in self.watched.feed(data) {
-            if p.vendor == VENDOR {
+            if p.vendor == VENDOR && !self.learn_eq(&p) {
                 self.learn(&p);
             }
         }
@@ -535,6 +933,8 @@ mod tests {
                 hex("FF 03 00 00 04 95 1A 05"),
                 hex("FF 03 00 00 04 95 18 05"),
                 hex("FF 03 00 00 04 95 1A 01"),
+                hex("FF 03 00 00 04 95 12 01"),
+                hex("FF 03 00 00 04 95 12 06"),
             ]
         );
     }
@@ -724,5 +1124,253 @@ mod tests {
         watch(&mut g, &mut out, &[(false, "FF 03 00 01 04 95 1B 05 01")]);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
         assert_eq!(out.status.left, None);
+    }
+
+    /// The model string's answer
+    fn model(name: &str) -> Vec<u8> {
+        packet(0x1306, &[name.as_bytes(), &[0]].concat())
+    }
+
+    /// Started, the firmware and model answered and the equalizer read:
+    /// gains -3, -1, +2.5, +2, 0 dB, the user equalizer's sound mode
+    fn with_eq(firmware: &str, name: &str) -> (Gaia, Out) {
+        let (mut g, mut out) = started();
+        g.received(&hex(firmware), &mut out);
+        g.received(&model(name), &mut out);
+        g.received(&hex("FF 03 00 05 04 95 11 00 05 C4 3C 00 00"), &mut out);
+        g.received(&hex("FF 03 00 05 04 95 11 03 E2 F6 19 14 00"), &mut out);
+        g.received(&hex("FF 03 00 02 04 95 09 04 00 01"), &mut out);
+        (g, out)
+    }
+
+    const FW_3_37_3: &str = "FF 03 00 06 04 95 13 01 00 03 00 25 00 03";
+
+    #[test]
+    fn models_and_firmware() {
+        assert_eq!(Model::of("MOMENTUM 4"), Some(Model::Momentum4));
+        assert_eq!(Model::of("Momentum 4 Wireless"), Some(Model::Momentum4));
+        assert_eq!(Model::of("ACCENTUM Wireless"), Some(Model::Accentum));
+        assert_eq!(Model::of("ACCENTUM Plus"), Some(Model::Accentum));
+        assert_eq!(Model::of("ACCENTUM True Wireless"), Some(Model::AccentumTw));
+        assert_eq!(Model::of("MOMENTUM True Wireless 4"), Some(Model::Mtw4));
+        assert_eq!(Model::of("MTW3"), Some(Model::Mtw3));
+        assert_eq!(Model::of("MOMENTUM Sport"), Some(Model::MomentumSport));
+        assert_eq!(Model::of("HDB 630"), None);
+        assert!(has_eq([3, 18, 0], Some(Model::Momentum4)));
+        assert!(!has_eq([3, 17, 9], Some(Model::Momentum4)));
+        assert!(has_eq([3, 16, 4], Some(Model::Accentum)));
+        assert!(!has_eq([5, 0, 25], Some(Model::AccentumTw)));
+        assert!(!has_eq([9, 0, 0], Some(Model::Mtw3)));
+        assert!(has_eq([3, 18, 0], None));
+        assert!(!has_eq([3, 16, 4], None));
+        assert_eq!(Model::MomentumSport.presets()[0], NATURAL);
+        assert_eq!(Model::MomentumSport.presets()[1..], *TRUE_WIRELESS_PRESETS);
+    }
+
+    #[test]
+    fn equalizer_read_on_momentum_4() {
+        let (mut g, mut out) = started();
+        g.sent.clear();
+        g.received(&hex(FW_3_37_3), &mut out);
+        // The model first
+        assert!(g.sent.is_empty());
+        g.received(&model("MOMENTUM 4"), &mut out);
+        assert_eq!(
+            g.sent,
+            [
+                hex("FF 03 00 01 04 95 00 07 04"),
+                hex("FF 03 00 01 04 95 00 07 08"),
+                hex("FF 03 00 00 04 95 10 00"),
+                hex("FF 03 00 01 04 95 10 03 00"),
+                hex("FF 03 00 00 04 95 08 04"),
+            ]
+        );
+        assert_eq!(out.status.eq, None);
+        g.received(&hex("FF 03 00 05 04 95 11 00 05 C4 3C 00 00"), &mut out);
+        g.received(&hex("FF 03 00 05 04 95 11 03 E2 F6 19 14 00"), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.gains, [-30, -10, 25, 20, 0]);
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [63, 250, 1000, 4000, 8000]);
+        assert_eq!(eq.bands[0], EqBand { hz: 63, min: -60, max: 60, step: 1 });
+        // The sound mode not known yet: no Neutral
+        assert_eq!(eq.presets, ["Rock", "Pop", "Dance", "Hip-Hop", "Classical", "Movie", "Jazz"]);
+        assert_eq!(eq.preset, None);
+        g.received(&hex("FF 03 00 02 04 95 09 04 00 01"), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.presets[0], "Neutral");
+        assert_eq!(eq.presets.len(), 8);
+        assert_eq!(eq.preset, None);
+        // Jazz's curve
+        g.received(&hex("FF 03 00 05 04 95 10 82 E0 00 16 16 00"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(7));
+        // Neutral: the sound mode, whatever the bands
+        g.received(&hex("FF 03 00 02 04 95 08 84 00 00"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+    }
+
+    #[test]
+    fn accentum_presets_and_labels() {
+        let (_, out) = with_eq("FF 03 00 06 04 95 13 01 00 03 00 22 00 00", "ACCENTUM Plus");
+        let eq = out.status.eq.unwrap();
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [50, 250, 800, 3000, 8000]);
+        assert_eq!(eq.presets.len(), 8);
+    }
+
+    #[test]
+    fn equalizer_written() {
+        let (mut g, mut out) = with_eq(FW_3_37_3, "MOMENTUM 4");
+        // Band 4 to +1 dB: one frame, the sound mode already the user one
+        g.sent.clear();
+        g.set_eq_gains(&[-30, -10, 25, 20, 10], &mut out);
+        assert_eq!(
+            g.sent,
+            [hex("FF 03 00 02 04 95 10 01 04 0A"), hex("FF 03 00 01 04 95 10 03 00"), hex("FF 03 00 00 04 95 08 04")]
+        );
+        g.received(&hex("FF 03 00 00 04 95 11 01"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 0]);
+        g.received(&hex("FF 03 00 05 04 95 10 82 E2 F6 19 14 0A"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 10]);
+        assert!(g.eq_asked.is_none());
+        // Neutral
+        g.sent.clear();
+        g.set_eq_preset(0, &mut out);
+        assert_eq!(g.sent[0], hex("FF 03 00 02 04 95 08 03 00 00"));
+        g.received(&hex("FF 03 00 00 04 95 09 03 FF 03 00 02 04 95 09 04 00 00"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        assert!(g.eq_asked.is_none());
+        // Rock: the bands that differ, then the user equalizer's sound mode
+        g.sent.clear();
+        g.set_eq_preset(1, &mut out);
+        assert_eq!(
+            g.sent[..5],
+            [
+                hex("FF 03 00 02 04 95 10 01 00 00"),
+                hex("FF 03 00 02 04 95 10 01 01 14"),
+                hex("FF 03 00 02 04 95 10 01 03 0F"),
+                hex("FF 03 00 02 04 95 10 01 04 EC"),
+                hex("FF 03 00 02 04 95 08 03 00 01"),
+            ]
+        );
+        // The bands alone do not confirm it
+        g.received(&hex("FF 03 00 05 04 95 10 82 00 14 19 0F EC"), &mut out);
+        assert!(g.eq_asked.is_some());
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        g.received(&hex("FF 03 00 02 04 95 08 84 00 01"), &mut out);
+        assert!(g.eq_asked.is_none());
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        // Not an offered preset; gains of another length
+        let n = g.sent.len();
+        g.set_eq_preset(8, &mut out);
+        g.set_eq_gains(&[0, 0, 0], &mut out);
+        assert_eq!(g.sent.len(), n);
+    }
+
+    #[test]
+    fn equalizer_written_from_flat() {
+        let (mut g, mut out) = started();
+        g.received(&hex(FW_3_37_3), &mut out);
+        g.received(&model("MOMENTUM 4"), &mut out);
+        g.received(&hex("FF 03 00 05 04 95 11 00 05 C4 3C 00 00 FF 03 00 05 04 95 11 03 00 00 00 00 00"), &mut out);
+        g.received(&hex("FF 03 00 02 04 95 09 04 00 01"), &mut out);
+        g.sent.clear();
+        g.set_eq_gains(&[-30, -10, 25, 20, 0], &mut out);
+        assert_eq!(
+            g.sent[..4],
+            [
+                hex("FF 03 00 02 04 95 10 01 00 E2"),
+                hex("FF 03 00 02 04 95 10 01 01 F6"),
+                hex("FF 03 00 02 04 95 10 01 02 19"),
+                hex("FF 03 00 02 04 95 10 01 03 14"),
+            ]
+        );
+        assert_eq!(g.sent.len(), 6);
+        g.received(&hex("FF 03 00 05 04 95 11 03 E2 F6 19 14 00"), &mut out);
+        assert!(g.eq_asked.is_none());
+    }
+
+    #[test]
+    fn unconfirmed_equalizer_write_read_back_once() {
+        let (mut g, mut out) = with_eq(FW_3_37_3, "MOMENTUM 4");
+        g.sent.clear();
+        g.set_eq_gains(&[0, -10, 25, 20, 0], &mut out);
+        assert_eq!(g.sent.len(), 3);
+        let t = Instant::now() + CONFIRM_WAIT;
+        g.timer(t, &mut out);
+        assert_eq!(g.sent[3..], [hex("FF 03 00 01 04 95 10 03 00"), hex("FF 03 00 00 04 95 08 04")]);
+        g.timer(t + CONFIRM_WAIT, &mut out);
+        assert!(g.eq_asked.is_none());
+        assert_eq!(g.sent.len(), 5);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 0]);
+    }
+
+    #[test]
+    fn refused_equalizer_writes() {
+        // A sound mode write refused: Neutral no longer offered
+        let (mut g, mut out) = with_eq(FW_3_37_3, "MOMENTUM 4");
+        g.set_eq_preset(0, &mut out);
+        g.received(&hex("FF 03 00 01 04 95 09 83 05"), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.presets[0], "Rock");
+        // A band write refused: no equalizer any more
+        g.set_eq_gains(&[0, 0, 0, 0, 0], &mut out);
+        g.received(&hex("FF 03 00 01 04 95 11 81 05"), &mut out);
+        assert_eq!(out.status.eq, None);
+        assert!(g.eq_asked.is_none());
+        g.received(&hex("FF 03 00 05 04 95 11 03 E2 F6 19 14 00"), &mut out);
+        assert_eq!(out.status.eq, None);
+    }
+
+    #[test]
+    fn no_equalizer_on_older_firmware() {
+        let (mut g, mut out) = started();
+        g.sent.clear();
+        // Momentum 4 firmware 3.17.0
+        g.received(&hex("FF 03 00 06 04 95 13 01 00 03 00 11 00 00"), &mut out);
+        g.received(&model("MOMENTUM 4"), &mut out);
+        assert!(g.sent.is_empty());
+        // Answers of another generation's commands show nothing
+        g.received(&hex("FF 03 00 05 04 95 11 00 05 C4 3C 00 00 FF 03 00 05 04 95 11 03 E2 F6 19 14 00"), &mut out);
+        assert_eq!(out.status.eq, None);
+        g.set_eq_gains(&[0, 0, 0, 0, 0], &mut out);
+        assert!(g.sent.is_empty());
+    }
+
+    #[test]
+    fn a_model_not_recognised() {
+        // Custom bands without presets or frequencies
+        let (_, out) = with_eq(FW_3_37_3, "HDB 630");
+        let eq = out.status.eq.unwrap();
+        assert!(eq.presets.is_empty());
+        assert!(eq.bands.iter().all(|b| b.hz == 0));
+        // The model never answers: read at the timeout
+        let (mut g, mut out) = started();
+        g.received(&hex(FW_3_37_3), &mut out);
+        g.sent.clear();
+        g.timer(Instant::now() + PROBE_WAIT, &mut out);
+        assert_eq!(g.sent.len(), 5);
+        // A config of another shape: no equalizer
+        g.received(&hex("FF 03 00 05 04 95 11 00 03 C4 3C 00 00 FF 03 00 03 04 95 11 03 00 00 00"), &mut out);
+        assert_eq!(out.status.eq, None);
+    }
+
+    #[test]
+    fn watched_equalizer() {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        let name = model("MOMENTUM 4");
+        watch(&mut g, &mut out, &[(false, "FF 03 00 00 04 95 12 01"), (true, FW_3_37_3)]);
+        g.observe(&name, true, &mut out);
+        watch(
+            &mut g,
+            &mut out,
+            &[(true, "FF 03 00 05 04 95 11 00 05 C4 3C 00 00 FF 03 00 05"), (true, "04 95 11 03 E2 F6 19 14 00")],
+        );
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 0]);
+        // The app's write proves nothing; the notification does
+        watch(&mut g, &mut out, &[(false, "FF 03 00 02 04 95 10 01 04 0A")]);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 0]);
+        watch(&mut g, &mut out, &[(true, "FF 03 00 05 04 95 10 82 E2 F6 19 14 0A")]);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 10]);
+        assert!(g.sent.is_empty());
     }
 }
