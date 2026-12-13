@@ -12,7 +12,11 @@
 //! payload, a write carries the value. An answer is read from its command
 //! with or without the top bit set; the value is the second payload byte.
 //! The first one is a status, 0 in every answer seen: with the top bit set,
-//! a first byte other than 0 is taken as a refusal.
+//! a first byte other than 0 is taken as a refusal. The earbuds answer with
+//! version 03. Some frames come unasked (what plays, the playing state, a
+//! list of the earbuds' hosts): the host lists hold part of each host's
+//! address, so they are dropped as soon as they are cut out, before
+//! anything logs or keeps them.
 //!
 //! The codec setting is read with 0x032F and written with 0x032E. Its values:
 //! 0x00 stable connection (SBC and AAC), 0x01 aptX, 0x03 aptX Adaptive, 0x13
@@ -40,13 +44,29 @@
 //! offered once the ambient setting is read with a value (one not known
 //! shows no mode); adaptive (written as 04) once the noise cancelling mode
 //! reads as one of its values too. Noise cancelling asked for from an
-//! adaptive mode writes strong. A write is sent once, and the earbuds take
-//! up to about 3 seconds to change: the settings are read back every second
-//! for up to 5 seconds, until they show the mode asked for. A refusal has
-//! not been seen, so a mode is no longer offered only once the earbuds
-//! refused it twice. No notice of a change made on the earbuds is known, so
-//! both settings are read again every 30 seconds. Battery levels are not
-//! read: their scale is not known.
+//! adaptive mode writes strong. A write is sent once and gets no answer;
+//! the earbuds take up to about 3 seconds to change: the settings are read
+//! back every second for up to 5 seconds, until they show the mode asked
+//! for. A refusal has not been seen, so a mode is no longer offered only
+//! once the earbuds refused it twice. The earbuds announce no change, not
+//! even one made on them, so both settings are read again every 10
+//! seconds, multipoint with every third of those reads. Battery levels are
+//! not read: their scale is not known.
+//!
+//! Some models without Qualcomm's chip speak EarFun's own frame instead:
+//! `EF | command (2 bytes) | length | payload | checksum | FE`, the checksum
+//! the 8-bit sum of the length and the payload. It is tried only where the
+//! earbuds' address is in the block EarFun was given ([`places`] then names
+//! the serial port by its UUID), and only once nothing answers the first
+//! reads: with its firmware read, never a write. Only the model whose noise
+//! values are known (the Air Pro 4i) gets noise control that way: the mode
+//! is read with 0x2080 and written with 0x2085 (01 off, 02 transparency, 03
+//! noise cancelling), read back as above. Nothing else is read or written
+//! in that frame.
+//!
+//! The channel is opened a while after the stream started, so the audio
+//! link is up by then: opening it during the audio link's setup has made
+//! the earbuds drop the connection.
 //!
 //! The earbuds may take a while to settle once connected: settings not read
 //! yet are read again after growing pauses. The serial port is shared with
@@ -126,6 +146,9 @@ const ANSWER_TIMEOUT: Duration = Duration::from_millis(2000);
 const WRITE_WAIT: Duration = Duration::from_secs(4);
 /// Bytes kept while no packet fits (more: not EarFun's protocol)
 const MAX_BUFFER: usize = 1024;
+/// What the earbuds send about their hosts (part of each address, their
+/// names), unasked or answered: never kept, never logged
+const PRIVATE: [u16; 2] = [0x0358, 0x032C];
 
 fn packet(command: u16, payload: &[u8]) -> Vec<u8> {
     let mut p = vec![START, VERSION, 0x00, payload.len() as u8];
@@ -173,11 +196,15 @@ impl Packets {
             if b.len() < total {
                 break;
             }
-            out.push(Packet {
+            let packet = Packet {
                 vendor: u16::from_be_bytes([b[4], b[5]]),
                 command: u16::from_be_bytes([b[6], b[7]]),
                 payload: b[8..total].to_vec(),
-            });
+            };
+            // Lists of the earbuds' hosts: dropped before anything sees them
+            if !(packet.vendor == VENDOR && PRIVATE.contains(&(packet.command & !ANSWER))) {
+                out.push(packet);
+            }
             self.buf.drain(..total);
         }
         if self.buf.len() > MAX_BUFFER {
@@ -363,12 +390,111 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
 /// Noise control while a stream runs ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places, protocol };
 
-fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
-    PLACES.to_vec()
+/// The serial port; named by its UUID where the address is in EarFun's own
+/// block, which lets [`protocol`] try EarFun's own frame
+fn places(_: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+    match bt_host::parse_uuid(SERIAL_PORT) {
+        Some(uuid) if earfun_address(addr) => vec![Place::Uuid(uuid)],
+        _ => PLACES.to_vec(),
+    }
 }
 
-fn protocol(_: &[super::Place]) -> Box<dyn Protocol> {
-    Box::new(Noise::default())
+/// The address is in the block EarFun was given (its first 28 bits)
+fn earfun_address(addr: [u8; 6]) -> bool {
+    addr[..3] == EARFUN_BLOCK[..3] && addr[3] & 0xF0 == EARFUN_BLOCK[3]
+}
+
+fn protocol(places: &[super::Place]) -> Box<dyn Protocol> {
+    let own_address = matches!(places.first(), Some(Place::Uuid(_)));
+    Box::new(Noise { own_frame_allowed: own_address, ..Noise::default() })
+}
+
+/// The first 28 bits of the addresses given to EarFun
+const EARFUN_BLOCK: [u8; 4] = [0x70, 0x5A, 0x6F, 0x60];
+
+/// EarFun's own frame, on models without Qualcomm's chip: `EF | command (2
+/// bytes, big endian) | payload length | payload | checksum | FE`; the
+/// checksum is the 8-bit sum of the length and the payload. A read carries
+/// no payload and is answered with the same command and the value.
+const OWN_START: u8 = 0xEF;
+const OWN_END: u8 = 0xFE;
+const OWN_FIRMWARE_READ: u16 = 0x1010;
+const OWN_NOISE_READ: u16 = 0x2080;
+const OWN_NOISE_WRITE: u16 = 0x2085;
+/// The noise mode in EarFun's own frame, on the models in [`OWN_MODELS`]
+const OWN_OFF: u8 = 0x01;
+const OWN_AMBIENT: u8 = 0x02;
+const OWN_ANC: u8 = 0x03;
+/// The models whose own frame and noise values are known: the Air Pro 4i
+const OWN_MODELS: [&str; 1] = ["TW230"];
+
+fn own_packet(command: u16, payload: &[u8]) -> Vec<u8> {
+    let len = payload.len() as u8;
+    let mut p = vec![OWN_START];
+    p.extend(command.to_be_bytes());
+    p.push(len);
+    p.extend(payload);
+    p.push(payload.iter().fold(len, |sum, &b| sum.wrapping_add(b)));
+    p.push(OWN_END);
+    p
+}
+
+fn is_own(command: u16) -> bool {
+    matches!(command, OWN_FIRMWARE_READ | OWN_NOISE_READ | OWN_NOISE_WRITE)
+}
+
+/// A read's frame, in the format of its command
+fn read_frame(command: u16) -> Vec<u8> {
+    if is_own(command) { own_packet(command, &[]) } else { packet(command, &[]) }
+}
+
+/// A packet of EarFun's own frame
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OwnPacket {
+    command: u16,
+    payload: Vec<u8>,
+}
+
+/// Cuts the bytes received into packets of EarFun's own frame: checked by
+/// their end and checksum, as EF and FE also occur inside a payload
+#[derive(Default)]
+struct OwnPackets {
+    buf: Vec<u8>,
+}
+
+impl OwnPackets {
+    fn feed(&mut self, data: &[u8]) -> Vec<OwnPacket> {
+        self.buf.extend_from_slice(data);
+        let mut out = Vec::new();
+        loop {
+            let Some(start) = self.buf.iter().position(|&b| b == OWN_START) else {
+                self.buf.clear();
+                return out;
+            };
+            self.buf.drain(..start);
+            let b = &self.buf;
+            if b.len() < 6 {
+                break;
+            }
+            let len = b[3];
+            let total = usize::from(len) + 6;
+            if b.len() < total {
+                break;
+            }
+            let payload = &b[4..total - 2];
+            let sum = payload.iter().fold(len, |sum, &x| sum.wrapping_add(x));
+            if b[total - 1] != OWN_END || b[total - 2] != sum {
+                self.buf.remove(0);
+                continue;
+            }
+            out.push(OwnPacket { command: u16::from_be_bytes([b[1], b[2]]), payload: payload.to_vec() });
+            self.buf.drain(..total);
+        }
+        if self.buf.len() > MAX_BUFFER {
+            self.buf.clear();
+        }
+        out
+    }
 }
 
 const AMBIENT_WRITE: u16 = 0x0314;
@@ -416,8 +542,11 @@ const READ_BACKS: [Duration; 5] = [
 /// Refusals before a mode is no longer offered: a refusal has not been seen,
 /// and whether one is final is not known
 const REFUSALS: usize = 2;
-/// Between reads of the settings (no notice of a change is known)
-const REFRESH: Duration = Duration::from_secs(30);
+/// Between reads of the noise settings: the earbuds announce no change,
+/// not even one made on them
+const REFRESH: Duration = Duration::from_secs(10);
+/// Multipoint is read with every third of them
+const MULTIPOINT_EVERY: u8 = 3;
 /// From a multipoint write to its read-back, should the channel outlast the
 /// restart
 const MULTIPOINT_BACK: Duration = Duration::from_secs(6);
@@ -595,6 +724,17 @@ struct Noise {
     eq_write: Option<EqWrite>,
     /// Asked for while a write waits: sent once it ends
     eq_next: Option<Gains>,
+    /// The address is in EarFun's own block: EarFun's own frame may be
+    /// tried once nothing answers the first reads
+    own_frame_allowed: bool,
+    /// Its firmware read was sent: its packets are looked for
+    own_probe: bool,
+    own_packets: OwnPackets,
+    /// The earbuds answered it with a model whose noise values are known:
+    /// every read and write goes in that frame
+    own_frame: bool,
+    /// Reads of the settings made, for multipoint's ([`MULTIPOINT_EVERY`])
+    refreshes: u8,
 }
 
 impl Noise {
@@ -618,6 +758,13 @@ impl Noise {
         {
             return;
         }
+        // Nothing answered the first reads: EarFun's own frame is tried once,
+        // with its firmware read, where the address is EarFun's
+        if self.own_frame_allowed && !self.own_probe && !self.answered {
+            tracing::info!("EarFun: no answer yet, trying EarFun's own frame");
+            self.own_probe = true;
+            self.reads.push_back(OWN_FIRMWARE_READ);
+        }
         match SETTLE_AGAIN.get(usize::from(self.rounds)) {
             Some(&pause) => {
                 self.rounds += 1;
@@ -638,6 +785,9 @@ impl Noise {
     /// The reads of what is not known yet, after a pause
     fn read_again(&mut self) {
         self.read_all();
+        if self.own_frame {
+            return;
+        }
         if self.multipoint.is_none() {
             self.queue(MULTIPOINT_READ);
         }
@@ -672,12 +822,16 @@ impl Noise {
         if self.pending.is_none()
             && let Some(command) = self.reads.pop_front()
         {
-            out.send(packet(command, &[]));
+            out.send(read_frame(command));
             self.pending = Some((command, now, 1));
         }
     }
 
     fn read_all(&mut self) {
+        if self.own_frame {
+            self.queue(OWN_NOISE_READ);
+            return;
+        }
         self.queue(AMBIENT_READ);
         if self.adaptive || !self.offered {
             self.queue(ANC_READ);
@@ -783,6 +937,90 @@ impl Noise {
         }
     }
 
+    /// The writes of the settings that bring `mode`, each once: never sent
+    /// again
+    fn write_mode(&self, mode: NoiseMode, out: &mut Out) {
+        let mut writes = Vec::new();
+        match mode {
+            NoiseMode::Off => writes.push((AMBIENT_WRITE, AMBIENT_OFF)),
+            NoiseMode::Transparency => writes.push((AMBIENT_WRITE, AMBIENT_TRANSPARENCY)),
+            NoiseMode::NoiseCancellation | NoiseMode::Adaptive => {
+                if self.ambient != Some(AMBIENT_ANC) {
+                    writes.push((AMBIENT_WRITE, AMBIENT_ANC));
+                }
+                let adaptive = mode == NoiseMode::Adaptive;
+                if self.has_adaptive() && is_adaptive(self.anc) != adaptive {
+                    writes.push((ANC_WRITE, if adaptive { ANC_ADAPTIVE } else { ANC_STRONG }));
+                }
+            }
+        }
+        for (command, value) in writes {
+            out.send(packet(command, &[value]));
+        }
+    }
+
+    /// A packet of EarFun's own frame
+    fn take_own(&mut self, p: &OwnPacket, now: Instant) {
+        if self.pending.is_some_and(|(c, ..)| c == p.command) {
+            self.pending = None;
+        }
+        let before = self.mode();
+        match p.command {
+            OWN_FIRMWARE_READ if !self.own_frame => {
+                let model = model_code(&p.payload);
+                match model.as_deref() {
+                    Some(m) if OWN_MODELS.contains(&m) && !self.answered => {
+                        tracing::info!("EarFun: model {m}, in EarFun's own frame");
+                        self.own_frame = true;
+                        self.answered = true;
+                        self.reads.clear();
+                        self.wake = None;
+                        self.read_all();
+                    }
+                    m => tracing::info!(
+                        "EarFun: EarFun's own frame, model {}; its noise values are not known",
+                        m.unwrap_or("not known")
+                    ),
+                }
+                return;
+            }
+            OWN_NOISE_READ if self.own_frame => {
+                self.ambient_answered = true;
+                if !self.offered {
+                    tracing::info!("EarFun: noise control found");
+                }
+                self.offered = true;
+                self.ambient = match *p.payload.as_slice() {
+                    [OWN_OFF] => Some(AMBIENT_OFF),
+                    [OWN_AMBIENT] => Some(AMBIENT_TRANSPARENCY),
+                    [OWN_ANC] => Some(AMBIENT_ANC),
+                    _ => {
+                        tracing::info!("EarFun: noise mode of {} bytes not one known", p.payload.len());
+                        None
+                    }
+                };
+            }
+            // Whatever comes back for a write tells nothing: read it back
+            OWN_NOISE_WRITE if self.own_frame => self.read_back = Some(now),
+            _ => return,
+        }
+        self.confirm(before);
+    }
+
+    /// The mode changed from `before`: logged, and a write asked for it ends
+    fn confirm(&mut self, before: Option<NoiseMode>) {
+        let after = self.mode();
+        if after != before && self.offered {
+            tracing::info!("EarFun: noise mode {after:?}");
+            if after.is_some() && after == self.asked {
+                // Confirmed: no further read-back
+                self.asked = None;
+                self.read_back = None;
+                self.backs = None;
+            }
+        }
+    }
+
     fn take(&mut self, p: &Packet, now: Instant, out: &mut Out) {
         if p.vendor == EQ_VENDOR && p.command == EQ_ACK {
             self.eq_acked(&p.payload, now, out);
@@ -865,16 +1103,7 @@ impl Noise {
             // Answered: the restart follows
             _ => {}
         }
-        let after = self.mode();
-        if after != before && self.offered {
-            tracing::info!("EarFun: noise mode {after:?}");
-            if after.is_some() && after == self.asked {
-                // Confirmed: no further read-back
-                self.asked = None;
-                self.read_back = None;
-                self.backs = None;
-            }
-        }
+        self.confirm(before);
     }
 }
 
@@ -899,6 +1128,11 @@ impl Protocol for Noise {
         for p in self.packets.feed(data) {
             self.take(&p, now, out);
         }
+        if self.own_probe {
+            for p in self.own_packets.feed(data) {
+                self.take_own(&p, now);
+            }
+        }
         self.backs_due(now);
         self.settle(now);
         self.pump(now, out);
@@ -913,23 +1147,16 @@ impl Protocol for Noise {
             tracing::info!("EarFun: {mode:?} in force already");
             return;
         }
-        let mut writes = Vec::new();
-        match mode {
-            NoiseMode::Off => writes.push((AMBIENT_WRITE, AMBIENT_OFF)),
-            NoiseMode::Transparency => writes.push((AMBIENT_WRITE, AMBIENT_TRANSPARENCY)),
-            NoiseMode::NoiseCancellation | NoiseMode::Adaptive => {
-                if self.ambient != Some(AMBIENT_ANC) {
-                    writes.push((AMBIENT_WRITE, AMBIENT_ANC));
-                }
-                let adaptive = mode == NoiseMode::Adaptive;
-                if self.has_adaptive() && is_adaptive(self.anc) != adaptive {
-                    writes.push((ANC_WRITE, if adaptive { ANC_ADAPTIVE } else { ANC_STRONG }));
-                }
-            }
-        }
-        // Each write once: never sent again
-        for (command, value) in writes {
-            out.send(packet(command, &[value]));
+        if self.own_frame {
+            let value = match mode {
+                NoiseMode::Off => OWN_OFF,
+                NoiseMode::Transparency => OWN_AMBIENT,
+                NoiseMode::NoiseCancellation | NoiseMode::Adaptive => OWN_ANC,
+            };
+            // Once: never sent again
+            out.send(own_packet(OWN_NOISE_WRITE, &[value]));
+        } else {
+            self.write_mode(mode, out);
         }
         self.asked = Some(mode);
         let now = Instant::now();
@@ -940,7 +1167,7 @@ impl Protocol for Noise {
     /// Writes multipoint and restarts the earbuds, which it needs; once only
     /// until read back
     fn set_multipoint(&mut self, on: bool, out: &mut Out) {
-        if self.multipoint.is_none() || self.multipoint_asked.is_some() {
+        if self.multipoint.is_none() || self.multipoint_asked.is_some() || self.own_frame {
             return;
         }
         if self.multipoint == Some(on) {
@@ -954,7 +1181,6 @@ impl Protocol for Noise {
         self.multipoint_asked = Some(on);
         self.multipoint_back = Some(Instant::now() + MULTIPOINT_BACK);
     }
-
     /// Writes the preset's curve: the earbuds hold no preset of their own
     fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
         if !self.eq {
@@ -1023,7 +1249,7 @@ impl Protocol for Noise {
             && at + READ_WAIT <= now
         {
             if tries < READ_TRIES {
-                out.send(packet(command, &[]));
+                out.send(read_frame(command));
                 self.pending = Some((command, now, tries + 1));
             } else {
                 tracing::info!("EarFun: no answer to {command:#06X}");
@@ -1047,7 +1273,10 @@ impl Protocol for Noise {
             // Until something of EarFun's answers, the pauses above read
             if self.answered {
                 self.read_all();
-                self.queue(MULTIPOINT_READ);
+                self.refreshes = self.refreshes.wrapping_add(1);
+                if !self.own_frame && self.refreshes.is_multiple_of(MULTIPOINT_EVERY) {
+                    self.queue(MULTIPOINT_READ);
+                }
             }
         }
         if let Some(w) = self.eq_write.as_ref().filter(|w| w.until <= now) {
@@ -1364,7 +1593,7 @@ mod tests {
             assert!(!n.wrong_place());
             n.timer(t, &mut out);
             sent.push((t, out.take_sent()));
-            assert!(t < start + REFRESH * 4);
+            assert!(t < start + Duration::from_secs(120));
         }
         let sent: Vec<_> = sent.into_iter().flat_map(|(t, s)| s.into_iter().map(move |p| (t, p))).collect();
         let round =
@@ -1397,7 +1626,7 @@ mod tests {
         let mut out = Out::default();
         n.start(&mut out);
         // A first round without an answer
-        for _ in 0..8 {
+        while n.wake.is_none() {
             let t = n.deadline().unwrap();
             n.timer(t, &mut out);
         }
@@ -1534,8 +1763,8 @@ mod tests {
             n.set_multipoint(true, &mut out);
             assert!(out.take_sent().is_empty(), "{answer}");
         }
-        // Multipoint without noise control: both read again every 30
-        // seconds
+        // Was: both read again every 30 seconds. Now the noise settings
+        // every 10 seconds, multipoint with every third of those reads
         let mut n = Noise::default();
         let mut out = Out::default();
         n.start(&mut out);
@@ -1553,7 +1782,17 @@ mod tests {
         n.received(&hex("FF 04 00 01 00 0A 83 15 01"), &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
         n.received(&hex("FF 04 00 01 00 0A 83 3B 01"), &mut out);
-        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
+        assert!(out.take_sent().is_empty());
+        for _ in 0..2 {
+            let at = n.deadline().unwrap();
+            assert_eq!(at, n.refresh.unwrap());
+            n.timer(at, &mut out);
+            n.received(&hex("FF 04 00 01 00 0A 83 15 01"), &mut out);
+            n.received(&hex("FF 04 00 01 00 0A 83 3B 01"), &mut out);
+        }
+        let sent = out.take_sent();
+        assert_eq!(sent.last(), Some(&hex("FF 04 00 00 00 0A 03 26")));
+        assert_eq!(sent.len(), 5);
         assert!(!n.wrong_place());
     }
 
@@ -1829,5 +2068,174 @@ mod tests {
         n2.observe(&firmware("TW600-3091_20250919_v0.4.1"), true, &mut out);
         n2.observe(&hex(ACK), true, &mut out);
         assert_eq!(out.status.eq, None);
+    }
+
+    // The hardware's answers, EarFun's own frame, what is never kept
+
+    #[test]
+    fn the_hardware_answers() {
+        // Answered with version 03, the status, the value; a write gets no
+        // answer: read back every second until it shows
+        let (mut n, mut out) = started("FF 03 00 02 00 0A 83 15 00 00", "FF 03 00 02 00 0A 83 3B 00 02");
+        assert_eq!(out.status.noise, Some(Off));
+        n.set_noise(Anc, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 14 01")]);
+        let at = n.deadline().unwrap();
+        n.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        // Still the old value about 2 s on, then the new one
+        n.received(&hex("FF 03 00 02 00 0A 83 15 00 00"), &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 3B 00 02"), &mut out);
+        out.take_sent();
+        let at = n.deadline().unwrap();
+        n.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        n.received(&hex("FF 03 00 02 00 0A 83 15 00 01"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert!(n.asked.is_none() && n.read_back.is_none());
+        // Unasked frames about the stream: passed over
+        n.received(&hex("FF 03 00 02 00 0A 03 4D 00 03 FF 03 00 02 00 0A 03 50 00 01"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+    }
+
+    #[test]
+    fn lists_of_hosts_are_never_kept() {
+        // Two unasked lists with part of each host's address, a list
+        // answered, then a mode answer: only the last comes out
+        let stream = hex("FF 03 00 05 00 0A 03 58 00 11 22 33 01 FF 03 00 05 00 0A 03 58 00 44 55 66 00 \
+             FF 03 00 04 00 0A 83 2C 00 01 41 42 FF 03 00 02 00 0A 83 15 00 02");
+        for size in 1..stream.len() {
+            let mut packets = Packets::default();
+            let got: Vec<_> = stream.chunks(size).flat_map(|c| packets.feed(c)).collect();
+            assert_eq!(got, [Packet { vendor: VENDOR, command: 0x8315, payload: vec![0, 2] }], "pieces of {size}");
+        }
+        // Another vendor's command of the same number is not EarFun's list
+        assert_eq!(Packets::default().feed(&hex("FF 03 00 01 00 1D 03 58 00")).len(), 1);
+    }
+
+    #[test]
+    fn earfuns_own_frames() {
+        assert_eq!(own_packet(OWN_FIRMWARE_READ, &[]), hex("EF 10 10 00 00 FE"));
+        assert_eq!(own_packet(OWN_NOISE_READ, &[]), hex("EF 20 80 00 00 FE"));
+        assert_eq!(own_packet(OWN_NOISE_WRITE, &[OWN_OFF]), hex("EF 20 85 01 01 02 FE"));
+        assert_eq!(own_packet(OWN_NOISE_WRITE, &[OWN_AMBIENT]), hex("EF 20 85 01 02 03 FE"));
+        assert_eq!(own_packet(OWN_NOISE_WRITE, &[OWN_ANC]), hex("EF 20 85 01 03 04 FE"));
+        assert_eq!(read_frame(OWN_NOISE_READ), hex("EF 20 80 00 00 FE"));
+        assert_eq!(read_frame(AMBIENT_READ), hex("FF 04 00 00 00 0A 03 15"));
+        // The Air Pro 4i's firmware answer and battery answer, in pieces,
+        // after noise and between broken frames
+        let mut firmware = hex("EF 10 10 15");
+        firmware.extend(b"TW230_20251017_v1.0.5");
+        firmware.extend(hex("0D FE"));
+        let mut stream = hex("FE EF 00 EF 20 80 01 03 05 FE");
+        stream.extend(&firmware);
+        stream.extend(hex("EF 10 14 02 64 64 CA FE EF 20 80 01 03 04 FE"));
+        for size in 1..stream.len() {
+            let mut packets = OwnPackets::default();
+            let got: Vec<_> = stream.chunks(size).flat_map(|c| packets.feed(c)).collect();
+            assert_eq!(got.len(), 3, "pieces of {size}");
+            assert_eq!(model_code(&got[0].payload).as_deref(), Some("TW230"));
+            assert_eq!(got[1], OwnPacket { command: 0x1014, payload: vec![0x64, 0x64] });
+            assert_eq!(got[2], OwnPacket { command: OWN_NOISE_READ, payload: vec![OWN_ANC] });
+        }
+    }
+
+    #[test]
+    fn earfuns_address_block() {
+        assert!(earfun_address([0x70, 0x5A, 0x6F, 0x61, 0x02, 0x03]));
+        assert!(earfun_address([0x70, 0x5A, 0x6F, 0x6F, 0xFF, 0xFF]));
+        // The rest of 70:5A:6F is other makers'
+        assert!(!earfun_address([0x70, 0x5A, 0x6F, 0x51, 0x02, 0x03]));
+        assert!(!earfun_address([0x70, 0x5A, 0x6E, 0x61, 0x02, 0x03]));
+        // The protocol learns it from the place: the serial port by its UUID
+        let uuid = bt_host::parse_uuid(SERIAL_PORT).unwrap();
+        let mut out = Out::default();
+        let mut own = protocol(&[Place::Uuid(uuid)]);
+        let mut other = protocol(&PLACES);
+        own.start(&mut out);
+        other.start(&mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15"), hex("FF 04 00 00 00 0A 03 15")]);
+    }
+
+    /// Up to the first pause without any answer; the frames sent
+    fn first_round(n: &mut Noise, out: &mut Out) -> Vec<Vec<u8>> {
+        n.start(out);
+        let mut sent = out.take_sent();
+        while n.wake.is_none() || n.pending.is_some() || !n.reads.is_empty() {
+            let t = n.deadline().unwrap();
+            n.timer(t, out);
+            sent.extend(out.take_sent());
+        }
+        sent
+    }
+
+    #[test]
+    fn the_air_pro_4i_in_earfuns_own_frame() {
+        let mut n = Noise { own_frame_allowed: true, ..Noise::default() };
+        let mut out = Out::default();
+        let sent = first_round(&mut n, &mut out);
+        // Qualcomm's reads first, then EarFun's own firmware read, twice
+        let own = hex("EF 10 10 00 00 FE");
+        assert_eq!(sent.iter().filter(|s| **s == own).count(), 2);
+        assert_eq!(sent.iter().position(|s| *s == own), Some(8));
+        // Answered late, with the model: its noise mode read
+        let mut firmware = hex("EF 10 10 15");
+        firmware.extend(b"TW230_20251017_v1.0.5");
+        firmware.extend(hex("0D FE"));
+        n.received(&firmware, &mut out);
+        assert!(n.own_frame && n.wake.is_none());
+        assert_eq!(out.take_sent(), [hex("EF 20 80 00 00 FE")]);
+        n.received(&hex("EF 20 80 01 03 04 FE"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert!(out.status.multipoint.is_none() && out.status.eq.is_none());
+        // Written once, read back until it shows
+        n.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), [hex("EF 20 85 01 02 03 FE")]);
+        n.timer(n.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("EF 20 80 00 00 FE")]);
+        n.received(&hex("EF 20 80 01 02 03 FE"), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(n.asked.is_none());
+        // Read again every 10 seconds; multipoint never
+        n.set_multipoint(true, &mut out);
+        let at = n.deadline().unwrap();
+        assert_eq!(Some(at), n.refresh);
+        n.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [hex("EF 20 80 00 00 FE")]);
+        assert!(!n.wrong_place());
+    }
+
+    #[test]
+    fn earfuns_own_frame_only_where_it_is_known() {
+        // Not EarFun's address: never tried
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        assert!(!first_round(&mut n, &mut out).iter().any(|s| s[0] == OWN_START));
+        // Another model, or numbers only: no noise control, and nothing of
+        // EarFun's answers there
+        for answer in ["EF 10 10 03 01 00 05 06 FE", "EF 10 10 05 54 57 32 32 30 2A FE"] {
+            let mut n = Noise { own_frame_allowed: true, ..Noise::default() };
+            let mut out = Out::default();
+            first_round(&mut n, &mut out);
+            n.received(&hex(answer), &mut out);
+            assert!(!n.own_frame, "{answer}");
+            while let Some(t) = n.deadline() {
+                n.timer(t, &mut out);
+            }
+            assert!(n.wrong_place(), "{answer}");
+            assert!(out.status.noise_modes.is_empty());
+            assert!(!out.take_sent().iter().any(|s| s[..3] == [0xEF, 0x20, 0x85]));
+        }
+        // Qualcomm's answer first: the own frame is never tried
+        let mut n = Noise { own_frame_allowed: true, ..Noise::default() };
+        let mut out = Out::default();
+        n.start(&mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 15 00 00"), &mut out);
+        while let Some(t) = n.deadline().filter(|_| n.pending.is_some() || !n.reads.is_empty()) {
+            n.timer(t, &mut out);
+        }
+        assert!(!out.take_sent().iter().any(|s| s[0] == OWN_START));
+        assert!(!n.own_probe);
     }
 }
