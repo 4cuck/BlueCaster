@@ -2184,9 +2184,7 @@ pub enum HotkeyAction {
     MicMute,
     /// Restarts the A2DP stream (stream.resync)
     Resync,
-    /// The earbuds' next listening mode, in the order they offer them
-    NoiseCycle,
-    NoiseOff,
+    /// A listening mode of the earbuds: on, or off while it is on already
     NoiseCancellation,
     NoiseTransparency,
     NoiseAdaptive,
@@ -2194,13 +2192,11 @@ pub enum HotkeyAction {
 
 impl HotkeyAction {
     /// Every action, in the order Settings lists them
-    pub const ALL: [HotkeyAction; 9] = [
+    pub const ALL: [HotkeyAction; 7] = [
         HotkeyAction::ConnectToggle,
         HotkeyAction::NextDevice,
         HotkeyAction::MicMute,
         HotkeyAction::Resync,
-        HotkeyAction::NoiseCycle,
-        HotkeyAction::NoiseOff,
         HotkeyAction::NoiseCancellation,
         HotkeyAction::NoiseTransparency,
         HotkeyAction::NoiseAdaptive,
@@ -2213,8 +2209,6 @@ impl HotkeyAction {
             HotkeyAction::NextDevice => "next_device",
             HotkeyAction::MicMute => "mic_mute",
             HotkeyAction::Resync => "resync",
-            HotkeyAction::NoiseCycle => "noise_cycle",
-            HotkeyAction::NoiseOff => "noise_off",
             HotkeyAction::NoiseCancellation => "noise_cancellation",
             HotkeyAction::NoiseTransparency => "noise_transparency",
             HotkeyAction::NoiseAdaptive => "noise_adaptive",
@@ -2226,10 +2220,9 @@ impl HotkeyAction {
         HotkeyAction::ALL.into_iter().find(|a| a.as_str() == name)
     }
 
-    /// The listening mode the action sets, for the direct ones
+    /// The listening mode the action turns on or off
     pub fn noise_mode(self) -> Option<NoiseMode> {
         match self {
-            HotkeyAction::NoiseOff => Some(NoiseMode::Off),
             HotkeyAction::NoiseCancellation => Some(NoiseMode::NoiseCancellation),
             HotkeyAction::NoiseTransparency => Some(NoiseMode::Transparency),
             HotkeyAction::NoiseAdaptive => Some(NoiseMode::Adaptive),

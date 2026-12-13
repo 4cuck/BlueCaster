@@ -128,11 +128,13 @@ impl Watcher {
     }
 }
 
-/// The mode after `now` in `modes`, round; the first one while `now` is
-/// unknown or not offered
-pub fn next_noise_mode(modes: &[NoiseMode], now: Option<NoiseMode>) -> Option<NoiseMode> {
-    let i = now.and_then(|n| modes.iter().position(|&m| m == n)).map_or(0, |i| i + 1);
-    modes.get(i % modes.len().max(1)).copied()
+/// A mode's shortcut key: `mode`, or Off while `mode` is in force already
+/// (and the earbuds offer Off). None: `mode` is not offered.
+pub fn toggled_noise_mode(modes: &[NoiseMode], now: Option<NoiseMode>, mode: NoiseMode) -> Option<NoiseMode> {
+    if !modes.contains(&mode) {
+        return None;
+    }
+    if now == Some(mode) && modes.contains(&NoiseMode::Off) { Some(NoiseMode::Off) } else { Some(mode) }
 }
 
 /// What the service holds while a stream to earbuds with noise control
@@ -140,9 +142,9 @@ pub fn next_noise_mode(modes: &[NoiseMode], now: Option<NoiseMode>) -> Option<No
 pub trait Earbuds: Send {
     /// Asks for a listening mode; false: not one the earbuds offer now
     fn set_noise(&self, mode: NoiseMode) -> bool;
-    /// Asks for the listening mode after the one in force (a shortcut key);
-    /// None: no noise control now
-    fn cycle_noise(&self) -> Option<NoiseMode>;
+    /// A mode's shortcut key: asks for `mode`, or for Off while `mode` is in
+    /// force already. Returns the mode asked for; None: `mode` not offered now.
+    fn toggle_noise(&self, mode: NoiseMode) -> Option<NoiseMode>;
     /// Chooses an equalizer preset; false: not one the earbuds offer now
     fn set_eq_preset(&self, _preset: usize) -> bool {
         false
@@ -220,11 +222,11 @@ impl Earbuds for Session {
         offered && self.tx.send(Msg::Noise(mode)).is_ok()
     }
 
-    fn cycle_noise(&self) -> Option<NoiseMode> {
+    fn toggle_noise(&self, mode: NoiseMode) -> Option<NoiseMode> {
         let next = {
             let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
             let s = status.as_ref()?;
-            next_noise_mode(&s.noise_modes, s.noise)?
+            toggled_noise_mode(&s.noise_modes, s.noise, mode)?
         };
         self.tx.send(Msg::Noise(next)).ok()?;
         Some(next)
@@ -449,12 +451,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn next_mode_goes_round() {
-        use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+    fn a_mode_key_turns_its_mode_on_and_off() {
+        use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
         let modes = [Off, Anc, Transparency];
-        assert_eq!(next_noise_mode(&modes, Some(Off)), Some(Anc));
-        assert_eq!(next_noise_mode(&modes, Some(Transparency)), Some(Off));
-        assert_eq!(next_noise_mode(&modes, None), Some(Off));
-        assert_eq!(next_noise_mode(&[], Some(Off)), None);
+        assert_eq!(toggled_noise_mode(&modes, Some(Off), Anc), Some(Anc));
+        assert_eq!(toggled_noise_mode(&modes, Some(Anc), Anc), Some(Off));
+        assert_eq!(toggled_noise_mode(&modes, Some(Anc), Transparency), Some(Transparency));
+        assert_eq!(toggled_noise_mode(&modes, None, Transparency), Some(Transparency));
+        assert_eq!(toggled_noise_mode(&modes, Some(Off), Adaptive), None);
+        // No Off offered: the key keeps its mode
+        assert_eq!(toggled_noise_mode(&[Anc, Transparency], Some(Anc), Anc), Some(Anc));
     }
 }
