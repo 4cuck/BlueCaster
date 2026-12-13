@@ -26,9 +26,10 @@
 //! multipoint is ever written. The battery is the headphones' own, not per
 //! bud: not shown.
 //!
-//! The headphones list a firmware update service as a serial port too: the
-//! channel is opened only when their SDP records show no such service, as
-//! the serial port might lead to it.
+//! The headphones list a firmware update service as a serial port too, and
+//! the stack opens the first record of a class: the channel is opened by
+//! the RFCOMM channel number of a serial port record that is not that
+//! service. With no such record the channel is not opened.
 //!
 //! While another app controls the headphones, its traffic is only watched:
 //! the mode, the preset and multipoint shown come from the headphones' read
@@ -49,7 +50,6 @@ use super::control::{Control, Out, Protocol};
 
 /// The serial port service
 const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
-const PLACES: [Place; 1] = [Place::Service(SERIAL_PORT)];
 
 /// The noise control of [`super::Vendor::control`]
 pub const CONTROL: Control = Control { places, protocol };
@@ -60,8 +60,8 @@ const UPDATE_SERVICE: &str = "66666666-";
 const RECORDS_TRIES: usize = 5;
 const RECORDS_RETRY: Duration = Duration::from_millis(500);
 
-/// The serial port, unless the records show the firmware update service
-/// (or are not known): the serial port might lead to that service
+/// The serial port's channel, never the firmware update service's (none
+/// when the records are not known)
 fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
     for _ in 0..RECORDS_TRIES {
         match host.device_services(addr) {
@@ -77,17 +77,28 @@ fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
     Vec::new()
 }
 
-/// [`PLACES`], unless `records` list the firmware update service
+/// The channel of a serial port record that is not the firmware update
+/// service, nor shares its channel. Only with no update service listed at
+/// all may the stack choose the serial port record.
 fn safe_places(records: &[bt_host::SdpRecord]) -> Vec<Place> {
-    let update = records
-        .iter()
-        .flat_map(|r| &r.classes)
-        .any(|c| c.get(..UPDATE_SERVICE.len()).is_some_and(|p| p.eq_ignore_ascii_case(UPDATE_SERVICE)));
-    if update {
-        tracing::info!("1MORE: a firmware update service is listed, no control channel");
-        return Vec::new();
+    let is_update = |r: &bt_host::SdpRecord| {
+        r.classes.iter().any(|c| c.get(..UPDATE_SERVICE.len()).is_some_and(|p| p.eq_ignore_ascii_case(UPDATE_SERVICE)))
+    };
+    let update: Vec<_> = records.iter().filter(|r| is_update(r)).collect();
+    let control = records.iter().find_map(|r| {
+        let channel = r.rfcomm_channel?;
+        let serial = r.classes.iter().any(|c| c.eq_ignore_ascii_case(SERIAL_PORT));
+        let shared = update.iter().any(|u| u.rfcomm_channel == Some(channel));
+        (serial && !is_update(r) && !shared).then_some(channel)
+    });
+    match control {
+        Some(channel) => vec![Place::Channel(channel)],
+        None if update.is_empty() => vec![Place::Service(SERIAL_PORT)],
+        None => {
+            tracing::info!("1MORE: no serial port apart from the firmware update service, no control channel");
+            Vec::new()
+        }
     }
-    PLACES.to_vec()
 }
 
 fn protocol(_: &[super::Place]) -> Box<dyn Protocol> {
@@ -879,12 +890,32 @@ mod tests {
 
     #[test]
     fn never_to_the_update_service() {
-        let record = |class: &str| bt_host::SdpRecord { classes: vec![class.into()], ..Default::default() };
-        assert!(matches!(safe_places(&[record(SERIAL_PORT)])[..], [Place::Service(s)] if s == SERIAL_PORT));
-        let update = bt_host::SdpRecord {
-            classes: vec!["66666666-6666-6666-6666-666666666666".into(), SERIAL_PORT.into()],
+        let record = |classes: &[&str], channel: Option<u8>| bt_host::SdpRecord {
+            classes: classes.iter().map(|c| c.to_string()).collect(),
+            rfcomm_channel: channel,
             ..Default::default()
         };
-        assert!(safe_places(&[update, record(SERIAL_PORT)]).is_empty());
+        let update = "66666666-6666-6666-6666-666666666666";
+        let one = |places: Vec<Place>| match places[..] {
+            [Place::Channel(n)] => Some(n),
+            _ => None,
+        };
+        // The serial port after the update service: its own channel
+        let r = [record(&[update, SERIAL_PORT], Some(9)), record(&[SERIAL_PORT], Some(4))];
+        assert_eq!(one(safe_places(&r)), Some(4));
+        // The update service listed after, or without the serial port class
+        let r = [record(&[SERIAL_PORT], Some(4)), record(&[update], Some(9))];
+        assert_eq!(one(safe_places(&r)), Some(4));
+        // A serial port on the update service's channel is never opened
+        let r = [record(&[SERIAL_PORT], Some(9)), record(&[update], Some(9)), record(&[SERIAL_PORT], Some(2))];
+        assert_eq!(one(safe_places(&r)), Some(2));
+        assert!(safe_places(&r[..2]).is_empty());
+        // Only the update service, or a serial port without its channel
+        assert!(safe_places(&[record(&[update, SERIAL_PORT], Some(9))]).is_empty());
+        assert!(safe_places(&[record(&[update], Some(9)), record(&[SERIAL_PORT], None)]).is_empty());
+        // No update service listed: the serial port's channel, or the
+        // stack's choice without one
+        assert_eq!(one(safe_places(&[record(&[SERIAL_PORT], Some(3))])), Some(3));
+        assert!(matches!(safe_places(&[record(&[SERIAL_PORT], None)])[..], [Place::Service(s)] if s == SERIAL_PORT));
     }
 }
