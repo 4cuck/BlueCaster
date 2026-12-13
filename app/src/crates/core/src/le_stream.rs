@@ -1538,7 +1538,9 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
                     Some(Err(m)) => {
                         switch_mic = None;
                         if !std::mem::replace(&mut auto_blocked, true) {
-                            tracing::warn!("LE Audio: auto: an app records, but the microphone output feeds the stream");
+                            tracing::warn!(
+                                "LE Audio: auto: an app records, but the microphone output feeds the stream"
+                            );
                             inner.notify(StreamState::Streaming, m.clone());
                             mic_note = Some(m);
                         }
