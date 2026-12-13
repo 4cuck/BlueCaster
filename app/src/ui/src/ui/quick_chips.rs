@@ -36,13 +36,14 @@ fn drawn(paths: &str) -> gpui_kit::component::Icon {
 
 fn noise_icon(mode: Option<NoiseMode>) -> gpui_kit::component::Icon {
     drawn(match mode {
-        // A closed ring around the ear: nothing comes in
+        // A thick wall around the ear: nothing comes in
         Some(NoiseMode::NoiseCancellation) => {
-            "<circle cx='10' cy='10' r='6.5'/><circle cx='10' cy='10' r='2.5' fill='black'/>"
+            "<circle cx='10' cy='10' r='6.2' stroke-width='2.6'/><circle cx='10' cy='10' r='2' fill='black'/>"
         }
-        // An open ring: the sound around comes in
+        // No wall, sound waves coming in from both sides
         Some(NoiseMode::Transparency) => {
-            "<circle cx='10' cy='10' r='6.5' stroke-dasharray='2.4 2.2'/><circle cx='10' cy='10' r='2.5' fill='black'/>"
+            "<circle cx='10' cy='10' r='2' fill='black'/><path d='M6.6 7a4.2 4.2 0 0 0 0 6M13.4 7a4.2 4.2 0 0 1 0 \
+             6M4 4.6a7.6 7.6 0 0 0 0 10.8M16 4.6a7.6 7.6 0 0 1 0 10.8'/>"
         }
         Some(NoiseMode::Adaptive) => "<circle cx='10' cy='10' r='6.5'/><path d='M7.6 13 10 7l2.4 6M8.5 11h3'/>",
         _ => "<circle cx='10' cy='10' r='6.5'/><path d='M5.4 14.6 14.6 5.4'/>",
