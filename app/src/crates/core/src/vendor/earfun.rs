@@ -43,6 +43,12 @@
 //! read again every 30 seconds. Battery levels are not read: their scale is
 //! not known.
 //!
+//! While another app controls the earbuds, the mode is taken from the
+//! earbuds' answers to that app's reads of both settings. Noise cancelling
+//! shows as adaptive only once the noise cancelling mode was read as one of
+//! the adaptive ones. Write answers carry no value and are passed over, as
+//! are the app's own requests.
+//!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -541,6 +547,24 @@ impl Protocol for Noise {
         self.read_back = Some(Instant::now() + READ_BACK);
     }
 
+    /// Only the earbuds' answers to reads tell the mode: a request, or a
+    /// write's answer, does not
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for p in self.packets.feed(data) {
+            let command = p.command & !ANSWER;
+            match (command, reply(&p, command)) {
+                (AMBIENT_READ, Some(Reply::Value(v))) if v <= AMBIENT_TRANSPARENCY => self.ambient = Some(v),
+                (ANC_READ, Some(Reply::Value(v))) if v <= ANC_LAST => self.anc = Some(v),
+                // Refused, empty, unknown values, other commands
+                _ => {}
+            }
+        }
+        out.status.noise = self.mode();
+    }
+
     fn deadline(&self) -> Option<Instant> {
         [self.pending.map(|(_, at, _)| at + READ_WAIT), self.read_back, self.refresh].into_iter().flatten().min()
     }
@@ -756,5 +780,85 @@ mod tests {
         assert_eq!(n.deadline(), None);
         n.set_noise(Off, &mut out);
         assert!(out.take_sent().is_empty());
+    }
+
+    /// Feeds another app's traffic: `(from_earbuds, bytes)` in order
+    fn watch(n: &mut Noise, out: &mut Out, traffic: &[(bool, &str)]) {
+        for &(from_earbuds, bytes) in traffic {
+            n.observe(&hex(bytes), from_earbuds, out);
+        }
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn another_apps_reads_show_the_mode() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        // The app's reads, then the answers, in pieces between its next requests
+        let ambient = hex("FF 04 00 02 00 0A 83 15 00 01");
+        let anc = hex("FF 04 00 02 00 0A 83 3B 00 00");
+        n.observe(&hex("FF 04 00 00 00 0A 03 15 FF 04 00 00 00 0A 03 3B"), false, &mut out);
+        n.observe(&ambient[..5], true, &mut out);
+        n.observe(&hex("FF 04 00 00 00 0A 03 06"), false, &mut out);
+        assert_eq!(out.status.noise, None);
+        n.observe(&ambient[5..], true, &mut out);
+        // Noise cancelling on, its mode not read yet
+        assert_eq!(out.status.noise, Some(Anc));
+        n.observe(&anc[..3], true, &mut out);
+        n.observe(&hex("FF 04 00 01"), false, &mut out);
+        n.observe(&anc[3..], true, &mut out);
+        n.observe(&hex("00 0A 03 14 02"), false, &mut out);
+        assert_eq!(out.status.noise, Some(Adaptive));
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+        // The app's write and its answer: no change until the read-back
+        watch(&mut n, &mut out, &[(true, "FF 04 00 01 00 0A 83 14 00")]);
+        assert_eq!(out.status.noise, Some(Adaptive));
+        watch(&mut n, &mut out, &[(false, "FF 04 00 00 00 0A 03 15"), (true, "FF 04 00 02 00 0A 83 15 00 02")]);
+        assert_eq!(out.status.noise, Some(Transparency));
+        // A change made on the earbuds, seen at the app's next read
+        watch(&mut n, &mut out, &[(true, "FF 04 00 02 00 0A 83 15 00 00")]);
+        assert_eq!(out.status.noise, Some(Off));
+    }
+
+    #[test]
+    fn another_apps_traffic_that_tells_nothing() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        // Requests alone, write answers, other settings, the mode without
+        // the ambient setting
+        watch(
+            &mut n,
+            &mut out,
+            &[
+                (false, "FF 04 00 01 00 0A 03 14 01"),
+                (false, "FF 04 00 02 00 0A 83 15 00 01"),
+                (true, "FF 04 00 01 00 0A 83 14 00"),
+                (true, "FF 04 00 02 00 0A 83 2F 00 08"),
+                (true, "FF 04 00 02 00 0A 83 3B 00 02"),
+            ],
+        );
+        assert_eq!(out.status.noise, None);
+        watch(&mut n, &mut out, &[(true, "FF 04 00 02 00 0A 83 15 00 02")]);
+        assert_eq!(out.status.noise, Some(Transparency));
+        // Garbage, refusals, values not known, another vendor: no change
+        watch(
+            &mut n,
+            &mut out,
+            &[
+                (true, "41 54 0D 0A FF FF 05 00 12 34"),
+                (true, "FF 04 00 01 00 0A 83 15 01"),
+                (true, "FF 04 00 02 00 0A 83 15 00 07"),
+                (true, "FF 04 00 02 00 1D 83 15 00 00"),
+                (true, "FF 04 00 02 00 0A 83 3B 00 09"),
+            ],
+        );
+        assert_eq!(out.status.noise, Some(Transparency));
+        for b in 0..=255u8 {
+            n.observe(&[b, 0xFF, b], b % 2 == 0, &mut out);
+        }
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(out.status.left.is_none());
     }
 }
