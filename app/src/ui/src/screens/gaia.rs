@@ -160,7 +160,9 @@ impl Gaia {
                     app::send(Method::GaiaSetPreset { preset: id }, cx);
                 })
             });
-            card = card.child(labelled(t("gaia.presets"), button_row(buttons), cx));
+            card = card
+                .child(labelled(t("gaia.presets"), button_row(buttons), cx))
+                .child(ui::hint(t("gaia.presets_hint"), cx));
         }
         if !g.bands.is_empty() {
             let buttons = g.user_presets.iter().enumerate().map(|(i, name)| {
@@ -282,6 +284,7 @@ impl Gaia {
             _ => String::new(),
         };
         card.child(labelled(t("gaia.modes"), button_row(modes.into_iter()), cx))
+            .child(ui::hint(t("gaia.modes_hint"), cx))
             .child(labelled(t("gaia.anc_switch"), button_row(std::iter::once(anc)), cx))
             .when(!now.is_empty(), |d| d.child(ui::muted(now, cx)))
     }
@@ -337,7 +340,15 @@ impl Render for Gaia {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (g, settings) = Self::state(cx);
         let status = g.as_ref().map_or("connecting", |g| g.status.as_str());
-        let mut head = ui::section(t("gaia.title"), None, cx).child(ui::hint(t("gaia.intro"), cx));
+        // A tool under test: what it keeps, and what is left out on purpose
+        let mut head = ui::section(t("gaia.title"), None, cx).child(ui::hint(t("gaia.intro"), cx)).child(ui::banner(
+            BannerKind::Info,
+            Some(t("gaia.test_title").into()),
+            Some(div().child(t("gaia.test_note")).into_any_element()),
+            None,
+            None,
+            cx,
+        ));
         if let Some(g) = g.as_ref().filter(|g| !g.device.is_empty()) {
             let link = t(if g.le { "gaia.link_le" } else { "gaia.link_classic" });
             head = head.child(ui::muted(format!("{} · {link}", g.device), cx));
