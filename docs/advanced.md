@@ -82,7 +82,7 @@ All of these are off by default and take effect when the next stream starts. Whi
 
 ### Vendors {#developer-vendors}
 
-On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC and low latency, OPPO for Hi-Res, vivo for LE Audio, AirPods and many other earbuds for battery and noise control (see [Codecs](usage#codecs)).
+On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC and low latency, OPPO for Hi-Res, vivo for LE Audio, AirPods and many other earbuds for battery, noise control, equalizer and multipoint (see [Codecs](usage#codecs)).
 
 - Each vendor has **Vendor protocol**:
   - **Auto** (the default): earbuds that report that vendor as their maker, whatever their name

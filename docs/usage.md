@@ -36,9 +36,13 @@ Home shows a card for each saved audio device, with its state and battery. The c
   - Choosing a codec turns Auto-select off. Turn Auto-select back on in Codecs.
   - If a codec other than the one you chose is in use, the codec line briefly shows the reason, e.g. **aptX Adaptive (Opus is unsupported)**. After that, a warning mark stays. Hover over the mark to see the reason.
 - **Link quality**: a small graph while the device streams.
-- **Earbud battery and noise control** (experimental; developer mode only until tested with real earbuds): the battery of each earbud and of the case, and **Noise control** with the modes your model has (**Off**, **Noise cancellation**, **Transparency**, **Adaptive**). These appear a few seconds after streaming starts.
+- **Earbud settings** (experimental; developer mode only until tested with real earbuds): your model's settings appear a few seconds after streaming starts.
+  - The battery of each earbud and of the case.
+  - **Noise control** with the modes your model has (**Off**, **Noise cancellation**, **Transparency**, **Adaptive**).
+  - **Equalizer**: the earbuds' own presets. Where the earbuds have adjustable bands, **Custom** and the gear button open a slider for each band. These are the earbuds' own settings, separate from BlueCaster's equalizer.
+  - **Connect to two devices at once**. Some earbuds restart when this setting changes. The stream then reconnects automatically.
   - Supported makers: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme and TOZO. The details shown depend on what each model reports.
-  - When another app on this PC controls the earbuds through BlueCaster, **Noise control** shows the mode set in that app. To change the mode, use that app. BlueCaster takes over again when that app closes.
+  - When another app on this PC controls the earbuds through BlueCaster, these settings show the values set in that app. To change them, use that app. BlueCaster takes over again when that app closes.
 - **Errors** show their cause and, where one exists, a button that fixes the problem (**Replace with WinUSB driver**, **Restart Bluetooth**, **Try again**, ...).
 - **Notices** above the cards, shown until you close them: another Bluetooth adapter is active in Windows, or OPPO earbuds turned Hi-Res on (see [OPPO Hi-Res](#oppo-hi-res)).
 
