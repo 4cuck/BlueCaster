@@ -1,5 +1,5 @@
-//! Google Pixel Buds: noise control and the battery of each bud and of the
-//! case, over the earbuds' own RFCOMM control service ([`super::control`]).
+//! Google Pixel Buds: noise control, multipoint, the custom equalizer and
+//! the battery of each bud and of the case, over the earbuds' own RFCOMM control service ([`super::control`]).
 //!
 //! The service carries remote procedure calls. A call is a small protobuf
 //! message (type, channel, service, method, payload, status, call id), sent
@@ -16,8 +16,15 @@
 //!   read back once the write is answered;
 //! - ReadSetting 12 reads which modes the earbuds' touch gesture cycles
 //!   through: Adaptive is offered once it is on that list, or in force;
-//! - the settings subscription reports a mode changed on the earbuds;
+//! - ReadSetting 11 reads multipoint (on/off), WriteSetting 11 writes it;
+//! - ReadSetting 16 reads the custom equalizer (five gains, -6 to +6 dB),
+//!   WriteSetting 16 writes it; the earbuds have no presets here;
+//! - the settings subscription reports a mode (or multipoint, or the
+//!   equalizer) changed on the earbuds;
 //! - the runtime info subscription reports the batteries.
+//!
+//! Multipoint and the equalizer are offered once their read answers, and
+//! read back after each write the earbuds accept.
 //!
 //! Off, noise cancellation and transparency are offered once the mode read
 //! answers: every model with this service has them. A mode the earbuds
@@ -25,8 +32,8 @@
 //! is offered.
 //!
 //! While another app controls the earbuds, its calls are only watched: the
-//! mode shown comes from the earbuds' answer to a mode read and from the
-//! settings subscription, the batteries from the runtime info
+//! mode, multipoint and equalizer shown come from the earbuds' answers to
+//! the app's reads and from the settings subscription, the batteries from the runtime info
 //! subscription, each paired with the app's call by channel and call id.
 //!
 //! Not tried with real earbuds yet: used only in developer mode
@@ -35,7 +42,7 @@
 use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
-use ipc::{BudBattery, NoiseMode};
+use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -95,8 +102,16 @@ const WRITE_SETTING: u32 = 0x9E8C_9A1D;
 const SUBSCRIBE_SETTINGS: u32 = 0x2821_ADF5;
 
 // Settings
+const SETTING_MULTIPOINT: u32 = 11;
 const SETTING_LOOP: u32 = 12;
 const SETTING_NOISE: u32 = 13;
+const SETTING_EQ: u32 = 16;
+
+/// The custom equalizer: five bands (low bass, bass, mid, treble, upper
+/// treble), each -6.0 to +6.0 dB as a float. The earbuds report no
+/// frequencies, so none is given (0).
+const EQ_BANDS: usize = 5;
+const EQ_BAND: EqBand = EqBand { hz: 0, min: -60, max: 60, step: 1 };
 
 // Call ids
 const PROBE_CALL: u32 = 0xFFFF_FFFF;
@@ -104,6 +119,8 @@ const RUNTIME_CALL: u32 = 1;
 const READ_NOISE_CALL: u32 = 2;
 const READ_LOOP_CALL: u32 = 3;
 const SETTINGS_CALL: u32 = 4;
+const READ_MULTIPOINT_CALL: u32 = 5;
+const READ_EQ_CALL: u32 = 6;
 /// Writes and read-backs count up from here
 const FIRST_CALL: u32 = 100;
 
@@ -380,12 +397,44 @@ fn read_setting(channel: u32, setting: u32, call: u32) -> Vec<u8> {
     request(channel, READ_SETTING, payload, call)
 }
 
+/// A WriteSetting of `value`, a setting value (one field, numbered as
+/// the setting)
+fn write_setting(channel: u32, value: &[u8], call: u32) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_bytes_field(&mut payload, 4, value);
+    request(channel, WRITE_SETTING, payload, call)
+}
+
 fn write_noise(channel: u32, mode: NoiseMode, call: u32) -> Vec<u8> {
     let mut value = Vec::new();
     put_varint_field(&mut value, SETTING_NOISE, noise_value(mode).into());
-    let mut payload = Vec::new();
-    put_bytes_field(&mut payload, 4, &value);
-    request(channel, WRITE_SETTING, payload, call)
+    write_setting(channel, &value, call)
+}
+
+fn write_multipoint(channel: u32, on: bool, call: u32) -> Vec<u8> {
+    let mut value = Vec::new();
+    put_varint_field(&mut value, SETTING_MULTIPOINT, on.into());
+    write_setting(channel, &value, call)
+}
+
+/// The equalizer's gains (tenths of a dB) as floats in dB, fields 1 to 5;
+/// a zero gain is left out, as protobuf leaves out a default value
+fn write_eq(channel: u32, gains: &[i16; EQ_BANDS], call: u32) -> Vec<u8> {
+    let mut bands = Vec::new();
+    for (field, &g) in (1u32..).zip(gains) {
+        if g != 0 {
+            put_tag(&mut bands, field, 5);
+            bands.extend((f32::from(g) / 10.0).to_le_bytes());
+        }
+    }
+    let mut value = Vec::new();
+    put_bytes_field(&mut value, SETTING_EQ, &bands);
+    write_setting(channel, &value, call)
+}
+
+/// The equalizer shown for `gains`
+fn eq_status(gains: [i16; EQ_BANDS]) -> EqStatus {
+    EqStatus { presets: Vec::new(), preset: None, bands: vec![EQ_BAND; EQ_BANDS], gains: gains.to_vec() }
 }
 
 fn noise_value(mode: NoiseMode) -> u8 {
@@ -416,7 +465,23 @@ enum Setting {
     Loop {
         adaptive: bool,
     },
+    Multipoint(bool),
+    /// The equalizer's gains, tenths of a dB
+    Eq([i16; EQ_BANDS]),
     Other,
+}
+
+impl Setting {
+    /// Its setting number; None: one not read here
+    fn id(self) -> Option<u32> {
+        match self {
+            Setting::Noise(_) => Some(SETTING_NOISE),
+            Setting::Loop { .. } => Some(SETTING_LOOP),
+            Setting::Multipoint(_) => Some(SETTING_MULTIPOINT),
+            Setting::Eq(_) => Some(SETTING_EQ),
+            Setting::Other => None,
+        }
+    }
 }
 
 fn setting(payload: &[u8]) -> Option<Setting> {
@@ -428,6 +493,23 @@ fn setting(payload: &[u8]) -> Option<Setting> {
     if let Some(cycle) = sub(&value, SETTING_LOOP) {
         let cycle = fields(&cycle)?;
         return Some(Setting::Loop { adaptive: varint_field(&cycle, 4).is_some_and(|v| v != 0) });
+    }
+    if let Some(v) = varint_field(&value, SETTING_MULTIPOINT) {
+        return Some(Setting::Multipoint(v != 0));
+    }
+    if let Some(bands) = sub(&value, SETTING_EQ) {
+        // A band left out is 0 dB
+        let mut gains = [0i16; EQ_BANDS];
+        for (field, v) in fields(&bands)? {
+            if let (Value::Fixed32(bits), Some(g)) = (v, gains.get_mut((field as usize).wrapping_sub(1))) {
+                let db = f32::from_bits(bits);
+                if !db.is_finite() {
+                    return None;
+                }
+                *g = ((db * 10.0).round() as i16).clamp(EQ_BAND.min, EQ_BAND.max);
+            }
+        }
+        return Some(Setting::Eq(gains));
     }
     Some(Setting::Other)
 }
@@ -450,7 +532,10 @@ fn batteries(payload: &[u8]) -> Option<[Option<BudBattery>; 3]> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Call {
     Write(NoiseMode),
-    ReadBack,
+    /// A write of multipoint or the equalizer: read back once answered
+    WriteSetting(u32),
+    /// A read of this setting after a write
+    ReadBack(u32),
 }
 
 /// A mode asked for and not yet confirmed
@@ -564,6 +649,27 @@ impl Pixel {
         self.modes(out);
     }
 
+    /// A setting's value the earbuds reported
+    fn setting_now(&mut self, s: Setting, out: &mut Out) {
+        match s {
+            Setting::Noise(mode) => self.noise_now(mode, out),
+            Setting::Loop { adaptive } => {
+                self.adaptive |= adaptive;
+                self.modes(out);
+            }
+            Setting::Multipoint(on) => out.status.multipoint = Some(on),
+            Setting::Eq(gains) => out.status.eq = Some(eq_status(gains)),
+            Setting::Other => {}
+        }
+    }
+
+    /// A write of multipoint or the equalizer, `value` being its setting value
+    fn write(&mut self, setting: u32, value: impl FnOnce(u32, u32) -> Vec<u8>, out: &mut Out) {
+        let Some(channel) = self.channel else { return };
+        let id = self.call_id(Call::WriteSetting(setting));
+        out.send(value(channel, id));
+    }
+
     fn packet(&mut self, p: Packet, out: &mut Out) {
         if p.service != SERVICE_ID && p.service != 0 {
             return;
@@ -579,6 +685,8 @@ impl Pixel {
                 out.send(read_setting(p.channel, SETTING_LOOP, READ_LOOP_CALL));
                 out.send(request(p.channel, SUBSCRIBE_SETTINGS, Vec::new(), SETTINGS_CALL));
                 out.send(request(p.channel, SUBSCRIBE_RUNTIME_INFO, Vec::new(), RUNTIME_CALL));
+                out.send(read_setting(p.channel, SETTING_MULTIPOINT, READ_MULTIPOINT_CALL));
+                out.send(read_setting(p.channel, SETTING_EQ, READ_EQ_CALL));
             }
             return;
         };
@@ -586,14 +694,20 @@ impl Pixel {
             return;
         }
         match (p.kind, p.call) {
-            (SERVER_STREAM, SETTINGS_CALL) | (RESPONSE, READ_NOISE_CALL | READ_LOOP_CALL) if p.status == OK => {
-                match setting(&p.payload) {
-                    Some(Setting::Noise(mode)) => self.noise_now(mode, out),
-                    Some(Setting::Loop { adaptive }) => {
-                        self.adaptive |= adaptive;
-                        self.modes(out);
-                    }
-                    _ => {}
+            (SERVER_STREAM, SETTINGS_CALL)
+            | (RESPONSE, READ_NOISE_CALL | READ_LOOP_CALL | READ_MULTIPOINT_CALL | READ_EQ_CALL)
+                if p.status == OK =>
+            {
+                // A read answers with the setting it asked for only
+                let asked = match p.call {
+                    READ_NOISE_CALL => Some(SETTING_NOISE),
+                    READ_LOOP_CALL => Some(SETTING_LOOP),
+                    READ_MULTIPOINT_CALL => Some(SETTING_MULTIPOINT),
+                    READ_EQ_CALL => Some(SETTING_EQ),
+                    _ => None,
+                };
+                if let Some(s) = setting(&p.payload).filter(|s| asked.is_none() || s.id() == asked) {
+                    self.setting_now(s, out);
                 }
             }
             (SERVER_STREAM, RUNTIME_CALL) => {
@@ -603,7 +717,7 @@ impl Pixel {
                     out.status.right = right;
                 }
             }
-            (SERVER_STREAM, PROBE_CALL | READ_NOISE_CALL | READ_LOOP_CALL) => {}
+            (SERVER_STREAM, PROBE_CALL | READ_NOISE_CALL | READ_LOOP_CALL | READ_MULTIPOINT_CALL | READ_EQ_CALL) => {}
             (SERVER_STREAM, call) if !self.calls.iter().any(|c| c.0 == call) => {
                 // A stream we did not ask for: the earbuds are told so
                 let error = Packet { kind: CLIENT_ERROR, status: FAILED_PRECONDITION, payload: Vec::new(), ..p };
@@ -614,6 +728,12 @@ impl Pixel {
             }
             (RESPONSE | SERVER_ERROR, READ_NOISE_CALL) => {
                 tracing::info!("{NAME}: listening mode not read (status {})", p.status);
+            }
+            (RESPONSE | SERVER_ERROR, READ_MULTIPOINT_CALL) => {
+                tracing::info!("{NAME}: multipoint not read (status {}), not offered", p.status);
+            }
+            (RESPONSE | SERVER_ERROR, READ_EQ_CALL) => {
+                tracing::info!("{NAME}: equalizer not read (status {}), not offered", p.status);
             }
             (RESPONSE | SERVER_ERROR, call) => self.answer(channel, call, &p, out),
             _ => {}
@@ -628,7 +748,7 @@ impl Pixel {
         match what {
             Call::Write(mode) if p.kind == RESPONSE && p.status == OK => {
                 if current {
-                    let id = self.call_id(Call::ReadBack);
+                    let id = self.call_id(Call::ReadBack(SETTING_NOISE));
                     self.asked = Some(Asked { mode, call: id, until: Instant::now() + WRITE_TIMEOUT });
                     out.send(read_setting(channel, SETTING_NOISE, id));
                 }
@@ -643,15 +763,22 @@ impl Pixel {
                 }
                 self.modes(out);
             }
-            Call::ReadBack => {
+            Call::WriteSetting(id) if p.kind == RESPONSE && p.status == OK => {
+                let call = self.call_id(Call::ReadBack(id));
+                out.send(read_setting(channel, id, call));
+            }
+            Call::WriteSetting(id) => {
+                tracing::info!("{NAME}: setting {id} refused (status {})", p.status);
+            }
+            Call::ReadBack(id) => {
                 if current {
                     self.asked = None;
                 }
                 if p.kind == RESPONSE
                     && p.status == OK
-                    && let Some(Setting::Noise(mode)) = setting(&p.payload)
+                    && let Some(s) = setting(&p.payload).filter(|s| s.id() == Some(id))
                 {
-                    self.noise_now(mode, out);
+                    self.setting_now(s, out);
                 }
             }
         }
@@ -701,15 +828,22 @@ impl Pixel {
         if p.status != OK {
             return;
         }
+        let shown = |s: Setting, out: &mut Out| match s {
+            Setting::Noise(mode) => out.status.noise = Some(mode),
+            Setting::Multipoint(on) => out.status.multipoint = Some(on),
+            Setting::Eq(gains) => out.status.eq = Some(eq_status(gains)),
+            Setting::Loop { .. } | Setting::Other => {}
+        };
         match (p.kind, call.method) {
-            (RESPONSE, READ_SETTING) if call.setting == Some(SETTING_NOISE.into()) => {
-                if let Some(Setting::Noise(mode)) = setting(&p.payload) {
-                    out.status.noise = Some(mode);
+            (RESPONSE, READ_SETTING) => {
+                // Only the setting the app asked for
+                if let Some(s) = setting(&p.payload).filter(|s| s.id().map(u64::from) == call.setting) {
+                    shown(s, out);
                 }
             }
             (SERVER_STREAM, SUBSCRIBE_SETTINGS) => {
-                if let Some(Setting::Noise(mode)) = setting(&p.payload) {
-                    out.status.noise = Some(mode);
+                if let Some(s) = setting(&p.payload) {
+                    shown(s, out);
                 }
             }
             (SERVER_STREAM, SUBSCRIBE_RUNTIME_INFO) => {
@@ -751,6 +885,21 @@ impl Protocol for Pixel {
         out.send(write_noise(channel, mode, id));
     }
 
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        let Ok(gains) = <[i16; EQ_BANDS]>::try_from(gains) else { return };
+        if out.status.eq.is_none() {
+            return;
+        }
+        self.write(SETTING_EQ, |channel, call| write_eq(channel, &gains, call), out);
+    }
+
+    fn set_multipoint(&mut self, on: bool, out: &mut Out) {
+        if out.status.multipoint.is_none() {
+            return;
+        }
+        self.write(SETTING_MULTIPOINT, |channel, call| write_multipoint(channel, on, call), out);
+    }
+
     fn deadline(&self) -> Option<Instant> {
         [self.probe_until, self.read_until, self.asked.map(|a| a.until)].into_iter().flatten().min()
     }
@@ -777,9 +926,10 @@ impl Protocol for Pixel {
         }
     }
 
-    /// The mode from the earbuds' answers to the app's mode reads and from
-    /// its settings subscription; the batteries from its runtime info
-    /// subscription. A write's answer carries no mode: not used.
+    /// The mode, multipoint and equalizer from the earbuds' answers to the
+    /// app's reads and from its settings subscription; the batteries from
+    /// its runtime info subscription. A write's answer carries no value:
+    /// not used.
     fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
         if from_earbuds {
             for message in self.frames.feed(data) {
@@ -907,7 +1057,9 @@ mod tests {
     #[test]
     fn answers_parse() {
         assert_eq!(setting(&hex("22 02 68 03")), Some(Setting::Noise(NoiseMode::Transparency)));
-        assert_eq!(setting(&hex("22 02 58 01")), Some(Setting::Other));
+        assert_eq!(setting(&hex("22 02 58 01")), Some(Setting::Multipoint(true)));
+        assert_eq!(setting(&hex("22 02 58 00")), Some(Setting::Multipoint(false)));
+        assert_eq!(setting(&hex("22 02 78 01")), Some(Setting::Other));
         assert_eq!(setting(&hex("22 06 62 04 08 01 10 01")), Some(Setting::Loop { adaptive: false }));
         assert_eq!(setting(&hex("22 08 62 06 08 01 10 01 20 01")), Some(Setting::Loop { adaptive: true }));
         // Battery: left 80 % not charging, right 55 % with no state, no case
@@ -930,7 +1082,7 @@ mod tests {
         // Nothing offered before the mode is read
         p.received(&reply(RESPONSE, PROBE_CALL, GET_SOFTWARE_INFO, "", OK), &mut out);
         assert_eq!(p.channel, Some(18));
-        assert_eq!(sent(&mut out).len(), 4);
+        assert_eq!(sent(&mut out).len(), 6);
         assert!(out.status.noise_modes.is_empty());
         // A second channel's answer changes nothing
         p.received(&reply(RESPONSE, PROBE_CALL, GET_SOFTWARE_INFO, "", OK), &mut out);
@@ -972,6 +1124,153 @@ mod tests {
         assert_eq!(refusal.len(), 1);
         let got = Packet::decode(&Frames::default().feed(&refusal[0])[0]).unwrap();
         assert_eq!((got.kind, got.status, got.call, got.method), (CLIENT_ERROR, FAILED_PRECONDITION, 7, 0x1234_5678));
+    }
+
+    /// The equalizer's setting value for +1, -2.5, 0, 0, +6 dB
+    const EQ_VALUE: &str = "82 01 0F 0D 00 00 80 3F 15 00 00 20 C0 2D 00 00 C0 40";
+    const EQ_GAINS: [i16; EQ_BANDS] = [10, -25, 0, 0, 60];
+
+    /// The payload of a request frame
+    fn payload_of(frame: &[u8]) -> Vec<u8> {
+        Packet::decode(&Frames::default().feed(frame)[0]).unwrap().payload
+    }
+
+    #[test]
+    fn eq_and_multipoint_frames() {
+        assert_eq!(
+            read_setting(18, SETTING_MULTIPOINT, 3),
+            hex("7E 00 2B 03 10 12 1D EA 71 DE 7D 5E 25 51 AE D0 AE 2A 02 20 0B 38 03 69 E6 20 28 7E")
+        );
+        assert_eq!(
+            write_multipoint(18, false, 101),
+            hex("7E 00 2B 03 10 12 1D EA 71 DE 7D 5E 25 1D 9A 8C 9E 2A 04 22 02 58 00 38 65 B1 5F 63 AC 7E")
+        );
+        assert_eq!(payload_of(&write_multipoint(18, true, 101)), hex("22 02 58 01"));
+        assert_eq!(payload_of(&read_setting(18, SETTING_EQ, READ_EQ_CALL)), hex("20 10"));
+        // Floats in dB, a zero band left out
+        assert_eq!(payload_of(&write_eq(18, &EQ_GAINS, 100)), hex(&format!("22 12 {EQ_VALUE}")));
+        assert_eq!(payload_of(&write_eq(18, &[0; EQ_BANDS], 100)), hex("22 03 82 01 00"));
+    }
+
+    #[test]
+    fn eq_parses() {
+        assert_eq!(setting(&hex(&format!("22 12 {EQ_VALUE}"))), Some(Setting::Eq(EQ_GAINS)));
+        // Every band left out: all at 0 dB
+        assert_eq!(setting(&hex("22 03 82 01 00")), Some(Setting::Eq([0; EQ_BANDS])));
+        // Out of range: clamped; an unknown band field: ignored
+        assert_eq!(setting(&hex("22 0D 82 01 0A 0D 00 00 E0 40 35 00 00 80 3F")), Some(Setting::Eq([60, 0, 0, 0, 0])));
+        // Not a number: dropped
+        assert_eq!(setting(&hex("22 08 82 01 05 0D 00 00 C0 7F")), None);
+        // A gain the float does not hit exactly still rounds right
+        let mut value = vec![0x0D];
+        value.extend(0.3f32.to_le_bytes());
+        let mut sv = Vec::new();
+        put_bytes_field(&mut sv, SETTING_EQ, &value);
+        let mut payload = Vec::new();
+        put_bytes_field(&mut payload, 4, &sv);
+        assert_eq!(setting(&payload), Some(Setting::Eq([3, 0, 0, 0, 0])));
+    }
+
+    #[test]
+    fn eq_and_multipoint_run() {
+        let (mut p, mut out) = ready();
+        let start = sent(&mut out);
+        assert_eq!(start[start.len() - 2], read_setting(18, SETTING_MULTIPOINT, READ_MULTIPOINT_CALL));
+        assert_eq!(start[start.len() - 1], read_setting(18, SETTING_EQ, READ_EQ_CALL));
+        // Not offered before read: nothing sent
+        p.set_multipoint(false, &mut out);
+        p.set_eq_gains(&EQ_GAINS, &mut out);
+        assert!(sent(&mut out).is_empty());
+        assert_eq!((out.status.multipoint, out.status.eq.clone()), (None, None));
+
+        // An answer to another setting than the one read: not taken
+        p.received(&reply(RESPONSE, READ_MULTIPOINT_CALL, READ_SETTING, "22 02 68 03", OK), &mut out);
+        assert_eq!(out.status.noise, None);
+        p.received(&reply(RESPONSE, READ_MULTIPOINT_CALL, READ_SETTING, "22 02 58 01", OK), &mut out);
+        p.received(&reply(RESPONSE, READ_EQ_CALL, READ_SETTING, "22 03 82 01 00", OK), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        let eq = out.status.eq.clone().unwrap();
+        assert!(eq.presets.is_empty() && eq.preset.is_none());
+        assert_eq!(eq.bands, vec![EQ_BAND; EQ_BANDS]);
+        assert_eq!(eq.gains, vec![0; EQ_BANDS]);
+
+        // Multipoint off: shown only after the read-back
+        p.set_multipoint(false, &mut out);
+        assert_eq!(sent(&mut out), [write_multipoint(18, false, 100)]);
+        p.received(&reply(RESPONSE, 100, WRITE_SETTING, "", OK), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert_eq!(sent(&mut out), [read_setting(18, SETTING_MULTIPOINT, 101)]);
+        p.received(&reply(RESPONSE, 101, READ_SETTING, "22 02 58 00", OK), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+
+        // The equalizer, the same way
+        p.set_eq_gains(&EQ_GAINS, &mut out);
+        assert_eq!(sent(&mut out), [write_eq(18, &EQ_GAINS, 102)]);
+        p.received(&reply(RESPONSE, 102, WRITE_SETTING, "", OK), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, vec![0; EQ_BANDS]);
+        assert_eq!(sent(&mut out), [read_setting(18, SETTING_EQ, 103)]);
+        p.received(&reply(RESPONSE, 103, READ_SETTING, &format!("22 12 {EQ_VALUE}"), OK), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, EQ_GAINS);
+
+        // A refused write: nothing read back, nothing changed
+        p.set_eq_gains(&[0; EQ_BANDS], &mut out);
+        sent(&mut out);
+        p.received(&reply(SERVER_ERROR, 104, WRITE_SETTING, "", FAILED_PRECONDITION), &mut out);
+        assert!(sent(&mut out).is_empty());
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, EQ_GAINS);
+        // Not one gain per band: not sent
+        p.set_eq_gains(&[0; 4], &mut out);
+        assert!(sent(&mut out).is_empty());
+
+        // Changed elsewhere: the settings subscription tells
+        let multipoint = reply(SERVER_STREAM, SETTINGS_CALL, SUBSCRIBE_SETTINGS, "22 02 58 01", OK);
+        let eq = reply(SERVER_STREAM, SETTINGS_CALL, SUBSCRIBE_SETTINGS, "22 03 82 01 00", OK);
+        p.received(&[multipoint, eq].concat(), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, vec![0; EQ_BANDS]);
+    }
+
+    #[test]
+    fn eq_and_multipoint_not_there() {
+        // Reads refused (a model without them): neither offered
+        let (mut p, mut out) = ready();
+        sent(&mut out);
+        p.received(&reply(SERVER_ERROR, READ_MULTIPOINT_CALL, READ_SETTING, "", 2), &mut out);
+        p.received(&reply(RESPONSE, READ_EQ_CALL, READ_SETTING, "", 2), &mut out);
+        p.set_multipoint(true, &mut out);
+        p.set_eq_gains(&EQ_GAINS, &mut out);
+        assert!(sent(&mut out).is_empty());
+        assert_eq!(out.status, ipc::BudsStatus::default());
+    }
+
+    #[test]
+    fn observe_eq_and_multipoint() {
+        let mut p = Pixel::new();
+        let mut out = Out::default();
+        let app = [read_setting(19, SETTING_MULTIPOINT, 3), read_setting(19, SETTING_EQ, 6)].concat();
+        let earbuds = [
+            buds(19, RESPONSE, 3, READ_SETTING, "22 02 58 01"),
+            buds(19, RESPONSE, 6, READ_SETTING, &format!("22 12 {EQ_VALUE}")),
+        ]
+        .concat();
+        watch(&mut p, &mut out, &app, &earbuds);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, EQ_GAINS);
+        // The app's write and its bare answer: not shown
+        watch(&mut p, &mut out, &write_multipoint(19, false, 100), &buds(19, RESPONSE, 100, WRITE_SETTING, ""));
+        assert_eq!(out.status.multipoint, Some(true));
+        // A read answered with another setting: not taken
+        watch(&mut p, &mut out, &read_setting(19, SETTING_EQ, 7), &buds(19, RESPONSE, 7, READ_SETTING, "22 02 58 00"));
+        assert_eq!(out.status.multipoint, Some(true));
+        // The settings subscription
+        watch(&mut p, &mut out, &request(19, SUBSCRIBE_SETTINGS, Vec::new(), 4), &[]);
+        watch(&mut p, &mut out, &[], &buds(19, SERVER_STREAM, 4, SUBSCRIBE_SETTINGS, "22 02 58 00"));
+        assert_eq!(out.status.multipoint, Some(false));
+
+        let mut w = super::super::control::Watcher::new(&CONTROL, &[]);
+        assert_eq!(w.feed(&read_setting(18, SETTING_EQ, 6), false), None);
+        let status = w.feed(&buds(18, RESPONSE, 6, READ_SETTING, "22 03 82 01 00"), true).unwrap();
+        assert!(status.read_only && status.eq.is_some() && status.noise.is_none());
     }
 
     /// A message from the earbuds on `channel`
