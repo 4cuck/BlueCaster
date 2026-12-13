@@ -4,6 +4,7 @@
 pub mod about;
 pub mod adapter;
 pub mod auracast;
+pub mod buds;
 pub mod chain;
 pub mod charts;
 pub mod codec_details;
