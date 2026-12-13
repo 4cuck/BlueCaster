@@ -29,8 +29,10 @@ pub mod fiio;
 pub mod huawei;
 pub mod moondrop;
 pub mod nothing;
+pub mod onemore;
 pub mod oppo;
 pub mod qcy;
+pub mod samsung;
 pub mod sony;
 pub mod soundcore;
 pub mod soundpeats;
@@ -119,6 +121,8 @@ pub const CAMBRIDGE_AUDIO: &str = "cambridge_audio";
 pub const SOUNDPEATS: &str = "soundpeats";
 pub const QCY: &str = "qcy";
 pub const MOONDROP: &str = "moondrop";
+pub const SAMSUNG: &str = "samsung";
+pub const ONEMORE: &str = "onemore";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -318,6 +322,19 @@ pub const VENDORS: &[Vendor] = &[
         control: None,
         untested: true,
     },
+    // Samsung's Galaxy Buds: noise control and batteries. Their own Device
+    // ID; the Buds2 and later list Samsung's own services too.
+    Vendor {
+        id: SAMSUNG,
+        name: "Samsung",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0075)],
+        services: &[samsung::SERVICE, samsung::MODEL_SERVICES],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(samsung::CONTROL),
+        untested: true,
+    },
     // No Device ID and no service of their own known for these: only
     // developer mode's "Always" uses them, and what the device answers
     // decides whether it is theirs.
@@ -358,6 +375,19 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: Some(moondrop::SWITCH),
         control: None,
+        untested: true,
+    },
+    // 1MORE SonoFlow: noise control over the serial port service; a read
+    // answer in their format decides
+    Vendor {
+        id: ONEMORE,
+        name: "1MORE",
+        ids: &[],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(onemore::CONTROL),
         untested: true,
     },
 ];
