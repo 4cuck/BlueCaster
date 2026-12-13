@@ -11,14 +11,29 @@
 //! (7 bits).
 //!
 //! Noise cancellation is a switch of its own (feature 13), and so is
-//! transparency on the ACCENTUM models (feature 12). Momentum 4 adds
+//! transparency (feature 12, on Momentum 4 and the ACCENTUM models). Momentum 4 adds
 //! adaptive noise cancellation as one of the modes in a list of (mode,
 //! state) pairs (feature 13, mode 3). All three are read at the start; what
 //! answers is what is offered, whatever the model: noise cancellation's
 //! switch brings Off and Noise cancellation, the transparency switch
 //! Transparency, an adaptive pair Adaptive. Without the noise cancellation
-//! switch nothing is offered. A mode whose write is refused is no longer
-//! offered.
+//! switch nothing is offered. A switch that answers with a value other than
+//! on or off is there, its mode not known. A mode whose write is refused
+//! twice is no longer offered. Answers that come late, and notifications,
+//! are taken whenever they come; while nothing at all is shown, the reads
+//! are sent again after growing pauses (about 40 seconds in all), and then
+//! the channel is given up.
+//!
+//! Transparency is heard only with noise cancellation on, and turning noise
+//! cancellation on ends it: noise cancellation's switch off is Off whatever
+//! transparency's switch says, both on are Transparency, and Transparency
+//! is written as noise cancellation on, then transparency on. Off is noise
+//! cancellation off alone, so transparency keeps its level. The model
+//! string the headphones report takes away what a family lacks: Off on the
+//! ACCENTUM Plus and MOMENTUM Sport, Adaptive (whose pair the earbuds
+//! report all the same) on the ACCENTUM Wireless, the earbuds and the
+//! Sport. Only Sennheiser's own service is opened, never Apple's, which
+//! these frames would turn the headphones off on.
 //!
 //! Notifications are asked for the battery, noise cancellation and
 //! transparency, so a change made on the headphones shows. After a write
@@ -119,6 +134,11 @@ const ADAPTIVE: u8 = 3;
 const PROBE_WAIT: Duration = Duration::from_secs(3);
 /// How long a write waits for its confirmation, and then the read-back
 const CONFIRM_WAIT: Duration = Duration::from_secs(2);
+/// When the first reads show nothing at all (no noise control, battery or
+/// equalizer): the pauses before they are sent again, as headphones may
+/// take a while to settle once connected (about 40 seconds in all). Then
+/// the channel is given up.
+const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
 /// Bytes kept while no packet fits (more: not this protocol)
 const MAX_BUFFER: usize = 1024;
 
@@ -219,6 +239,9 @@ impl Packets {
 enum Read {
     Waiting,
     On(bool),
+    /// Answered with a value other than on or off: the switch is there, its
+    /// state not known
+    Unknown(u8),
     /// An error: the headphones lack it
     Lacks,
 }
@@ -229,6 +252,64 @@ impl Read {
             Read::On(on) => Some(on),
             _ => None,
         }
+    }
+
+    /// The switch answered: it is there, whatever its state
+    fn there(self) -> bool {
+        matches!(self, Read::On(_) | Read::Unknown(_))
+    }
+
+    /// A switch's answer: its value, or the value not known (logged)
+    fn of(payload: &[u8], what: &str) -> Option<Read> {
+        let &value = payload.first()?;
+        Some(match switch(payload) {
+            Some(on) => Read::On(on),
+            None => {
+                tracing::info!("Sennheiser: {what} switch reports value {value}");
+                Read::Unknown(value)
+            }
+        })
+    }
+}
+
+/// What a model's noise control lacks, from the prefix of the model string
+/// the headphones report (a product string, not the name the user gives)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoiseFamily {
+    /// ACCENTUM Plus: no Off
+    AccentumPlus,
+    /// ACCENTUM Wireless: no adaptive noise cancellation
+    AccentumWireless,
+    /// The true wireless earbuds: no adaptive noise cancellation
+    Earbuds,
+    /// MOMENTUM Sport: neither Off nor adaptive
+    Sport,
+}
+
+impl NoiseFamily {
+    /// None: another model (Momentum 4, say), or one not known: nothing
+    /// taken away
+    fn of(name: &str) -> Option<NoiseFamily> {
+        let has = |prefixes: &[&str]| prefixes.iter().any(|p| name.starts_with(p));
+        if has(&["ACPAEBT", "ACP1", "APHRODITE"]) {
+            Some(NoiseFamily::AccentumPlus)
+        } else if has(&["ACAEBT", "AC1", "VENUS"]) {
+            Some(NoiseFamily::AccentumWireless)
+        } else if has(&["ATW1", "MTW3", "MTW4"]) {
+            Some(NoiseFamily::Earbuds)
+        } else if has(&["MSPORT1", "Magnum"]) {
+            Some(NoiseFamily::Sport)
+        } else {
+            None
+        }
+    }
+
+    fn has_off(self) -> bool {
+        !matches!(self, NoiseFamily::AccentumPlus | NoiseFamily::Sport)
+    }
+
+    fn has_adaptive(self) -> bool {
+        self == NoiseFamily::AccentumPlus
     }
 }
 
@@ -445,6 +526,15 @@ enum Stage {
     Ready,
 }
 
+/// Asking again while the first reads showed nothing
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    /// A pause, then the reads again
+    Pause(Instant),
+    /// The reads are out: their answers are waited for
+    Wait(Instant),
+}
+
 /// A write that waits for its confirmation
 #[derive(Debug, Clone, Copy)]
 struct Asked {
@@ -463,7 +553,18 @@ struct Gaia {
     hearing: Read,
     adaptive: Read,
     asked: Option<Asked>,
+    /// Modes refused twice: no longer offered
     refused: Vec<NoiseMode>,
+    /// Modes refused once
+    refused_once: Vec<NoiseMode>,
+    /// While nothing is shown after the first reads: asking again
+    /// ([`SETTLE_AGAIN`])
+    retry: Option<Retry>,
+    rounds: u8,
+    /// Nothing shown through every pause: the session closes the channel
+    wrong_place: bool,
+    /// What the model string says the noise control lacks
+    family: Option<NoiseFamily>,
     eq: Equalizer,
     /// The equalizer's reads: sent once the firmware is known
     eq_probed: bool,
@@ -485,6 +586,11 @@ impl Gaia {
             adaptive: Read::Waiting,
             asked: None,
             refused: Vec::new(),
+            refused_once: Vec::new(),
+            retry: None,
+            rounds: 0,
+            wrong_place: false,
+            family: None,
             eq: Equalizer::default(),
             eq_probed: false,
             eq_asked: None,
@@ -509,30 +615,40 @@ impl Gaia {
     }
 
     fn modes(&self) -> Vec<NoiseMode> {
-        if !matches!(self.anc, Read::On(_)) {
+        if !self.anc.there() {
             return Vec::new();
         }
+        let family = self.family;
         let mut modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation];
-        if matches!(self.hearing, Read::On(_)) {
+        if self.hearing.there() {
             modes.push(NoiseMode::Transparency);
         }
-        if matches!(self.adaptive, Read::On(_)) {
+        // Earbuds report the pairs too, with an adaptive pair they lack
+        if matches!(self.adaptive, Read::On(_)) && family.is_none_or(NoiseFamily::has_adaptive) {
             modes.push(NoiseMode::Adaptive);
+        }
+        if !family.is_none_or(NoiseFamily::has_off) {
+            modes.retain(|&m| m != NoiseMode::Off);
         }
         modes.retain(|m| !self.refused.contains(m));
         modes
     }
 
-    /// The mode the switches make; None: unknown, or both noise
-    /// cancellation and transparency on
+    /// The mode the switches make; None: unknown. Noise cancellation off
+    /// is Off whatever transparency's switch says (transparency is heard
+    /// only with noise cancellation on); on, transparency's switch on is
+    /// Transparency.
     fn mode(&self) -> Option<NoiseMode> {
-        let hearing = self.hearing.on().unwrap_or(false);
-        match self.anc.on()? {
-            true if hearing => None,
-            true if self.adaptive.on() == Some(true) => Some(NoiseMode::Adaptive),
-            true => Some(NoiseMode::NoiseCancellation),
-            false if hearing => Some(NoiseMode::Transparency),
-            false => Some(NoiseMode::Off),
+        if !self.anc.on()? {
+            return Some(NoiseMode::Off);
+        }
+        match self.hearing {
+            Read::On(true) => Some(NoiseMode::Transparency),
+            Read::Unknown(_) => None,
+            _ if self.adaptive.on() == Some(true) && self.family.is_none_or(NoiseFamily::has_adaptive) => {
+                Some(NoiseMode::Adaptive)
+            }
+            _ => Some(NoiseMode::NoiseCancellation),
         }
     }
 
@@ -552,20 +668,22 @@ impl Gaia {
     /// The mode another app's traffic shows: None until the switches it
     /// depends on are known
     fn watched_mode(&self) -> Option<NoiseMode> {
+        // As [`Gaia::mode`]: noise cancellation off is Off
+        if !self.anc.on()? {
+            return Some(NoiseMode::Off);
+        }
         let hearing = match self.hearing {
             Read::On(on) => on,
             Read::Lacks => false,
-            Read::Waiting => return None,
+            Read::Waiting | Read::Unknown(_) => return None,
         };
-        match self.anc.on()? {
-            true if hearing => None,
-            true => match self.adaptive {
-                Read::On(true) => Some(NoiseMode::Adaptive),
-                Read::On(false) | Read::Lacks => Some(NoiseMode::NoiseCancellation),
-                Read::Waiting => None,
-            },
-            false if hearing => Some(NoiseMode::Transparency),
-            false => Some(NoiseMode::Off),
+        if hearing {
+            return Some(NoiseMode::Transparency);
+        }
+        match self.adaptive {
+            Read::On(true) if self.family.is_none_or(NoiseFamily::has_adaptive) => Some(NoiseMode::Adaptive),
+            Read::On(_) | Read::Lacks => Some(NoiseMode::NoiseCancellation),
+            Read::Waiting | Read::Unknown(_) => None,
         }
     }
 
@@ -575,6 +693,8 @@ impl Gaia {
         }
         if self.on_eq_packet(&p) {
             self.eq_start(out, false);
+            // The model string may take modes away
+            self.update();
             return;
         }
         if !self.learn(&p)
@@ -582,8 +702,15 @@ impl Gaia {
             && let Some(a) = self.asked.take()
         {
             let code = p.payload.first().copied().unwrap_or(0);
-            tracing::info!("Sennheiser: {:?} refused (error {code})", a.mode);
-            self.refused.push(a.mode);
+            // A refusal may be of the moment: a mode is no longer offered
+            // only once refused a second time
+            if self.refused_once.contains(&a.mode) {
+                tracing::info!("Sennheiser: {:?} refused again (error {code}), no longer offered", a.mode);
+                self.refused.push(a.mode);
+            } else {
+                tracing::info!("Sennheiser: {:?} refused (error {code})", a.mode);
+                self.refused_once.push(a.mode);
+            }
         }
         if let Stage::Probe(_) = self.stage
             && [self.anc, self.hearing, self.adaptive].iter().all(|r| *r != Read::Waiting)
@@ -604,13 +731,13 @@ impl Gaia {
                 self.status.right = level;
             }
             (ANC_GET, ANSWER | NOTIFICATION) => {
-                if let Some(on) = switch(&p.payload) {
-                    self.anc = Read::On(on);
+                if let Some(r) = Read::of(&p.payload, "noise cancellation") {
+                    self.anc = r;
                 }
             }
             (HEARING_GET, ANSWER | NOTIFICATION) => {
-                if let Some(on) = switch(&p.payload) {
-                    self.hearing = Read::On(on);
+                if let Some(r) = Read::of(&p.payload, "transparency") {
+                    self.hearing = r;
                 }
             }
             (PAIRS_GET, ANSWER | NOTIFICATION) => {
@@ -638,6 +765,43 @@ impl Gaia {
         tracing::info!("Sennheiser: noise control offers {:?}", self.status.noise_modes);
     }
 
+    /// Nothing shown: no noise control, no battery, no equalizer
+    fn idle(&self) -> bool {
+        self.status.noise_modes.is_empty() && self.status.left.is_none() && self.status.eq.is_none()
+    }
+
+    /// The reads' answers were waited for: while nothing is shown, a pause
+    /// before they are sent again, or once the pauses ran out, the channel
+    /// is given up. Late answers are still taken meanwhile.
+    fn settle(&mut self, now: Instant) {
+        self.retry = None;
+        if !self.idle() {
+            return;
+        }
+        match SETTLE_AGAIN.get(usize::from(self.rounds)) {
+            Some(&pause) => {
+                self.rounds += 1;
+                tracing::info!("Sennheiser: nothing answered yet, asking again in {} s", pause.as_secs());
+                self.retry = Some(Retry::Pause(now + pause));
+            }
+            None => {
+                tracing::info!("Sennheiser: nothing answered, no noise control here");
+                self.wrong_place = true;
+            }
+        }
+    }
+
+    /// The first reads again (reads only, never a write)
+    fn read_again(&mut self, now: Instant, out: &mut Out) {
+        self.send(out, BATTERY_GET, &[]);
+        self.read_all(out);
+        if self.eq.firmware.is_none() {
+            self.send(out, FIRMWARE_GET, &[]);
+            self.send(out, MODEL_GET, &[]);
+        }
+        self.retry = Some(Retry::Wait(now + PROBE_WAIT));
+    }
+
     /// Takes what a packet of the headphones reports of the equalizer, the
     /// firmware or the model. False: none of that.
     fn learn_eq(&mut self, p: &Packet) -> bool {
@@ -651,7 +815,12 @@ impl Gaia {
             }
             (MODEL_GET, ANSWER) => {
                 let name = p.payload.split(|&b| b == 0).next().unwrap_or_default();
-                eq.model = Some(std::str::from_utf8(name).ok().and_then(Model::of));
+                let name = std::str::from_utf8(name).ok();
+                eq.model = Some(name.and_then(Model::of));
+                self.family = name.and_then(NoiseFamily::of);
+                if let Some(f) = self.family {
+                    tracing::info!("Sennheiser: noise control of {f:?}");
+                }
             }
             (MODEL_GET, ERROR) => {
                 eq.model.get_or_insert(None);
@@ -792,18 +961,22 @@ impl Protocol for Gaia {
             return;
         }
         let offered = |m| self.status.noise_modes.contains(&m);
-        let anc = matches!(mode, NoiseMode::NoiseCancellation | NoiseMode::Adaptive);
+        // Transparency is heard only with noise cancellation on, and
+        // turning that on ends transparency: noise cancellation first
+        let anc = mode != NoiseMode::Off;
         let hearing = mode == NoiseMode::Transparency;
         let adaptive = mode == NoiseMode::Adaptive;
         let mut writes: Vec<(u16, Vec<u8>)> = Vec::new();
-        // Transparency off first, on last: never both on between
-        if offered(NoiseMode::Transparency) && !hearing && self.hearing.on() != Some(false) {
+        // Off is noise cancellation off alone: transparency's switch keeps
+        // its level for later
+        if offered(NoiseMode::Transparency) && anc && !hearing && self.hearing.on() != Some(false) {
             writes.push((HEARING_SET, vec![0]));
         }
         if self.anc.on() != Some(anc) {
             writes.push((ANC_SET, vec![u8::from(anc)]));
         }
-        if anc && matches!(self.adaptive, Read::On(_)) && self.adaptive.on() != Some(adaptive) {
+        let pairs = matches!(self.adaptive, Read::On(_)) && self.family.is_none_or(NoiseFamily::has_adaptive);
+        if anc && !hearing && pairs && self.adaptive.on() != Some(adaptive) {
             writes.push((PAIRS_SET, vec![ADAPTIVE, u8::from(adaptive)]));
         }
         if hearing && self.hearing.on() != Some(true) {
@@ -822,7 +995,15 @@ impl Protocol for Gaia {
             Stage::Probe(t) => Some(t),
             Stage::Ready => None,
         };
-        [stage, self.asked.map(|a| a.until), self.eq_asked.as_ref().map(|a| a.until)].into_iter().flatten().min()
+        let retry = self.retry.map(|r| match r {
+            Retry::Pause(t) | Retry::Wait(t) => t,
+        });
+        [stage, retry, self.asked.map(|a| a.until), self.eq_asked.as_ref().map(|a| a.until)].into_iter().flatten().min()
+    }
+
+    /// Nothing answered the reads through every pause
+    fn wrong_place(&self) -> bool {
+        self.wrong_place
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -831,6 +1012,21 @@ impl Protocol for Gaia {
         {
             self.decide();
             self.eq_start(out, true);
+            self.settle(now);
+        }
+        match self.retry {
+            Some(Retry::Pause(t)) if now >= t => {
+                if self.idle() {
+                    self.read_again(now, out);
+                } else {
+                    self.retry = None;
+                }
+            }
+            Some(Retry::Wait(t)) if now >= t => {
+                self.eq_start(out, true);
+                self.settle(now);
+            }
+            _ => {}
         }
         if let Some(a) = self.asked
             && now >= a.until
@@ -995,27 +1191,158 @@ mod tests {
         assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
         g.sent.clear();
+        // Was: transparency on alone. Now noise cancellation on first
+        // (transparency is heard only with it), then transparency
         g.set_noise(NoiseMode::Transparency, &mut out);
-        assert_eq!(g.sent[0], hex("FF 03 00 01 04 95 18 04 01"));
-        assert_eq!(g.sent.len(), 4);
+        assert_eq!(g.sent[..2], [hex("FF 03 00 01 04 95 1A 04 01"), hex("FF 03 00 01 04 95 18 04 01")]);
+        assert_eq!(g.sent.len(), 5);
+        // Noise cancellation on alone is not Transparency yet
+        g.received(&hex("FF 03 00 00 04 95 1B 04 FF 03 00 01 04 95 1A 85 01"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert!(g.asked.is_some());
         // Answer, then the transparency notification
         g.received(&hex("FF 03 00 00 04 95 19 04 FF 03 00 01 04 95 18 85 01"), &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
-        // To noise cancellation: transparency off before noise cancellation on
+        assert!(g.asked.is_none());
+        // To noise cancellation: transparency off, noise cancellation on
+        // already
         g.sent.clear();
         g.set_noise(NoiseMode::NoiseCancellation, &mut out);
-        assert_eq!(g.sent[..2], [hex("FF 03 00 01 04 95 18 04 00"), hex("FF 03 00 01 04 95 1A 04 01")]);
+        assert_eq!(g.sent[0], hex("FF 03 00 01 04 95 18 04 00"));
+        assert_eq!(g.sent.len(), 4);
+        // Off: noise cancellation off alone, transparency's switch kept
+        g.received(&hex("FF 03 00 01 04 95 18 85 00"), &mut out);
+        g.sent.clear();
+        g.set_noise(NoiseMode::Off, &mut out);
+        assert_eq!(g.sent[0], hex("FF 03 00 01 04 95 1A 04 00"));
+        assert_eq!(g.sent.len(), 4);
+        // Noise cancellation off with transparency's switch on: Off
+        g.received(&hex("FF 03 00 01 04 95 1A 85 00 FF 03 00 01 04 95 18 85 01"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+    }
+
+    #[test]
+    fn the_model_string_takes_modes_away() {
+        // Momentum 4: nothing taken away
+        let (mut g, mut out) = started();
+        let m4 = "FF 03 00 0D 04 95 13 06 4D 34 41 45 42 54 20 42 6C 61 63 6B 00";
+        g.received(&hex(m4), &mut out);
+        g.received(&hex("FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 05 00"), &mut out);
+        g.received(&hex("FF 03 00 06 04 95 1B 01 01 01 02 00 03 01"), &mut out);
+        assert_eq!(out.status.noise_modes.len(), 4);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        // Earbuds: their constant adaptive pair is no mode
+        for (name, modes) in [
+            ("MTW4", vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]),
+            ("ACPAEBT", vec![NoiseMode::NoiseCancellation, NoiseMode::Transparency, NoiseMode::Adaptive]),
+            ("MSPORT1", vec![NoiseMode::NoiseCancellation, NoiseMode::Transparency]),
+            ("ACAEBT", vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]),
+        ] {
+            let (mut g, mut out) = started();
+            let mut p = hex("FF 03 00 00 04 95 13 06");
+            p.extend(name.as_bytes());
+            p.push(0);
+            p[3] = (p.len() - 8) as u8;
+            g.received(&p, &mut out);
+            g.received(&hex("FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 05 00"), &mut out);
+            g.received(&hex("FF 03 00 06 04 95 1B 01 01 00 02 00 03 01"), &mut out);
+            assert_eq!(out.status.noise_modes, modes, "{name}");
+            let want =
+                if modes.contains(&NoiseMode::Adaptive) { NoiseMode::Adaptive } else { NoiseMode::NoiseCancellation };
+            assert_eq!(out.status.noise, Some(want), "{name}");
+        }
+        assert_eq!(NoiseFamily::of("M4AEBT Black"), None);
+        assert_eq!(NoiseFamily::of("ACP1"), Some(NoiseFamily::AccentumPlus));
+        assert_eq!(NoiseFamily::of("AC1"), Some(NoiseFamily::AccentumWireless));
     }
 
     #[test]
     fn a_refused_write_is_no_longer_offered() {
+        // Was: no longer offered after one refusal. Now after the second.
         let (mut g, mut out) = started();
         g.received(&hex("FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 05 00 FF 03 00 01 04 95 1B 81 05"), &mut out);
         assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]);
         g.set_noise(NoiseMode::Transparency, &mut out);
         g.received(&hex("FF 03 00 01 04 95 19 84 05"), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]);
+        assert!(g.asked.is_none());
+        let n = g.sent.len();
+        g.set_noise(NoiseMode::Transparency, &mut out);
+        assert!(g.sent.len() > n);
+        g.received(&hex("FF 03 00 01 04 95 19 84 05"), &mut out);
         assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
         assert!(g.asked.is_none());
+    }
+
+    #[test]
+    fn a_switch_value_not_known_keeps_the_modes() {
+        let (mut g, mut out) = started();
+        // Noise cancellation answers 2, transparency is lacking
+        g.received(
+            &hex("FF 03 00 01 04 95 1B 05 02 FF 03 00 01 04 95 19 85 05 FF 03 00 02 04 95 1B 01 00 00"),
+            &mut out,
+        );
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
+        assert_eq!(out.status.noise, None);
+        g.received(&hex("FF 03 00 01 04 95 1A 85 01"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // Transparency's switch with a value not known: offered, mode unset
+        // while noise cancellation is on
+        let (mut g, mut out) = started();
+        g.received(
+            &hex("FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 05 07 FF 03 00 02 04 95 1B 01 00 00"),
+            &mut out,
+        );
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]);
+        assert_eq!(out.status.noise, None);
+    }
+
+    #[test]
+    fn nothing_answers_then_the_channel_is_given_up() {
+        let (mut g, mut out) = started();
+        let mut t = Instant::now() + PROBE_WAIT;
+        g.timer(t, &mut out);
+        for pause in SETTLE_AGAIN {
+            assert_eq!(g.deadline(), Some(t + pause));
+            assert!(!g.wrong_place());
+            g.sent.clear();
+            t += pause;
+            g.timer(t, &mut out);
+            // The reads again, never a write or a registration
+            assert_eq!(
+                g.sent,
+                [
+                    hex("FF 03 00 00 04 95 06 03"),
+                    hex("FF 03 00 00 04 95 1A 05"),
+                    hex("FF 03 00 00 04 95 18 05"),
+                    hex("FF 03 00 00 04 95 1A 01"),
+                    hex("FF 03 00 00 04 95 12 01"),
+                    hex("FF 03 00 00 04 95 12 06"),
+                ]
+            );
+            t += PROBE_WAIT;
+            g.timer(t, &mut out);
+        }
+        assert!(g.wrong_place());
+        assert!(g.deadline().is_none());
+        // A late answer in a pause: noise control shows, no more reads
+        let (mut g, mut out) = started();
+        let t = Instant::now() + PROBE_WAIT;
+        g.timer(t, &mut out);
+        g.received(&hex("FF 03 00 01 04 95 1A 85 01"), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        g.sent.clear();
+        g.timer(t + SETTLE_AGAIN[0], &mut out);
+        assert!(g.sent.is_empty());
+        assert!(g.deadline().is_none());
+        assert!(!g.wrong_place());
+        // A battery alone keeps the channel
+        let (mut g, mut out) = started();
+        g.received(&hex("FF 03 00 01 04 95 07 03 2A"), &mut out);
+        g.timer(Instant::now() + PROBE_WAIT, &mut out);
+        assert!(g.deadline().is_none());
+        assert!(!g.wrong_place());
     }
 
     #[test]
@@ -1091,17 +1418,23 @@ mod tests {
     fn watched_transparency_by_notification() {
         let mut g = Gaia::new();
         let mut out = Out::default();
-        // The noise cancellation switch alone: transparency's unknown
+        // Was: Off needed transparency's switch known, transparency on
+        // with noise cancellation off was Transparency and both on no
+        // mode. Now noise cancellation off is Off at once
         watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1B 05 00")]);
-        assert_eq!(out.status.noise, None);
-        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 19 05 00")]);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
-        // Transparency switched on at the headphones
+        // Transparency switched on with noise cancellation off: still Off
         watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 18 85 01")]);
-        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
-        // Both on: no mode of ours
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Both on: Transparency
         watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1A 85 01")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // Noise cancellation on and transparency off: unknown until the
+        // pairs tell whether adaptive is on
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 18 85 00")]);
         assert_eq!(out.status.noise, None);
+        watch(&mut g, &mut out, &[(true, "FF 03 00 02 04 95 1B 01 00 00")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
     }
 
     #[test]
@@ -1110,15 +1443,16 @@ mod tests {
         let mut out = Out::default();
         watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1B 05 00 FF 03 00 01 04 95 19 05 00")]);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
-        // Another vendor, a stray value, an unknown command, a bad checksum
+        // Another vendor, an unknown command, a bad checksum
         let mut bad = hex("FF 03 01 01 04 95 1B 05 01");
         bad.push(0);
-        watch(
-            &mut g,
-            &mut out,
-            &[(true, "FF 03 00 01 00 1D 1B 05 01 FF 03 00 01 04 95 1B 05 07 12 34 FF 03 00 01 04 95 09 00 05")],
-        );
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 00 1D 1B 05 01 12 34 FF 03 00 01 04 95 09 00 05")]);
         g.observe(&bad, true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // A value not known (was: passed over): the mode is not known
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1B 05 07")]);
+        assert_eq!(out.status.noise, None);
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1B 05 00")]);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
         // The app's bytes never count
         watch(&mut g, &mut out, &[(false, "FF 03 00 01 04 95 1B 05 01")]);

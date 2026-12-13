@@ -18,8 +18,12 @@
 //! headphones of the oldest generation need first, all three are read; the
 //! newest generation that answers is the one used, whatever the model. A
 //! read answered with an error is a generation the headphones lack; none
-//! answered: no noise control is offered. A mode whose write is refused is
-//! no longer offered.
+//! answered: no noise control is offered. A mode whose write is refused
+//! twice is no longer offered. When nothing answers the reads in Bose's
+//! form, they are sent again after growing pauses (about 40 seconds in
+//! all); then the channel is given up. An audio mode's result is taken
+//! as the mode only in the shape of its status, one byte; otherwise the
+//! read-back tells.
 //!
 //! Notifications are turned on for the blocks read, so a change made on
 //! the headphones shows. A mode is shown once the headphones report it; a
@@ -112,6 +116,12 @@ const HELLO_WAIT: Duration = Duration::from_secs(1);
 const PROBE_WAIT: Duration = Duration::from_secs(3);
 /// How long a write waits for its confirmation, and then the read-back
 const CONFIRM_WAIT: Duration = Duration::from_secs(2);
+/// When nothing answered the reads in Bose's form: the pauses before they
+/// are sent again, as headphones may take a while to settle once connected
+/// (about 40 seconds in all). Then the place is given up.
+const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
+/// The reads sent: a frame of one of them is an answer in Bose's form
+const READS: [Function; 7] = [VERSION, BATTERY, AUDIO_MODE, CNC, ANR, MULTIPOINT, EQ];
 /// Bytes kept while no frame is whole (more: not this protocol)
 const MAX_BUFFER: usize = 1024;
 
@@ -356,7 +366,18 @@ struct Bmap {
     level: Read,
     generation: Option<Generation>,
     asked: Option<Asked>,
+    /// Modes refused twice: no longer offered
     refused: Vec<NoiseMode>,
+    /// Modes refused once
+    refused_once: Vec<NoiseMode>,
+    /// One of the reads was answered in Bose's form
+    heard: bool,
+    /// Pauses taken while nothing answered ([`SETTLE_AGAIN`])
+    rounds: u8,
+    /// When the reads are sent again
+    again: Option<Instant>,
+    /// Nothing answered through every pause: the session closes the channel
+    wrong_place: bool,
     /// A multipoint write waiting for its confirmation
     mp_asked: Option<Asked<bool>>,
     /// The headphones refused a multipoint write: no longer offered
@@ -385,6 +406,11 @@ impl Bmap {
             generation: None,
             asked: None,
             refused: Vec::new(),
+            refused_once: Vec::new(),
+            heard: false,
+            rounds: 0,
+            again: None,
+            wrong_place: false,
             mp_asked: None,
             mp_refused: false,
             eq_ids: Vec::new(),
@@ -408,10 +434,32 @@ impl Bmap {
         let mut enable = vec![0x01];
         enable.extend(NOTIFY_BLOCKS.to_be_bytes());
         self.send(out, frame(NOTIFICATIONS, SETGET, &enable));
+        self.reads(out);
+    }
+
+    /// The reads of the probe (sent again while nothing answers)
+    fn reads(&mut self, out: &mut Out) {
         for f in [BATTERY, AUDIO_MODE, CNC, ANR, MULTIPOINT, EQ] {
             self.send(out, frame(f, GET, &[]));
         }
         self.stage = Stage::Probe(Instant::now() + PROBE_WAIT);
+    }
+
+    /// The probe's wait ended with nothing of Bose's answered: a pause
+    /// before the reads are sent again, or once the pauses ran out, the
+    /// place is given up
+    fn settle(&mut self, now: Instant) {
+        match SETTLE_AGAIN.get(usize::from(self.rounds)) {
+            Some(&pause) => {
+                self.rounds += 1;
+                tracing::info!("Bose: nothing answered yet, asking again in {} s", pause.as_secs());
+                self.again = Some(now + pause);
+            }
+            None => {
+                tracing::info!("Bose: nothing answers in Bose's form, no noise control here");
+                self.wrong_place = true;
+            }
+        }
     }
 
     /// Chooses the generation: the newest that answered
@@ -538,6 +586,11 @@ impl Bmap {
     }
 
     fn on_frame(&mut self, f: Frame, out: &mut Out) {
+        // An answer in Bose's form to one of the reads sent
+        if READS.contains(&f.function) && matches!(f.operator, STATUS | ERROR | RESULT) {
+            self.heard = true;
+            self.again = None;
+        }
         if f.function == VERSION && matches!(self.stage, Stage::Hello(_)) {
             self.probe(out);
             return;
@@ -552,18 +605,35 @@ impl Bmap {
         }
         match f.operator {
             STATUS if f.function == BATTERY => self.on_battery(&f.payload),
-            // A status, or a write's result: the value in force
-            STATUS | RESULT => {
+            // A status: the value in force
+            STATUS => {
+                if let Some(g) = self.generation.filter(|g| g.function() == f.function)
+                    && g.mode(&f.payload).is_none()
+                {
+                    // The modes stay offered; the one in force is none of them
+                    tracing::info!("Bose: noise control reports {:02X?}, no mode of ours", f.payload);
+                }
                 if let Some(r) = self.read_of(f.function) {
                     *r = Read::Status(f.payload);
                 }
             }
+            // An audio mode start's result: the mode in force only in the
+            // shape of a status (its index alone); else the read-back tells
+            RESULT if f.function == AUDIO_MODE && f.payload.len() == 1 => self.modes = Read::Status(f.payload),
+            RESULT => tracing::info!("Bose: a result of {} bytes, waiting for the read-back", f.payload.len()),
             ERROR => {
                 let code = f.payload.first().copied().unwrap_or(0);
                 let ours = self.generation.is_some_and(|g| g.function() == f.function);
                 if let Some(a) = self.asked.filter(|_| ours) {
-                    tracing::info!("Bose: {:?} refused (error {code})", a.mode);
-                    self.refused.push(a.mode);
+                    // A refusal may be of the moment: no longer offered
+                    // only once refused a second time
+                    if self.refused_once.contains(&a.mode) {
+                        tracing::info!("Bose: {:?} refused again (error {code}), no longer offered", a.mode);
+                        self.refused.push(a.mode);
+                    } else {
+                        tracing::info!("Bose: {:?} refused (error {code})", a.mode);
+                        self.refused_once.push(a.mode);
+                    }
                     self.asked = None;
                 } else if let Some(r) = self.read_of(f.function)
                     && *r == Read::Waiting
@@ -688,17 +758,40 @@ impl Protocol for Bmap {
             Stage::Hello(t) | Stage::Probe(t) => Some(t),
             Stage::Ready => None,
         };
-        [stage, self.asked.map(|a| a.until), self.mp_asked.map(|a| a.until), self.eq_asked.as_ref().map(|a| a.until)]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            stage,
+            self.again,
+            self.asked.map(|a| a.until),
+            self.mp_asked.map(|a| a.until),
+            self.eq_asked.as_ref().map(|a| a.until),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Neither the version read nor any other read was answered in Bose's
+    /// form, through every pause
+    fn wrong_place(&self) -> bool {
+        self.wrong_place
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
         match self.stage {
             Stage::Hello(t) if now >= t => self.probe(out),
-            Stage::Probe(t) if now >= t => self.decide(),
+            Stage::Probe(t) if now >= t => {
+                self.decide();
+                if !self.heard {
+                    self.settle(now);
+                }
+            }
             _ => {}
+        }
+        if self.again.is_some_and(|t| now >= t) {
+            self.again = None;
+            // Reads only: the version first, as the oldest headphones need it
+            self.send(out, frame(VERSION, GET, &[]));
+            self.reads(out);
         }
         if let Some(a) = self.asked
             && now >= a.until
@@ -883,6 +976,11 @@ mod tests {
     fn a_refused_write_is_no_longer_offered() {
         let (mut b, mut out) = probed();
         b.received(&hex("1F 03 03 01 00 01 05 04 01 03 01 06 04 01 04"), &mut out);
+        // Was: no longer offered after one refusal. Now after the second.
+        b.set_noise(NoiseMode::Transparency, &mut out);
+        b.received(&hex("1F 03 04 01 05"), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::NoiseCancellation, NoiseMode::Transparency]);
+        assert!(b.asked.is_none());
         b.set_noise(NoiseMode::Transparency, &mut out);
         b.received(&hex("1F 03 04 01 05"), &mut out);
         assert_eq!(out.status.noise_modes, [NoiseMode::NoiseCancellation]);
@@ -892,6 +990,61 @@ mod tests {
         let n = b.sent.len();
         b.set_noise(NoiseMode::Transparency, &mut out);
         assert_eq!(b.sent.len(), n);
+    }
+
+    #[test]
+    fn a_start_result_only_in_the_status_shape() {
+        let (mut b, mut out) = probed();
+        b.received(&hex("1F 03 03 01 01 01 05 04 01 03 01 06 04 01 04"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // Was: any result taken as the mode. Another shape: not taken
+        b.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        b.received(&hex("1F 03 06 02 00 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        assert!(b.asked.is_some());
+        b.received(&hex("1F 03 06 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // The index alone: taken
+        b.received(&hex("1F 03 06 01 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert!(b.asked.is_none());
+        // A result of another function never sets a mode
+        let (mut b, mut out) = probed();
+        b.received(&hex("1F 03 04 01 03 01 05 04 01 04 01 06 03 02 01 0B"), &mut out);
+        b.received(&hex("01 06 06 01 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+    }
+
+    #[test]
+    fn nothing_in_bose_form_gives_the_place_up() {
+        let mut b = Bmap::new();
+        let mut out = Out::default();
+        b.start(&mut out);
+        b.timer(Instant::now() + HELLO_WAIT, &mut out);
+        let mut t = Instant::now() + HELLO_WAIT + PROBE_WAIT;
+        b.timer(t, &mut out);
+        for pause in SETTLE_AGAIN {
+            assert_eq!(b.deadline(), Some(t + pause));
+            assert!(!b.wrong_place());
+            b.sent.clear();
+            t += pause;
+            b.timer(t, &mut out);
+            // Reads only: no second notification write
+            assert_eq!(b.sent.len(), 7);
+            assert!(b.sent.iter().all(|f| f[2] == GET));
+            t += PROBE_WAIT;
+            b.timer(t, &mut out);
+        }
+        assert!(b.wrong_place());
+        assert_eq!(b.deadline(), None);
+        // An error answer is Bose's form: the place is kept
+        let mut b = Bmap::new();
+        b.start(&mut out);
+        b.timer(Instant::now() + HELLO_WAIT, &mut out);
+        b.received(&hex("1F 03 04 01 03"), &mut out);
+        b.timer(Instant::now() + HELLO_WAIT + PROBE_WAIT, &mut out);
+        assert!(!b.wrong_place());
+        assert_eq!(b.deadline(), None);
     }
 
     #[test]
