@@ -58,7 +58,7 @@ use le_audio::defs::{
     UUID_CHR_TMAP_ROLE, UUID_CHR_UGG_FEATURES, UUID_CHR_UGT_FEATURES, UUID_SERVICE_GMAS, UUID_SERVICE_TMAS,
 };
 use le_audio::plan::DuplexSinks;
-use le_audio::presets::low_latency_first;
+use le_audio::presets::{low_latency_first, short_frames_first};
 
 use super::super::core::{LeCtx, LeDone};
 use super::super::gatt_server::{ATT_PROPERTY_READ, ATT_SECURITY_NONE, AttRead, AttUuid, GattServerBuilder};
@@ -198,6 +198,14 @@ fn gmap_preset_order(current: &[String]) -> Vec<String> {
         }
     }
     order
+}
+
+/// LC3 LL for a group that is not all UGTs with the Sink feature: whether
+/// the 48 kHz 7.5 ms BAP presets go ahead of 48_6_1 ([`short_frames_first`]).
+/// Not with the microphone (the sinks follow it, or play with the Game
+/// context next to it, as before), and not after a stream with them failed.
+fn short_frames_open(request: &LeStreamRequest) -> bool {
+    !request.conversational && !request.short_frames_refused
 }
 
 /// The GMAP microphone presets first, then the request's own ones
@@ -608,8 +616,12 @@ impl LeGroupHooks for TmapGmapHooks {
         tracing::debug!("LE Audio: GMAP: device roles {infos:?}");
         if let Some(why) = low_latency_refusal(&infos) {
             // Still low latency, the BAP way: every BAP sink takes the "_1"
-            // presets (issue #86: EarFun earbuds have no GMAP role)
-            request.preset_order = low_latency_first(&request.preset_order);
+            // presets (issue #86: EarFun earbuds have no GMAP role), 7.5 ms
+            // frames first where the sink PAC records allow them (#828)
+            let ll = low_latency_first(&request.preset_order);
+            let short = short_frames_open(request);
+            request.preset_order = if short { short_frames_first(&ll) } else { ll };
+            request.short_frames_first = short;
             // LC3 LL with the microphone can use Game playback on sinks
             // that advertise the context without a GMAP role (issue #743:
             // without a rate chosen for the microphone too, the Codecs
@@ -783,6 +795,13 @@ mod tests {
         // Every GMAP preset exists in the built-in table
         let table = le_audio::presets::PresetTable::new();
         assert!(GMAP_PRESET_ORDER.iter().all(|n| table.find(n).is_some()));
+    }
+
+    #[test]
+    fn short_frames_only_without_the_microphone_and_until_refused() {
+        assert!(short_frames_open(&LeStreamRequest::default()));
+        assert!(!short_frames_open(&LeStreamRequest { conversational: true, ..LeStreamRequest::default() }));
+        assert!(!short_frames_open(&LeStreamRequest { short_frames_refused: true, ..LeStreamRequest::default() }));
     }
 
     #[test]

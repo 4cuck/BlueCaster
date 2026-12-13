@@ -613,6 +613,12 @@ pub fn duplex_failed_line(why: &str) -> String {
     format!("the stream with the Game context next to the microphone failed ({why}): trying the usual configuration")
 }
 
+/// The log line of a stream that failed with LC3 LL's 7.5 ms presets put
+/// first (BtHost::le_short_frames_failed), before 10 ms frames are tried
+pub fn short_frames_failed_line(why: &str) -> String {
+    format!("the stream with 7.5 ms frames failed ({why}): trying 10 ms frames first")
+}
+
 /// The log line of a stream that failed with a device's channels over two
 /// CIS (BtHost::le_split_failed), before it is tried over one
 pub fn split_failed_line(why: &str) -> String {
@@ -943,6 +949,9 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     // adapter: 48_5_1 + 32_1_1 over 2 CIS, Create CIS 0x0D with either
     // context, where 32_2_2 + 32_2_2 streams)
     let profile_refused = std::cell::Cell::new(false);
+    // A stream with LC3 LL's 7.5 ms presets first failed (headphones
+    // without a GMAP role, issue #828): 48_6_1 first from then on
+    let short_frames_refused = std::cell::Cell::new(false);
     // The stream that plays has the Game context next to the microphone
     // (duplex sinks planned): watched for a silent microphone
     let duplex_live = std::cell::Cell::new(false);
@@ -958,6 +967,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         r.conversational = mic;
         r.duplex_refused = duplex_refused.get();
         r.one_cis_per_device = one_cis.get();
+        r.short_frames_refused = short_frames_refused.get();
         r
     };
     host.le_set_low_latency(low_latency);
@@ -1019,6 +1029,19 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             host.le_stop_stream();
             duplex_refused.set(true);
             asked = ask(true);
+            ids = new_link(ids)?;
+            r = host.le_start_stream(ids.clone(), asked.clone(), &le_silence_set);
+        }
+        // LC3 LL's 7.5 ms presets failed: 10 ms frames first
+        if let Err(e) = &r
+            && host.le_short_frames_failed()
+            && how != SetUp::Rejoin
+            && !stopped()
+        {
+            tracing::warn!("LE Audio: {}", short_frames_failed_line(e));
+            host.le_stop_stream();
+            short_frames_refused.set(true);
+            asked = ask(asked.conversational);
             ids = new_link(ids)?;
             r = host.le_start_stream(ids.clone(), asked.clone(), &le_silence_set);
         }
@@ -1097,6 +1120,16 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             host.le_stop_stream();
             duplex_refused.set(true);
             asked = ask(true);
+            r = host.le_start_stream(ids.clone(), asked.clone(), &le_silence_set);
+        }
+        if let Err(e) = &r
+            && host.le_short_frames_failed()
+            && !stopped()
+        {
+            tracing::warn!("LE Audio: {}", short_frames_failed_line(e));
+            host.le_stop_stream();
+            short_frames_refused.set(true);
+            asked = ask(asked.conversational);
             r = host.le_start_stream(ids.clone(), asked.clone(), &le_silence_set);
         }
         if let Err(e) = &r

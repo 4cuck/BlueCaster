@@ -20,7 +20,9 @@ Error (0x0E) in QoS Configured, as Pixel Buds Pro 2 did while their classic
 link was up: the CIG is set but no CIS was ever created.
 --reject-game-enable: only an Enable with the Game context is rejected that
 way (a headset that has Game available but does not take it next to its
-microphone). --game-codec: a second sink PAC record, Game Mode's vendor
+microphone). --reject-7500-enable: only an Enable of an ASE configured
+with 7.5 ms frames is rejected that way (a headset whose PAC records list
+7.5 ms but that does not stream it). --game-codec: a second sink PAC record, Game Mode's vendor
 codec (FF 0A00 0200: 48 kHz, the sink's channel counts, 20-500 octets,
 preferred context Game) as gaming headsets (MR268) list it; BlueCaster
 built with the le-game-codec feature streams it with --le-game-mode.
@@ -64,6 +66,8 @@ def add_arguments(parser):
                         help='reject every Enable with Unspecified Error (0x0E)')
     parser.add_argument('--reject-game-enable', action='store_true',
                         help='reject an Enable with the Game context with Unspecified Error (0x0E)')
+    parser.add_argument('--reject-7500-enable', action='store_true',
+                        help='reject an Enable of an ASE with 7.5 ms frames with Unspecified Error (0x0E)')
     parser.add_argument('--game-codec', action='store_true',
                         help="also list Game Mode's vendor codec (FF 0A00 0200) in the sink PACs")
 
@@ -156,6 +160,15 @@ def reject_game_enable(sink, ase, enable, metadata):
     return enable(metadata)
 
 
+def reject_7500_enable(sink, ase, enable, metadata):
+    """--reject-7500-enable: Enable of an ASE with 7.5 ms frames refused"""
+    duration = getattr(getattr(ase, 'codec_specific_configuration', None), 'frame_duration', None)
+    if duration is not None and duration.us == 7500:
+        log.info('%s: rejecting Enable of ASE %d with 7.5 ms frames (--reject-7500-enable)', sink.name, ase.ase_id)
+        return (AseResponseCode.UNSPECIFIED_ERROR, AseReasonCode.NONE)
+    return enable(metadata)
+
+
 def configure_sink(sink, args):
     device = sink.device
     record = PacRecord(
@@ -212,6 +225,9 @@ def configure_sink(sink, args):
             ase.on_enable = lambda metadata, ase=ase: reject_enable(sink, ase)
         elif getattr(args, 'reject_game_enable', False):
             ase.on_enable = lambda metadata, ase=ase, enable=ase.on_enable: reject_game_enable(
+                sink, ase, enable, metadata)
+        elif getattr(args, 'reject_7500_enable', False):
+            ase.on_enable = lambda metadata, ase=ase, enable=ase.on_enable: reject_7500_enable(
                 sink, ase, enable, metadata)
 
     # ASCS: general announcement, available sink contexts, no metadata;

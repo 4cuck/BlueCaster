@@ -427,6 +427,7 @@ impl BtHost {
         self.le.stream_lost.store(false, Ordering::Release);
         self.le.duplex_failed.store(false, Ordering::Release);
         self.le.split_failed.store(false, Ordering::Release);
+        self.le.short_frames_failed.store(false, Ordering::Release);
         self.le.set_members_missing.store(0, Ordering::Release);
         self.le.stream_dropped.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let hooks = self.le.hooks();
@@ -462,6 +463,7 @@ impl BtHost {
         };
 
         let duplex = request.planned_duplex(&plan);
+        let short_frames = request.short_frames_first && plan.preset.frame_us == 7500;
         // Two CIS to one device: would one do? (asked now, as a failed
         // start may take the link with it)
         let split = plan.splits_a_device() && !request.one_cis_per_device && {
@@ -545,6 +547,7 @@ impl BtHost {
             tracing::error!("LE Audio: stream setup failed: {reason}");
             self.le.duplex_failed.store(duplex, Ordering::Release);
             self.le.split_failed.store(split, Ordering::Release);
+            self.le.short_frames_failed.store(short_frames, Ordering::Release);
             self.le_stop_stream();
             return Err(reason);
         }
@@ -736,6 +739,13 @@ impl BtHost {
     /// `one_cis_per_device` is worth another try
     pub fn le_split_failed(&self) -> bool {
         self.le.split_failed.load(Ordering::Acquire)
+    }
+
+    /// The last le_start_stream failed with a 7.5 ms preset that LC3 LL put
+    /// first (LeStreamRequest::short_frames_first): the same request with
+    /// `short_frames_refused` is worth another try
+    pub fn le_short_frames_failed(&self) -> bool {
+        self.le.short_frames_failed.load(Ordering::Acquire)
     }
 
     /// Devices of the running stream that went away while the others play
