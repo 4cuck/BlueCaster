@@ -592,13 +592,14 @@ impl RenderOnce for WrapTabs {
         // Wrapped, the tabs take the whole width they may have: measured by
         // their own width, the rows would keep the width they wrapped at and
         // never join again when the window grows
-        base.w_full().child(match look {
-            TabsLook::Segmented => tabs.into_any_element(),
-            TabsLook::Underline => div().border_b_1().border_color(border).child(tabs).into_any_element(),
-        })
-        .child(measure)
-        .on_prepaint(record_width)
-        .into_any_element()
+        base.w_full()
+            .child(match look {
+                TabsLook::Segmented => tabs.into_any_element(),
+                TabsLook::Underline => div().border_b_1().border_color(border).child(tabs).into_any_element(),
+            })
+            .child(measure)
+            .on_prepaint(record_width)
+            .into_any_element()
     }
 }
 
