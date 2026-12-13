@@ -34,12 +34,24 @@ pub(super) struct Channel<'a> {
 
 impl<'a> Channel<'a> {
     pub(super) fn open(host: &'a BtHost, addr: [u8; 6], vendor: &'static str, places: &[Place]) -> Option<Channel<'a>> {
+        Channel::open_from(host, addr, vendor, places).map(|(_, c)| c)
+    }
+
+    /// As [`Channel::open`], with the index into `places` of the place that
+    /// opened: a caller that finds nothing of its own there tries the places
+    /// after it
+    pub(super) fn open_from(
+        host: &'a BtHost,
+        addr: [u8; 6],
+        vendor: &'static str,
+        places: &[Place],
+    ) -> Option<(usize, Channel<'a>)> {
         let (tx, events) = mpsc::channel();
-        let id = open_id(host, addr, vendor, places, false, || {
+        let (at, id) = open_at(host, addr, vendor, places, false, || {
             let tx = tx.clone();
             Box::new(move |_, event| tx.send(event).is_ok())
         })?;
-        Some(Channel { host, id, events, vendor, closed: false })
+        Some((at, Channel { host, id, events, vendor, closed: false }))
     }
 
     /// False: not sent, and the channel counts as closed
@@ -73,19 +85,21 @@ impl<'a> Channel<'a> {
 }
 
 /// Opens the channel at the first place that has one; its events go to the
-/// sink `sink` makes. The channel's id; None: no channel (logged).
+/// sink `sink` makes. The index into `places` of the place that opened, and
+/// the channel's id; None: no channel (logged).
 /// `refused_ends`: a refused open tries no further place (the service may
 /// be another app's at the moment: never open a second one beside it).
-pub(super) fn open_id(
+pub(super) fn open_at(
     host: &BtHost,
     addr: [u8; 6],
     vendor: &'static str,
     places: &[Place],
     refused_ends: bool,
     sink: impl Fn() -> RfcommSink,
-) -> Option<u32> {
+) -> Option<(usize, u32)> {
     let mut opened = Err(RfcommError::ServiceNotFound);
-    for place in places {
+    let mut at = 0;
+    for (i, place) in places.iter().enumerate() {
         let go_on = match opened {
             Err(RfcommError::ServiceNotFound) => true,
             Err(RfcommError::Refused(_)) => !refused_ends,
@@ -94,6 +108,7 @@ pub(super) fn open_id(
         if !go_on {
             break;
         }
+        at = i;
         opened = match *place {
             Place::Service(uuid) => {
                 let Some(uuid) = bt_host::parse_uuid(uuid) else { continue };
@@ -108,7 +123,7 @@ pub(super) fn open_id(
             tracing::info!("{vendor}: no control channel ({e:?}), the earbuds' mode stays as it is");
         })
         .ok()
-        .map(|o: RfcommOpened| o.id)
+        .map(|o: RfcommOpened| (at, o.id))
 }
 
 impl Drop for Channel<'_> {

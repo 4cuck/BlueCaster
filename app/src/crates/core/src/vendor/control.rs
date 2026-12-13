@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use bt_host::{BtHost, RfcommEvent};
 use ipc::{BudsStatus, NoiseMode};
 
-use super::channel::{Place, open_id};
+use super::channel::{Place, open_at};
 use crate::service::ServiceEvent;
 
 /// From the stream's start to the channel's open: the earbuds settle first
@@ -23,6 +23,9 @@ const OPEN_DELAY: Duration = Duration::from_secs(2);
 /// Between tries to open the channel
 const RETRY_GAP: Duration = Duration::from_secs(3);
 const MAX_OPENS: u32 = 3;
+/// From closing a channel where nothing of the protocol answers to opening
+/// the next place
+const NEXT_PLACE_GAP: Duration = Duration::from_secs(1);
 /// A wait with nothing due
 const IDLE: Duration = Duration::from_secs(3600);
 
@@ -97,6 +100,12 @@ pub trait Protocol: Send {
     /// request alone; frames it cannot place (another service, a protocol
     /// state it did not see) leave the status as it is.
     fn observe(&mut self, _data: &[u8], _from_earbuds: bool, _out: &mut Out) {}
+    /// Nothing of this protocol answers on the channel (another service at
+    /// that place, or no answer to what identifies the earbuds): the session
+    /// closes the channel and tries the places after it, each once
+    fn wrong_place(&self) -> bool {
+        false
+    }
 }
 
 /// The earbuds' state as another app's traffic with them shows it
@@ -295,6 +304,49 @@ impl Drop for Session {
     }
 }
 
+/// Which of a stream's places are left to open, and how many opens were made
+#[derive(Default)]
+struct Tries {
+    /// The first place still tried; the places before it had nothing of the
+    /// protocol, or no service
+    first: usize,
+    /// The place open now, or opened last
+    at: usize,
+    opens: u32,
+}
+
+impl Tries {
+    /// An open is due: the index of the first place to try. None once
+    /// every place had nothing of the protocol.
+    fn begin(&mut self, count: usize) -> Option<usize> {
+        if self.first > 0 && self.first >= count {
+            return None;
+        }
+        self.opens += 1;
+        Some(self.first)
+    }
+
+    /// The open made from [`Tries::begin`] succeeded at the `at`-th place
+    /// tried
+    fn opened(&mut self, at: usize) {
+        self.at = self.first + at;
+    }
+
+    /// Another open may follow a failed one or a closed channel
+    fn again(&self) -> bool {
+        self.opens < MAX_OPENS
+    }
+
+    /// Nothing of the protocol answered at the place open: the places after
+    /// it are tried, each once. Such an open counts against no limit (the
+    /// places run out). False: no place is left.
+    fn wrong_place(&mut self, count: usize) -> bool {
+        self.first = self.at + 1;
+        self.opens = self.opens.saturating_sub(1);
+        self.first < count
+    }
+}
+
 /// Sends what a protocol call asked for; false: a send failed
 fn flush(host: &BtHost, id: u32, out: &mut Out) -> bool {
     std::mem::take(&mut out.frames).into_iter().all(|frame| host.rfcomm_send(id, frame).wait().is_ok())
@@ -311,7 +363,7 @@ fn run(
 ) {
     // Waits before it opens: the earbuds settle once the stream started
     let mut next_open = Some(Instant::now() + OPEN_DELAY);
-    let mut opens = 0u32;
+    let mut tries = Tries::default();
     let mut channel: Option<u32> = None;
     let mut protocol: Option<Box<dyn Protocol>> = None;
     let mut out = Out::default();
@@ -334,18 +386,19 @@ fn run(
             && let Some(at) = next_open
             && now >= at
         {
-            opens += 1;
             next_open = None;
             let places = places.get_or_insert_with(|| (control.places)(host, device));
             let mut fresh = (control.protocol)(places);
             name = fresh.name();
+            let Some(first) = tries.begin(places.len()) else { break };
             let sink = || -> bt_host::RfcommSink {
                 let tx = tx.clone();
                 Box::new(move |id, e| tx.send(Msg::Channel(id, e)).is_ok())
             };
-            match open_id(host, device, name, places, true, sink) {
-                Some(id) => {
-                    tracing::info!("{name}: control channel open for noise control");
+            match open_at(host, device, name, &places[first..], true, sink) {
+                Some((at, id)) => {
+                    tries.opened(at);
+                    tracing::info!("{name}: control channel open for noise control ({:?})", places[tries.at]);
                     out = Out::default();
                     fresh.start(&mut out);
                     if flush(host, id, &mut out) {
@@ -354,12 +407,12 @@ fn run(
                     } else {
                         tracing::info!("{name}: control channel lost at once");
                         let _ = host.rfcomm_close(id).wait();
-                        if opens < MAX_OPENS {
+                        if tries.again() {
                             next_open = Some(Instant::now() + RETRY_GAP);
                         }
                     }
                 }
-                None if opens < MAX_OPENS => next_open = Some(Instant::now() + RETRY_GAP),
+                None if tries.again() => next_open = Some(Instant::now() + RETRY_GAP),
                 None => break,
             }
         }
@@ -372,6 +425,20 @@ fn run(
                 break;
             }
             publish(Some(out.status.clone()), &mut sent);
+        }
+        if let (Some(id), Some(p)) = (channel, protocol.as_ref())
+            && p.wrong_place()
+        {
+            let _ = host.rfcomm_close(id).wait();
+            channel = None;
+            protocol = None;
+            publish(None, &mut sent);
+            if !tries.wrong_place(places.as_ref().map_or(0, Vec::len)) {
+                tracing::info!("{name}: nothing answers at this place, and no other place is left");
+                break;
+            }
+            tracing::info!("{name}: nothing answers at this place, trying the next one");
+            next_open = Some(Instant::now() + NEXT_PLACE_GAP);
         }
 
         let wake = [next_open.filter(|_| channel.is_none()), protocol.as_ref().and_then(|p| p.deadline())]
@@ -429,7 +496,7 @@ fn run(
                 channel = None;
                 protocol = None;
                 publish(None, &mut sent);
-                if opens < MAX_OPENS {
+                if tries.again() {
                     next_open = Some(Instant::now() + RETRY_GAP);
                 } else {
                     break;
@@ -461,5 +528,47 @@ mod tests {
         assert_eq!(toggled_noise_mode(&modes, Some(Off), Adaptive), None);
         // No Off offered: the key keeps its mode
         assert_eq!(toggled_noise_mode(&[Anc, Transparency], Some(Anc), Anc), Some(Anc));
+    }
+
+    #[test]
+    fn a_place_where_nothing_answers_moves_on_to_the_next() {
+        // Three places; the first opens, nothing of the protocol there
+        let mut t = Tries::default();
+        assert_eq!(t.begin(3), Some(0));
+        t.opened(0);
+        assert!(t.wrong_place(3));
+        // The next open starts after it; the second place has no service,
+        // the third opens (the second of the places tried)
+        assert_eq!(t.begin(3), Some(1));
+        t.opened(1);
+        assert_eq!(t.at, 2);
+        // Closed by the earbuds: opened again at the same place
+        assert!(t.again());
+        assert_eq!(t.begin(3), Some(1));
+        t.opened(1);
+        // Nothing there either: no place left, no further open
+        assert!(!t.wrong_place(3));
+        assert_eq!(t.begin(3), None);
+    }
+
+    #[test]
+    fn opens_stay_limited_and_a_moved_on_open_counts_against_nothing() {
+        // Opens that fail or close: three at most, as before
+        let mut t = Tries::default();
+        for _ in 0..MAX_OPENS {
+            assert_eq!(t.begin(3), Some(0));
+        }
+        assert!(!t.again());
+        // A wrong place gives its open back: every place gets its try
+        let mut t = Tries::default();
+        for place in 0..3 {
+            assert_eq!(t.begin(3), Some(place));
+            t.opened(0);
+            assert!(t.again());
+            assert_eq!(t.wrong_place(3), place < 2);
+        }
+        // No places at all: opens are tried as before (each logs no channel)
+        let mut t = Tries::default();
+        assert_eq!(t.begin(0), Some(0));
     }
 }
