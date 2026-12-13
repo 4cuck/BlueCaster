@@ -34,6 +34,11 @@
 //! offered until the earbuds report a mode. A write's acknowledgement only
 //! means it arrived, so the mode is read back before it is shown.
 //!
+//! While another app controls the earbuds over a channel of its own, its
+//! traffic is only watched ([`Protocol::observe`]): the mode and the
+//! batteries come from what the earbuds answer or report. A mode write they
+//! take leaves the mode unknown until they report the new one.
+//!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -722,6 +727,29 @@ impl Protocol for Noise {
         }
         self.send_next(out);
     }
+
+    /// The earbuds' answers and reports only: the app's requests tell
+    /// nothing the earbuds do not report themselves
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for f in self.frames.feed(data) {
+            let accepted = f.status() == 0;
+            match received_command(f.command) {
+                c if c == answer_to(BATTERY_READ) && accepted => self.on_battery(&f.payload, out),
+                BATTERY_PUSH => self.on_battery(&f.payload, out),
+                c if (c == answer_to(NOISE_READ) && accepted) || c == NOISE_PUSH => {
+                    if let Some(mode) = noise_reported(&f.payload) {
+                        out.status.noise = Some(mode);
+                    }
+                }
+                // Taken in, not yet applied: the new mode is shown once reported
+                c if c == answer_to(NOISE_WRITE) && accepted => out.status.noise = None,
+                _ => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -978,6 +1006,86 @@ mod tests {
         assert_eq!(sent.len(), 6);
         assert_eq!(sent[5], frame(NOISE_READ, 6, &[]));
         assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status, BudsStatus::default());
+    }
+
+    /// An answer that refuses (status 1)
+    fn refusal(command: u16, seq: u8, payload: &[u8]) -> Vec<u8> {
+        let mut f = answer(command, seq, payload);
+        f[1] |= 0x01;
+        f.truncate(f.len() - 2);
+        f.extend(crc16(&f).to_le_bytes());
+        f
+    }
+
+    #[test]
+    fn another_apps_traffic_is_watched() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        // The app's requests, in pieces, between pieces of the earbuds'
+        // answers: neither direction disturbs the other
+        let app = [frame(BATTERY_READ, 1, &[]), frame(NOISE_READ, 2, NOISE_READ_APP)].concat();
+        let earbuds =
+            [answer(0x4007, 1, &hex("03 02 E4 03 64 04 32")), hex("55 60 01 1E 40 06 00 0C 01 07 00 02 04 00 10 7A")]
+                .concat();
+        for (a, e) in app.chunks(5).zip(earbuds.chunks(4)) {
+            p.observe(a, false, &mut out);
+            p.observe(e, true, &mut out);
+        }
+        for e in earbuds.chunks(4).skip(app.chunks(5).len()) {
+            p.observe(e, true, &mut out);
+        }
+        assert_eq!(out.status.left, Some(BudBattery { percent: 100, charging: true }));
+        assert_eq!(out.status.case, Some(BudBattery { percent: 50, charging: false }));
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // The app's write alone changes nothing; its acknowledgement leaves
+        // the mode unknown, the report brings it
+        p.observe(&frame(NOISE_WRITE, 3, &[0x01, ANC_HIGH, 0x00]), false, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        p.observe(&refusal(0x700F, 3, &[]), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        p.observe(&answer(0x700F, 3, &[]), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        p.observe(&answer(0x401E, 4, &hex("01 01 00 02 01 00")), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // Changed on the earbuds: a report without a CRC, and one with
+        // bit 15 cleared
+        p.observe(&hex("55 00 01 03 E0 03 00 00 01 04 00"), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        p.observe(&answer(0x6003, 5, &hex("01 05 00")), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // A battery report on its own
+        p.observe(&answer(BATTERY_PUSH, 6, &hex("01 03 21")), true, &mut out);
+        assert_eq!(out.status.right, Some(BudBattery { percent: 33, charging: false }));
+        // Nothing is ever sent, nothing offered
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn watching_ignores_what_it_cannot_place() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.observe(&hex("55 60 01 1E 40 06 00 0C 01 07 00 02 04 00 10 7A"), true, &mut out);
+        let before = out.status.clone();
+        // A noise answer as the app's: a request is never a report
+        p.observe(&answer(0x401E, 1, &hex("01 01 00")), false, &mut out);
+        // A refused read, a wrong CRC, a mode not known, another command,
+        // garbage
+        p.observe(&refusal(0x401E, 2, &hex("01 05 00")), true, &mut out);
+        let mut bad = answer(0x401E, 3, &hex("01 05 00"));
+        *bad.last_mut().unwrap() ^= 0xFF;
+        p.observe(&bad, true, &mut out);
+        p.observe(&answer(0x401E, 4, &hex("01 09 00")), true, &mut out);
+        p.observe(&answer(0x4029, 5, &[LDAC]), true, &mut out);
+        p.observe(&hex("55 55 FF 00 13 37 01 02 03 55"), true, &mut out);
+        p.observe(&(0..=255u8).collect::<Vec<_>>(), true, &mut out);
+        assert_eq!(out.status, before);
+        // Nothing reported: nothing known
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.observe(&frame(NOISE_READ, 1, NOISE_READ_APP), false, &mut out);
+        p.observe(&frame(NOISE_WRITE, 2, &[0x01, OFF, 0x00]), false, &mut out);
         assert_eq!(out.status, BudsStatus::default());
     }
 }

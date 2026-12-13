@@ -38,6 +38,12 @@
 //! cancelling is on, so that comes first. A write the earbuds never
 //! acknowledge is not offered again.
 //!
+//! While another app controls the earbuds over a channel of its own, its
+//! traffic is only watched ([`Protocol::observe`]): the mode comes from the
+//! sound mode the earbuds report, for the models whose layout is known. A
+//! sound mode write they acknowledge leaves the mode unknown until they
+//! report it.
+//!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -664,6 +670,26 @@ impl Protocol for Noise {
             self.update_modes(out);
         }
     }
+
+    /// The earbuds' packets only: the app's requests tell nothing the
+    /// earbuds do not report themselves
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for p in self.packets.feed(data) {
+            match p.command {
+                NOISE_READ => {
+                    if let Some(mode) = self.layout.and_then(|l| l.mode(&p.body)) {
+                        out.status.noise = Some(mode);
+                    }
+                }
+                // A write taken: the new mode is shown once reported
+                NOISE_WRITE => out.status.noise = None,
+                _ => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -897,5 +923,70 @@ mod tests {
         p.received(&report("00 30 00 01 00 03"), &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
         assert_eq!(out.status.noise_modes.len(), 4);
+    }
+
+    #[test]
+    fn another_apps_traffic_is_watched() {
+        let mut p = Noise::new(Some(0xB3947));
+        let mut out = Out::default();
+        // The app's requests, in pieces, between pieces of the earbuds'
+        // answers: neither direction disturbs the other
+        let app = [packet([0x01, 0x03], &[]), packet(NOISE_READ, &[])].concat();
+        let earbuds = [hex("09 ff 00 00 01 01 03 0c 00 03 04 20"), report("01 50 01 00 01 01 03")].concat();
+        let mut pieces = earbuds.chunks(3);
+        for a in app.chunks(4) {
+            p.observe(a, false, &mut out);
+            if let Some(e) = pieces.next() {
+                p.observe(e, true, &mut out);
+            }
+        }
+        for e in pieces {
+            p.observe(e, true, &mut out);
+        }
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // The app's write alone changes nothing; its acknowledgement leaves
+        // the mode unknown, the report brings it
+        p.observe(&packet(NOISE_WRITE, &hex("00 50 01 01 01 01 03")), false, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        p.observe(&hex(ACK), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        p.observe(&report("00 50 01 01 01 01 03"), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        // Changed on the earbuds
+        p.observe(&report("02 50 01 01 01 01 03"), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+        // The older layout's report of the sheet, to Space 2
+        let mut p = Noise::new(Some(0xD1402));
+        p.observe(&report("00 3f ff 00 00 01"), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+    }
+
+    #[test]
+    fn watching_ignores_what_it_cannot_place() {
+        // A model whose layout is not known, or none: nothing shown
+        for model in [Some(0xB3936), None] {
+            let mut p = Noise::new(model);
+            let mut out = Out::default();
+            p.observe(&hex("09 ff 00 00 01 06 01 0e 00 02 02 01 00 23"), true, &mut out);
+            p.observe(&report("00 30 01 00 01 01 03"), true, &mut out);
+            assert_eq!(out.status, ipc::BudsStatus::default());
+        }
+        let mut p = Noise::new(Some(0xB3947));
+        let mut out = Out::default();
+        p.observe(&report("00 30 01 00 01 01 03"), true, &mut out);
+        let before = out.status.clone();
+        // A report as the app's, another length, an ambient mode not known,
+        // a wrong checksum, another command, garbage
+        p.observe(&packet(NOISE_READ, &hex("01 30 01 00 01 01 03")), false, &mut out);
+        p.observe(&report("01 30 01 00 01 01"), true, &mut out);
+        p.observe(&report("07 30 01 00 01 01 03"), true, &mut out);
+        let mut bad = report("01 30 01 00 01 01 03");
+        *bad.last_mut().unwrap() ^= 1;
+        p.observe(&bad, true, &mut out);
+        p.observe(&hex("09 ff 00 00 01 01 7f 0b 00 01 95"), true, &mut out);
+        p.observe(&(0..=255u8).collect::<Vec<_>>(), true, &mut out);
+        assert_eq!(out.status, before);
     }
 }
