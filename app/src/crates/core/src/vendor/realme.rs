@@ -720,7 +720,7 @@ mod tests {
         assert_eq!(w.feed(&packet(NOISE_READ, 1, &NOISE_KIND), false), None);
         let s = w.feed(&answer(NOISE_READ, 1, &[0, 1, 1, OFF]), true).unwrap();
         assert_eq!(s.noise, Some(NoiseMode::Off));
-        assert!(s.noise_read_only);
+        assert!(s.read_only);
         assert!(s.noise_modes.is_empty());
     }
 

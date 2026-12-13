@@ -523,7 +523,7 @@ pub fn noise_row(key: &str, s: &StreamStatus, cx: &App) -> Option<AnyElement> {
         label.clone(),
         &current,
         list,
-        model::noise_read_only(s),
+        model::read_only_buds(s),
         |mode: &Option<NoiseMode>, _, cx| {
             if let Some(mode) = *mode {
                 app::send(Method::StreamSetNoiseControl { mode }, cx);

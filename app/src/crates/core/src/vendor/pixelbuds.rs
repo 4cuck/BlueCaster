@@ -1123,7 +1123,7 @@ mod tests {
         assert_eq!(w.feed(&read_setting(18, SETTING_NOISE, 2), false), None);
         let status = w.feed(&buds(18, RESPONSE, 2, READ_SETTING, "22 02 68 04"), true).unwrap();
         assert_eq!(status.noise, Some(NoiseMode::Adaptive));
-        assert!(status.noise_read_only && status.noise_modes.is_empty());
+        assert!(status.read_only && status.noise_modes.is_empty());
     }
 
     #[test]

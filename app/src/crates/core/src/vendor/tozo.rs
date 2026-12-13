@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(w.feed(&hex("00 30 00 00"), false), None);
         let status = w.feed(&hex("00 30 01 01 01"), true).unwrap();
         assert_eq!(status.noise, Some(NoiseMode::NoiseCancellation));
-        assert!(status.noise_read_only && status.noise_modes.is_empty());
+        assert!(status.read_only && status.noise_modes.is_empty());
     }
 
     #[test]

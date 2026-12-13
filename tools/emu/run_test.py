@@ -2612,7 +2612,7 @@ def other_app_client(instance, log):
                 failures.append(f'rfcomm.send: {error}')
             seq ^= 1
             time.sleep(0.4)
-        if not logged(bc_log, r'Buds: [^\n]*noise control NoiseCancellation \(set in another app\)', 10):
+        if not logged(bc_log, r'Buds: [^\n]*noise control NoiseCancellation[^\n]*\(set in another app\)', 10):
             failures.append('the mode the other app set never showed read only')
         _, error = c.request('stream.set_noise_control', {'mode': 'off'})
         if not error:

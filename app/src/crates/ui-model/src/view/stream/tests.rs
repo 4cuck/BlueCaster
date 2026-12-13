@@ -590,7 +590,9 @@ fn earbuds_show_each_bud_and_their_noise_control() {
         case: None,
         noise: Some(NoiseMode::Transparency),
         noise_modes: vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency],
-        noise_read_only: false,
+        read_only: false,
+        multipoint: None,
+        eq: None,
         ear: Vec::new(),
         low_latency: None,
     });
@@ -607,14 +609,14 @@ fn earbuds_show_each_bud_and_their_noise_control() {
     assert_eq!(noise_choices(&s).1, None);
     // Another app controls them: the mode it set, only that one
     let b = s.buds.as_mut().unwrap();
-    b.noise_read_only = true;
+    b.read_only = true;
     b.noise_modes.clear();
     let (choices, current) = noise_choices(&s);
     assert_eq!(choices.len(), 1);
     assert_eq!(current, Some(NoiseMode::Adaptive));
-    assert!(noise_read_only(&s));
+    assert!(read_only_buds(&s));
     let b = s.buds.as_mut().unwrap();
-    b.noise_read_only = false;
+    b.read_only = false;
     b.noise_modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];
     // Only the case reported: the one battery again
     let b = s.buds.as_mut().unwrap();

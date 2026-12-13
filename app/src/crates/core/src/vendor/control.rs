@@ -79,6 +79,17 @@ pub trait Protocol: Send {
     }
     /// Called at or after [`Protocol::deadline`]
     fn timer(&mut self, _now: Instant, _out: &mut Out) {}
+    /// Chooses `preset`, an index into `out.status.eq.presets`; shown in
+    /// `eq.preset` once the earbuds confirm it. Only called for a preset
+    /// offered.
+    fn set_eq_preset(&mut self, _preset: usize, _out: &mut Out) {}
+    /// Sets the custom bands, one gain per band of `out.status.eq.bands`,
+    /// within each band's range and on its step; shown in `eq.gains` (and
+    /// `eq.preset` None) once the earbuds confirm them
+    fn set_eq_gains(&mut self, _gains: &[i16], _out: &mut Out) {}
+    /// Turns multipoint on or off; shown in `out.status.multipoint` once
+    /// the earbuds confirm it. Only called while `multipoint` is Some.
+    fn set_multipoint(&mut self, _on: bool, _out: &mut Out) {}
     /// Another app controls the earbuds over a channel of its own: bytes it
     /// sent them (`from_earbuds` false) or they sent it. Only watched:
     /// whatever is asked of `out.send` is dropped. Sets `out.status.noise`
@@ -107,7 +118,7 @@ impl Watcher {
         self.out.frames.clear();
         let mut status = self.out.status.clone();
         status.noise_modes.clear();
-        status.noise_read_only = status.noise.is_some();
+        status.read_only = status.noise.is_some() || status.multipoint.is_some() || status.eq.is_some();
         (status != BudsStatus::default()).then_some(status)
     }
 
@@ -132,6 +143,19 @@ pub trait Earbuds: Send {
     /// Asks for the listening mode after the one in force (a shortcut key);
     /// None: no noise control now
     fn cycle_noise(&self) -> Option<NoiseMode>;
+    /// Chooses an equalizer preset; false: not one the earbuds offer now
+    fn set_eq_preset(&self, _preset: usize) -> bool {
+        false
+    }
+    /// Sets the custom equalizer bands; false: none offered, or not one
+    /// gain per band
+    fn set_eq_gains(&self, _gains: &[i16]) -> bool {
+        false
+    }
+    /// Turns multipoint on or off; false: not offered now
+    fn set_multipoint(&self, _on: bool) -> bool {
+        false
+    }
     /// Holds an RFCOMM channel to the earbuds, which another app's channel
     /// to the same service would clash with
     fn rfcomm(&self) -> bool {
@@ -142,6 +166,9 @@ pub trait Earbuds: Send {
 enum Msg {
     Channel(u32, RfcommEvent),
     Noise(NoiseMode),
+    EqPreset(usize),
+    EqGains(Vec<i16>),
+    Multipoint(bool),
     Stop,
 }
 
@@ -203,9 +230,55 @@ impl Earbuds for Session {
         Some(next)
     }
 
+    fn set_eq_preset(&self, preset: usize) -> bool {
+        let offered = self.with_status(|s| s.eq.as_ref().is_some_and(|e| preset < e.presets.len()));
+        offered && self.tx.send(Msg::EqPreset(preset)).is_ok()
+    }
+
+    fn set_eq_gains(&self, gains: &[i16]) -> bool {
+        let Some(gains) = self.with_status(|s| s.eq.as_ref().and_then(|e| fit_gains(&e.bands, gains))) else {
+            return false;
+        };
+        self.tx.send(Msg::EqGains(gains)).is_ok()
+    }
+
+    fn set_multipoint(&self, on: bool) -> bool {
+        self.with_status(|s| s.multipoint.is_some()) && self.tx.send(Msg::Multipoint(on)).is_ok()
+    }
+
     fn rfcomm(&self) -> bool {
         true
     }
+}
+
+impl Session {
+    /// `f` of the status shown now; false/None while there is none
+    fn with_status<T: Default>(&self, f: impl FnOnce(&BudsStatus) -> T) -> T {
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(f).unwrap_or_default()
+    }
+}
+
+/// `gains` within each band's range and on its step (tenths of a dB);
+/// None: not one gain per band, or no bands
+pub fn fit_gains(bands: &[ipc::EqBand], gains: &[i16]) -> Option<Vec<i16>> {
+    if bands.is_empty() || bands.len() != gains.len() {
+        return None;
+    }
+    Some(
+        bands
+            .iter()
+            .zip(gains)
+            .map(|(b, &g)| {
+                let g = g.clamp(b.min, b.max.max(b.min));
+                if b.step > 0 {
+                    let steps = ((g - b.min) as f32 / b.step as f32).round() as i16;
+                    (b.min + steps * b.step).min(b.max)
+                } else {
+                    g
+                }
+            })
+            .collect(),
+    )
 }
 
 /// How long dropping a session waits for its channel to close
@@ -311,17 +384,35 @@ fn run(
         };
         match msg {
             Msg::Stop => break,
-            Msg::Noise(mode) => match (channel, protocol.as_mut()) {
-                (Some(id), Some(p)) => {
-                    tracing::info!("{name}: asking for {mode:?}");
-                    p.set_noise(mode, &mut out);
-                    if !flush(host, id, &mut out) {
-                        tracing::info!("{name}: {mode:?} not sent");
+            Msg::Noise(_) | Msg::EqPreset(_) | Msg::EqGains(_) | Msg::Multipoint(_) => {
+                let (Some(id), Some(p)) = (channel, protocol.as_mut()) else {
+                    tracing::info!("{name}: a setting not sent, no control channel");
+                    continue;
+                };
+                match msg {
+                    Msg::Noise(mode) => {
+                        tracing::info!("{name}: asking for {mode:?}");
+                        p.set_noise(mode, &mut out);
                     }
-                    publish(Some(out.status.clone()), &mut sent);
+                    Msg::EqPreset(i) => {
+                        tracing::info!("{name}: asking for equalizer preset {i}");
+                        p.set_eq_preset(i, &mut out);
+                    }
+                    Msg::EqGains(gains) => {
+                        tracing::info!("{name}: asking for custom equalizer bands ({} bands)", gains.len());
+                        p.set_eq_gains(&gains, &mut out);
+                    }
+                    Msg::Multipoint(on) => {
+                        tracing::info!("{name}: asking for multipoint {}", if on { "on" } else { "off" });
+                        p.set_multipoint(on, &mut out);
+                    }
+                    _ => {}
                 }
-                _ => tracing::info!("{name}: {mode:?} not sent, no control channel"),
-            },
+                if !flush(host, id, &mut out) {
+                    tracing::info!("{name}: a setting not sent");
+                }
+                publish(Some(out.status.clone()), &mut sent);
+            }
             Msg::Channel(id, RfcommEvent::Data(data)) if channel == Some(id) => {
                 if let Some(p) = protocol.as_mut() {
                     p.received(&data, &mut out);
