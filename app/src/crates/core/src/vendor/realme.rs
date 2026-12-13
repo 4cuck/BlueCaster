@@ -11,10 +11,14 @@
 //! change made on the earbuds is asked for, so the mode and batteries are
 //! read again now and then.
 //!
-//! While another app controls the earbuds, its noise and battery reads are
-//! watched: the earbuds' answer to a noise read shows the mode, and to a
-//! battery read the batteries. A write's answer shows nothing ("taken" only),
-//! nor does an answer to a request not seen.
+//! Multipoint (the earbuds' dual connection) is offered when their feature
+//! read lists it, and like the noise mode is shown as read back after a
+//! write. The equalizer is not offered: its layout is not known.
+//!
+//! While another app controls the earbuds, its noise, battery and feature
+//! reads are watched: the earbuds' answers show the mode, the batteries and
+//! multipoint. A write's answer shows nothing ("taken" only), nor does an
+//! answer to a request not seen.
 //!
 //! Not tried with real earbuds yet.
 
@@ -25,7 +29,10 @@ use ipc::{BudBattery, BudsStatus, NoiseMode};
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
-use super::oppo::{ANSWER, Answer, CAPABILITIES_READ, OWN_SERVICE, PRODUCT_READ, Packets, capability, packet};
+use super::oppo::{
+    ANSWER, Answer, CAPABILITIES_READ, DUAL_CONNECTION, FEATURE_WRITE, FEATURES_READ, OWN_SERVICE, PRODUCT_READ,
+    Packets, capability, feature, packet,
+};
 
 /// realme's company id as a 16-bit service; lists it, the Buds Air8 among
 /// them
@@ -45,6 +52,8 @@ const NOISE_READ: u16 = 0x010C;
 const NOISE_WRITE: u16 = 0x0404;
 /// What the noise read and write start with
 const NOISE_KIND: [u8; 2] = [1, 1];
+/// The features read asking for dual connection only: count, id
+const MULTIPOINT_READ: [u8; 2] = [1, DUAL_CONNECTION];
 /// The earbuds asking for the time (not answered: its layout is not known)
 const TIME_REQUEST: u16 = 0x0500;
 
@@ -62,6 +71,8 @@ const SMART: u8 = 0x20;
 
 // Write answers
 const NO_SUCH_MODE: u8 = 0x01;
+/// A feature write refused for now
+const NOT_NOW: u8 = 0x02;
 const NOT_WORN: u8 = 0x0E;
 
 /// From the channel's open to the first request
@@ -103,6 +114,16 @@ fn value_of(mode: NoiseMode) -> u8 {
 fn read_mode(payload: &[u8]) -> Option<NoiseMode> {
     match payload {
         [0, .., value] if payload.len() <= 4 => mode_of(*value),
+        _ => None,
+    }
+}
+
+/// Multipoint from a features read's answer; None: not listed, or a value
+/// other than off or on
+fn read_multipoint(payload: &[u8]) -> Option<bool> {
+    match feature(payload, DUAL_CONNECTION)? {
+        0 => Some(false),
+        1 => Some(true),
         _ => None,
     }
 }
@@ -159,9 +180,14 @@ struct Realme {
     capabilities_tries: u8,
     noise: bool,
     batteries: bool,
+    /// The earbuds listed dual connection in their features
+    multipoint: bool,
     /// The mode of the write waiting for its answer
     writing: Option<NoiseMode>,
+    /// Multipoint as the write waiting for its answer asks for it
+    writing_multipoint: Option<bool>,
     read_back: Option<Instant>,
+    multipoint_read_back: Option<Instant>,
     poll: Option<Instant>,
     /// The capabilities read went unanswered: nothing more is asked
     given_up: bool,
@@ -181,8 +207,11 @@ impl Realme {
             capabilities_tries: 0,
             noise: false,
             batteries: false,
+            multipoint: false,
             writing: None,
+            writing_multipoint: None,
             read_back: None,
+            multipoint_read_back: None,
             poll: None,
             given_up: false,
         }
@@ -208,6 +237,9 @@ impl Realme {
         if self.batteries {
             self.ask(BATTERY_READ, &[]);
         }
+        if self.multipoint {
+            self.ask(FEATURES_READ, &MULTIPOINT_READ);
+        }
     }
 
     /// The next request, when one is due
@@ -220,6 +252,9 @@ impl Realme {
         if command == NOISE_WRITE {
             self.writing = payload.get(2).copied().and_then(mode_of);
         }
+        if command == FEATURE_WRITE {
+            self.writing_multipoint = payload.get(1).map(|&v| v == 1);
+        }
         sent.push(packet(command, self.sequence, &payload));
         self.waiting = Some(Waiting { command, sequence: self.sequence, until: now + ANSWER_TIMEOUT });
     }
@@ -229,7 +264,7 @@ impl Realme {
             Some(w) => Some(w.until),
             None => (!self.queue.is_empty()).then_some(self.next_send),
         };
-        [send, self.read_back, self.poll].into_iter().flatten().min()
+        [send, self.read_back, self.multipoint_read_back, self.poll].into_iter().flatten().min()
     }
 
     fn timer(&mut self, now: Instant, status: &mut BudsStatus, sent: &mut Vec<Vec<u8>>) {
@@ -238,6 +273,9 @@ impl Realme {
             self.next_send = now;
             if w.command == NOISE_WRITE {
                 self.writing = None;
+            }
+            if w.command == FEATURE_WRITE {
+                self.writing_multipoint = None;
             }
             if w.command == CAPABILITIES_READ {
                 self.capabilities_tries += 1;
@@ -257,6 +295,10 @@ impl Realme {
         if self.read_back.is_some_and(|t| t <= now) {
             self.read_back = None;
             self.ask(NOISE_READ, &NOISE_KIND);
+        }
+        if self.multipoint_read_back.is_some_and(|t| t <= now) {
+            self.multipoint_read_back = None;
+            self.ask(FEATURES_READ, &MULTIPOINT_READ);
         }
         if self.poll.is_some_and(|t| t <= now) {
             self.poll = Some(now + POLL);
@@ -296,6 +338,8 @@ impl Realme {
                 self.batteries = capability(&payload, CAN_READ_BATTERY);
                 tracing::info!("realme: noise control {}, battery read {}", self.noise, self.batteries);
                 self.ask_reads();
+                // Last: whether the earbuds have dual connection at all
+                self.ask(FEATURES_READ, &MULTIPOINT_READ);
                 if self.noise || self.batteries {
                     self.poll = Some(now + POLL);
                 }
@@ -312,6 +356,8 @@ impl Realme {
             }
             NOISE_READ => self.noise_read(&payload, status),
             NOISE_WRITE => self.noise_written(&payload, now, status),
+            FEATURES_READ => self.multipoint_read(&payload, now, status),
+            FEATURE_WRITE => self.multipoint_written(&payload, now, status),
             BATTERY_READ if !read_batteries(&payload, status) => {
                 tracing::debug!("realme: battery read {payload:02X?}");
             }
@@ -352,12 +398,45 @@ impl Realme {
         }
     }
 
+    fn multipoint_read(&mut self, payload: &[u8], now: Instant, status: &mut BudsStatus) {
+        if payload.first() != Some(&0) {
+            tracing::info!("realme: features not read ({:02X?})", payload.first());
+            return;
+        }
+        let on = read_multipoint(payload);
+        if on != status.multipoint {
+            tracing::info!("realme: multipoint {on:?}");
+        }
+        self.multipoint = on.is_some();
+        status.multipoint = on;
+        if self.multipoint && self.poll.is_none() {
+            self.poll = Some(now + POLL);
+        }
+    }
+
+    fn multipoint_written(&mut self, payload: &[u8], now: Instant, status: &mut BudsStatus) {
+        let Some(on) = self.writing_multipoint.take() else { return };
+        match payload.first() {
+            Some(0) => {
+                tracing::info!("realme: multipoint {on} taken, read back");
+                self.multipoint_read_back = Some(now + READ_BACK);
+            }
+            Some(&NO_SUCH_MODE) => {
+                tracing::info!("realme: the earbuds have no multipoint");
+                self.multipoint = false;
+                status.multipoint = None;
+            }
+            Some(&NOT_NOW) => tracing::info!("realme: multipoint {on} refused for now"),
+            other => tracing::info!("realme: multipoint {on} refused ({other:02X?})"),
+        }
+    }
+
     /// Another app's traffic: its reads are kept, and the earbuds' answers
     /// to them read. Nothing else is placed.
     fn observe(&mut self, data: &[u8], from_earbuds: bool, status: &mut BudsStatus) {
         if !from_earbuds {
             for request in self.app_packets.feed(data) {
-                if matches!(request.command, NOISE_READ | BATTERY_READ) {
+                if matches!(request.command, NOISE_READ | BATTERY_READ | FEATURES_READ) {
                     if self.asked.len() == MAX_ASKED {
                         self.asked.pop_front();
                     }
@@ -395,6 +474,14 @@ impl Realme {
                 BATTERY_READ => {
                     read_batteries(&answer.payload, status);
                 }
+                FEATURES_READ => {
+                    if let Some(on) = read_multipoint(&answer.payload) {
+                        if status.multipoint != Some(on) {
+                            tracing::info!("realme: another app reads multipoint {on}");
+                        }
+                        status.multipoint = Some(on);
+                    }
+                }
                 _ => {}
             }
         }
@@ -406,6 +493,15 @@ impl Realme {
         }
         self.queue.retain(|(c, _)| *c != NOISE_WRITE);
         self.queue.push_back((NOISE_WRITE, [&NOISE_KIND[..], &[value_of(mode)]].concat()));
+        self.send_due(now, sent);
+    }
+
+    fn set_multipoint(&mut self, on: bool, now: Instant, sent: &mut Vec<Vec<u8>>) {
+        if !self.multipoint || self.given_up {
+            return;
+        }
+        self.queue.retain(|(c, _)| *c != FEATURE_WRITE);
+        self.queue.push_back((FEATURE_WRITE, vec![DUAL_CONNECTION, u8::from(on)]));
         self.send_due(now, sent);
     }
 }
@@ -435,6 +531,12 @@ impl Protocol for Realme {
     fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
         let mut sent = Vec::new();
         Realme::set_noise(self, mode, Instant::now(), &out.status, &mut sent);
+        send_all(sent, out);
+    }
+
+    fn set_multipoint(&mut self, on: bool, out: &mut Out) {
+        let mut sent = Vec::new();
+        Realme::set_multipoint(self, on, Instant::now(), &mut sent);
         send_all(sent, out);
     }
 
@@ -472,6 +574,11 @@ mod tests {
 
     /// A run up to the mode read: the protocol, its status, the time
     fn running(mode: u8) -> (Realme, BudsStatus, Instant) {
+        running_with(mode, &[0, 1, DUAL_CONNECTION, 1])
+    }
+
+    /// A run up to the features read, answered with `features`
+    fn running_with(mode: u8, features: &[u8]) -> (Realme, BudsStatus, Instant) {
         let mut r = Realme::new();
         let mut s = BudsStatus::default();
         let mut sent = Vec::new();
@@ -495,6 +602,9 @@ mod tests {
         assert_eq!(sent, [hex("AA 07 00 00 06 01 04 00 00")]);
         sent.clear();
         r.received(&answer(BATTERY_READ, 4, &hex("00 03 01 64 02 E4 03 00")), t, &mut s, &mut sent);
+        r.timer(t + REQUEST_GAP, &mut s, &mut sent);
+        assert_eq!(sent, [hex("AA 09 00 00 0D 01 05 02 00 01 11")]);
+        r.received(&answer(FEATURES_READ, 5, features), t, &mut s, &mut sent);
         (r, s, t)
     }
 
@@ -532,16 +642,16 @@ mod tests {
         let mut sent = Vec::new();
         let t = t + Duration::from_secs(1);
         r.set_noise(NoiseMode::NoiseCancellation, t, &s, &mut sent);
-        assert_eq!(sent, [packet(NOISE_WRITE, 5, &[1, 1, DEEP])]);
+        assert_eq!(sent, [packet(NOISE_WRITE, 6, &[1, 1, DEEP])]);
         sent.clear();
-        r.received(&answer(NOISE_WRITE, 5, &[0]), t, &mut s, &mut sent);
+        r.received(&answer(NOISE_WRITE, 6, &[0]), t, &mut s, &mut sent);
         assert_eq!(s.noise, Some(NoiseMode::Off), "taken is not done");
         let at = r.deadline().unwrap();
         assert_eq!(at, t + READ_BACK);
         r.timer(at, &mut s, &mut sent);
-        assert_eq!(sent, [packet(NOISE_READ, 6, &[1, 1])]);
+        assert_eq!(sent, [packet(NOISE_READ, 7, &[1, 1])]);
         sent.clear();
-        r.received(&answer(NOISE_READ, 6, &[0, 1, 1, DEEP]), at, &mut s, &mut sent);
+        r.received(&answer(NOISE_READ, 7, &[0, 1, 1, DEEP]), at, &mut s, &mut sent);
         assert_eq!(s.noise, Some(NoiseMode::NoiseCancellation));
     }
 
@@ -552,14 +662,14 @@ mod tests {
         let t = t + Duration::from_secs(1);
         r.set_noise(NoiseMode::NoiseCancellation, t, &s, &mut sent);
         assert_eq!(sent.len(), 1);
-        r.received(&answer(NOISE_WRITE, 5, &[NO_SUCH_MODE]), t, &mut s, &mut sent);
+        r.received(&answer(NOISE_WRITE, 6, &[NO_SUCH_MODE]), t, &mut s, &mut sent);
         assert_eq!(s.noise_modes, [NoiseMode::Off, NoiseMode::Transparency]);
         assert_eq!(s.noise, Some(NoiseMode::Transparency));
         // Not worn: refused this time, the mode stays offered
         let t = t + Duration::from_secs(1);
         r.set_noise(NoiseMode::Off, t, &s, &mut sent);
         assert_eq!(sent.len(), 2);
-        r.received(&answer(NOISE_WRITE, 6, &[NOT_WORN]), t, &mut s, &mut sent);
+        r.received(&answer(NOISE_WRITE, 7, &[NOT_WORN]), t, &mut s, &mut sent);
         assert!(s.noise_modes.contains(&NoiseMode::Off));
         assert_eq!(r.read_back, None);
     }
@@ -572,8 +682,8 @@ mod tests {
         let at = r.deadline().unwrap();
         assert_eq!(at, t + POLL);
         r.timer(at, &mut s, &mut sent);
-        assert_eq!(sent, [packet(NOISE_READ, 5, &[1, 1])]);
-        r.received(&answer(NOISE_READ, 5, &[0, 1, 1, TRANSPARENCY]), at, &mut s, &mut sent);
+        assert_eq!(sent, [packet(NOISE_READ, 6, &[1, 1])]);
+        r.received(&answer(NOISE_READ, 6, &[0, 1, 1, TRANSPARENCY]), at, &mut s, &mut sent);
         assert_eq!(s.noise, Some(NoiseMode::Transparency));
     }
 
@@ -722,6 +832,129 @@ mod tests {
         assert_eq!(s.noise, Some(NoiseMode::Off));
         assert!(s.read_only);
         assert!(s.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn multipoint_frames_and_reads() {
+        assert_eq!(packet(FEATURE_WRITE, 0x0B, &[DUAL_CONNECTION, 1]), hex("AA 09 00 00 03 04 0B 02 00 11 01"));
+        assert_eq!(packet(FEATURE_WRITE, 0x0C, &[DUAL_CONNECTION, 0]), hex("AA 09 00 00 03 04 0C 02 00 11 00"));
+        let features = hex("00 08 05 00 04 00 0B 01 11 01 18 01 06 00 1B 00 1D 01");
+        assert_eq!(read_multipoint(&features), Some(true));
+        assert_eq!(read_multipoint(&[0, 1, DUAL_CONNECTION, 0]), Some(false));
+        assert_eq!(read_multipoint(&[0, 1, 0x18, 1]), None);
+        assert_eq!(read_multipoint(&[0, 1, DUAL_CONNECTION, 7]), None);
+        assert_eq!(read_multipoint(&[1]), None);
+    }
+
+    #[test]
+    fn multipoint_is_offered_and_shown_once_read_back() {
+        let (mut r, mut s, t) = running(OFF);
+        assert_eq!(s.multipoint, Some(true));
+        assert_eq!(s.noise, Some(NoiseMode::Off), "noise control as before");
+        let mut sent = Vec::new();
+        let t = t + Duration::from_secs(1);
+        Realme::set_multipoint(&mut r, false, t, &mut sent);
+        assert_eq!(sent, [packet(FEATURE_WRITE, 6, &[DUAL_CONNECTION, 0])]);
+        sent.clear();
+        r.received(&answer(FEATURE_WRITE, 6, &[0]), t, &mut s, &mut sent);
+        assert_eq!(s.multipoint, Some(true), "taken is not done");
+        let at = r.deadline().unwrap();
+        assert_eq!(at, t + READ_BACK);
+        r.timer(at, &mut s, &mut sent);
+        assert_eq!(sent, [packet(FEATURES_READ, 7, &MULTIPOINT_READ)]);
+        sent.clear();
+        r.received(&answer(FEATURES_READ, 7, &[0, 1, DUAL_CONNECTION, 0]), at, &mut s, &mut sent);
+        assert_eq!(s.multipoint, Some(false));
+
+        // Taken without effect: the read-back shows the old value
+        let t = at + Duration::from_secs(1);
+        Realme::set_multipoint(&mut r, true, t, &mut sent);
+        r.received(&answer(FEATURE_WRITE, 8, &[0]), t, &mut s, &mut sent);
+        r.timer(t + READ_BACK, &mut s, &mut sent);
+        r.received(&answer(FEATURES_READ, 9, &[0, 1, DUAL_CONNECTION, 0]), t + READ_BACK, &mut s, &mut sent);
+        assert_eq!(s.multipoint, Some(false));
+        assert_eq!(sent.len(), 2);
+    }
+
+    #[test]
+    fn a_refused_multipoint_write() {
+        let (mut r, mut s, t) = running(OFF);
+        let mut sent = Vec::new();
+        let t = t + Duration::from_secs(1);
+        // Refused for now: no read-back, still offered
+        Realme::set_multipoint(&mut r, false, t, &mut sent);
+        r.received(&answer(FEATURE_WRITE, 6, &[NOT_NOW]), t, &mut s, &mut sent);
+        assert_eq!(s.multipoint, Some(true));
+        assert_eq!(r.multipoint_read_back, None);
+        // The earbuds lack the feature after all: no longer offered
+        let t = t + Duration::from_secs(1);
+        Realme::set_multipoint(&mut r, false, t, &mut sent);
+        r.received(&answer(FEATURE_WRITE, 7, &[NO_SUCH_MODE]), t, &mut s, &mut sent);
+        assert_eq!(s.multipoint, None);
+        Realme::set_multipoint(&mut r, true, t + Duration::from_secs(1), &mut sent);
+        assert_eq!(sent.len(), 2, "nothing more is written");
+    }
+
+    #[test]
+    fn earbuds_without_dual_connection_offer_no_multipoint() {
+        for features in [&[0, 0][..], &[0, 1, 0x18, 1], &[1]] {
+            let (mut r, mut s, t) = running_with(OFF, features);
+            assert_eq!(s.multipoint, None);
+            let mut sent = Vec::new();
+            Realme::set_multipoint(&mut r, true, t + Duration::from_secs(1), &mut sent);
+            assert!(sent.is_empty());
+            // The poll reads noise and batteries only
+            let at = r.deadline().unwrap();
+            r.timer(at, &mut s, &mut sent);
+            r.received(&answer(NOISE_READ, 6, &[0, 1, 1, OFF]), at, &mut s, &mut sent);
+            r.timer(at + REQUEST_GAP, &mut s, &mut sent);
+            r.received(&answer(BATTERY_READ, 7, &hex("00 03 01 64 02 64 03 00")), at, &mut s, &mut sent);
+            r.timer(at + REQUEST_GAP * 2, &mut s, &mut sent);
+            assert_eq!(sent, [packet(NOISE_READ, 6, &NOISE_KIND), packet(BATTERY_READ, 7, &[])]);
+        }
+    }
+
+    #[test]
+    fn a_poll_reads_multipoint_changed_elsewhere() {
+        let (mut r, mut s, t) = running(OFF);
+        let mut sent = Vec::new();
+        let at = r.deadline().unwrap();
+        assert_eq!(at, t + POLL);
+        r.timer(at, &mut s, &mut sent);
+        r.received(&answer(NOISE_READ, 6, &[0, 1, 1, OFF]), at, &mut s, &mut sent);
+        r.timer(at + REQUEST_GAP, &mut s, &mut sent);
+        r.received(&answer(BATTERY_READ, 7, &hex("00 03 01 64 02 64 03 00")), at, &mut s, &mut sent);
+        r.timer(at + REQUEST_GAP * 2, &mut s, &mut sent);
+        assert_eq!(sent.last(), Some(&packet(FEATURES_READ, 8, &MULTIPOINT_READ)));
+        r.received(&answer(FEATURES_READ, 8, &[0, 1, DUAL_CONNECTION, 0]), at, &mut s, &mut sent);
+        assert_eq!(s.multipoint, Some(false));
+    }
+
+    #[test]
+    fn another_apps_feature_read_shows_multipoint() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        r.observe(&hex("AA 0B 00 00 0D 01 07 04 00 03 11 18 06"), false, &mut s);
+        r.observe(&answer(FEATURES_READ, 7, &[0, 3, DUAL_CONNECTION, 1, 0x18, 0, 6, 0]), true, &mut s);
+        assert_eq!(s.multipoint, Some(true));
+        // Its write's answer is "taken" only
+        r.observe(&hex("AA 09 00 00 03 04 0C 02 00 11 00"), false, &mut s);
+        r.observe(&answer(FEATURE_WRITE, 0x0C, &[0]), true, &mut s);
+        assert_eq!(s.multipoint, Some(true));
+        // An answer to no read seen shows nothing
+        r.observe(&answer(FEATURES_READ, 9, &[0, 1, DUAL_CONNECTION, 0]), true, &mut s);
+        assert_eq!(s.multipoint, Some(true));
+        // Its read-back does
+        r.observe(&packet(FEATURES_READ, 0, &MULTIPOINT_READ), false, &mut s);
+        r.observe(&answer(FEATURES_READ, 0, &[0, 1, DUAL_CONNECTION, 0]), true, &mut s);
+        assert_eq!(s.multipoint, Some(false));
+        assert!(s.noise_modes.is_empty() && s.noise.is_none());
+
+        let mut w = super::super::control::Watcher::new(&CONTROL, &[]);
+        w.feed(&packet(FEATURES_READ, 1, &MULTIPOINT_READ), false);
+        let s = w.feed(&answer(FEATURES_READ, 1, &[0, 1, DUAL_CONNECTION, 1]), true).unwrap();
+        assert_eq!(s.multipoint, Some(true));
+        assert!(s.read_only);
     }
 
     #[test]
