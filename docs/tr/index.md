@@ -82,7 +82,7 @@ Gecikme değerleri tipik değerlerdir, BlueCaster ile ölçülmemiştir.
 | SSC | Galaxy Buds için. Galaxy Buds 2 ile doğrulandı (48 kHz, 24 bit, 192 kbps). Otomatik bu codec'i hiçbir zaman seçmez |
 
 {: .warning }
-**aptX HD, aptX Low Latency, Opus, Opus 05 ve FastStream** henüz gerçek kulaklıklarla test edilmedi.
+**Opus, Opus 05 ve FastStream** henüz gerçek kulaklıklarla test edilmedi.
 
 ## Ses yakalama modları
 

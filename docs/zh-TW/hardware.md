@@ -68,10 +68,11 @@ BlueCaster 使用內建介面卡時，Windows 無法使用藍牙。Qualcomm 介�
 | Huawei FreeBuds Neo | RTL8761B (0BDA:A760) | ✅ LDAC 990 kbps · ✅ AAC 256 kbps · ✅ SBC | 在設定檔中選擇 LDAC（並關閉自動選擇）。在壅塞的 2.4 GHz Wi-Fi 環境下，請將 AFH 設為「手動」並指定路由器的通道 | 2.0.2-beta.13 | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208)、[#30](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/30) |
 | EDIFIER W820NB（雙金標） | CSR8510 A10 | ✅ SBC · ❓ LDAC | LDAC 的修正尚未確認 | 1.0.16 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | ROSESELSA Ceramics Ultra | UGREEN 藍牙 5.4 / 6.0 | ✅ LDAC · ⚠️ LHDC V5 · ✅ AAC · ✅ SBC | LDAC 最穩定。LHDC V5 偶爾會斷音 | 2.0.1 | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
+| FiiO 頸掛式耳機（未提供型號） | 未提供 | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
 
 ## 尚未驗證
 
-- **實際耳機上的編解碼器**：aptX HD、aptX Low Latency、Opus、Opus 05、FastStream
+- **實際耳機上的編解碼器**：Opus、Opus 05、FastStream
 - **LE Audio**（實驗性）：在實體介面卡上尚無法穩定運作
 - **ARM64 版 Windows**，以及 **搭配 v2 以上版本的 Windows 10**
 

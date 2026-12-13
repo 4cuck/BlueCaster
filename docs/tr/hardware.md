@@ -68,10 +68,11 @@ BlueCaster yerleşik bir bağdaştırıcıyı kullanırken Windows'ta Bluetooth 
 | Huawei FreeBuds Neo | RTL8761B (0BDA:A760) | ✅ LDAC 990 kbps · ✅ AAC 256 kbps · ✅ SBC | Profilde LDAC'ı seçin (otomatik seçim kapalı). 2,4 GHz Wi-Fi yoğunsa AFH'yi "El ile" olarak ayarlayıp yönlendiricinin kanalını seçin | 2.0.2-beta.13 | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208), [#30](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/30) |
 | EDIFIER W820NB (çift altın etiketli) | CSR8510 A10 | ✅ SBC · ❓ LDAC | LDAC düzeltmesi henüz doğrulanmadı | 1.0.16 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | ROSESELSA Ceramics Ultra | UGREEN Bluetooth 5.4 / 6.0 | ✅ LDAC · ⚠️ LHDC V5 · ✅ AAC · ✅ SBC | En kararlı codec LDAC oldu. LHDC V5'te rastgele ses kesintileri olabilir | 2.0.1 | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
+| FiiO boyun bantlı kulaklık (model belirtilmedi) | Belirtilmedi | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
 
 ## Henüz doğrulanmayanlar
 
-- **Gerçek kulaklıklarda codec'ler**: aptX HD, aptX Low Latency, Opus, Opus 05, FastStream
+- **Gerçek kulaklıklarda codec'ler**: Opus, Opus 05, FastStream
 - **LE Audio** (deneysel): gerçek bağdaştırıcılarda henüz güvenilir çalışmıyor
 - **ARM64 üzerinde Windows** ve **v2 veya sonrasıyla Windows 10**
 
