@@ -51,12 +51,25 @@
 //! after the restart (or a read-back, if the channel stays open) gives it.
 //! Multipoint is read again with the noise settings every 30 seconds.
 //!
+//! The equalizer is offered only on the Air Pro 4, told by the model code
+//! at the head of its firmware string (read with 0x0309 after multipoint):
+//! the band layout of other models is not known. The earbuds keep no preset
+//! and the equalizer cannot be read. EarFun's app presets are curves on the
+//! app's side, so a preset writes its curve. Ten bands, 31.5 Hz to 16 kHz,
+//! each written with vendor 0x001D command 0x0E01: the band count and the
+//! band's number, a gain before the bands (-6 dB, as EarFun's app sends it),
+//! the frequency, the gain and Q 0.7. The gain is one of the 21 positions
+//! of the app's slider (-6 to +6 dB). Every band write is acknowledged
+//! (0x0F81, 01); the gains show once all ten are, and the preset is the one
+//! whose curve they equal. Until a write of this connection is
+//! acknowledged, the gains are not known.
+//!
 //! While another app controls the earbuds, the mode is taken from the
 //! earbuds' answers to that app's reads of both settings, and multipoint from
 //! their answers to its multipoint reads. Noise cancelling shows as adaptive
 //! only once the noise cancelling mode was read as one of the adaptive ones.
 //! Write answers carry no value and are passed over, as are the app's own
-//! requests.
+//! requests. The equalizer is not shown then: it cannot be read.
 //!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
@@ -66,7 +79,7 @@ use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
-use ipc::NoiseMode;
+use ipc::{EqBand, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -383,6 +396,114 @@ fn is_adaptive(anc: Option<u8>) -> bool {
     matches!(anc, Some(ANC_EAR_ADAPTIVE | ANC_ADAPTIVE))
 }
 
+/// The firmware string, read once to tell the model
+const FIRMWARE_READ: u16 = 0x0309;
+/// The model code at the head of the Air Pro 4's firmware string: the one
+/// model whose equalizer layout is known
+const AIR_PRO_4: &str = "TW600";
+
+/// The equalizer's frames: Qualcomm's vendor id, one write per band, each
+/// acknowledged with a one-byte status (01: taken)
+const EQ_VENDOR: u16 = 0x001D;
+const EQ_WRITE: u16 = 0x0E01;
+const EQ_ACK: u16 = 0x0F81;
+const EQ_TAKEN: u8 = 0x01;
+/// The band count in the high nibble of each band's first byte
+const EQ_HEAD: u8 = 0xA0;
+/// Gain before the bands, -6 dB in 1/60 dB, as EarFun's app sends it
+const EQ_MASTER: i16 = -360;
+/// Q 0.7 in 1/4096, on every band
+const EQ_Q: u16 = 0x0B33;
+const EQ_BANDS: usize = 10;
+/// Band frequencies; the first is 31.5 Hz, shown as 31
+const EQ_HZ: [u32; EQ_BANDS] = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+/// Band frequencies as written, in 1/3 Hz (31.5 Hz cut to 94)
+const EQ_WIRE_HZ: [u16; EQ_BANDS] = [94, 189, 375, 750, 1500, 3000, 6000, 12000, 24000, 48000];
+/// The gains of the app's 21 slider positions, -10 to +10, in tenths of a
+/// dB: 0.5 dB steps near 0, wider at the ends
+const EQ_STEPS: [i16; 21] = [-60, -50, -40, -35, -30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60];
+/// How long the band writes' acknowledgements are waited for
+const EQ_ACK_WAIT: Duration = Duration::from_secs(3);
+
+/// EarFun's app presets: only curves on the app's side (the earbuds hold no
+/// preset), as slider positions from 31.5 Hz up
+const EQ_PRESETS: [(&str, [i8; EQ_BANDS]); 30] = [
+    ("Default", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ("Rock", [4, 5, 2, 0, 0, 1, 2, 3, 3, 2]),
+    ("Pop", [3, 4, 0, 0, 0, 0, 2, 3, 3, 3]),
+    ("Country", [0, 1, 0, 0, 1, 0, 0, 2, 1, 2]),
+    ("R&B", [2, 3, 1, 0, 0, 0, 1, 2, 0, 1]),
+    ("Classical", [-3, -2, -1, 1, 1, 0, 1, 1, 2, 3]),
+    ("Jazz", [0, 0, 0, 1, 1, 0, 1, 2, 1, 2]),
+    ("Electronic", [1, 2, 0, 0, 2, 0, 2, 4, 6, 4]),
+    ("Dance", [0, 4, 0, 0, 2, 0, 2, 4, 1, 0]),
+    ("Hip-Hop", [2, 4, 0, 0, 3, 2, 1, 7, 0, 0]),
+    ("Metal", [0, 2, 0, 2, 3, 0, 2, 4, 6, 7]),
+    ("Blues", [0, 0, 0, 1, 2, 0, 1, 3, 1, 2]),
+    ("Soul", [3, 3, 1, 0, 0, 0, 1, 2, 2, 2]),
+    ("Hits", [2, 4, 1, -1, 0, 3, 1, 3, 0, 0]),
+    ("Latin", [3, 3, 0, 0, 0, 3, 0, 2, 0, 2]),
+    ("Natural", [-5, -4, -2, 0, -1, -1, 0, -1, 0, 0]),
+    ("Vocal Enhancement", [0, 0, 0, 1, 4, 5, 4, 2, 0, 0]),
+    ("Vocal Attenuation", [0, 0, 0, -1, -4, -5, -4, -2, 0, 0]),
+    ("Bass Boost 1", [2, 3, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ("Bass Boost 2", [3, 6, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ("Bass Boost 3", [4, 9, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ("Bass Reducer 1", [-4, -3, -2, 0, 0, 0, 0, 0, 0, 0]),
+    ("Bass Reducer 2", [-8, -6, -3, 0, 0, 0, 0, 0, 0, 0]),
+    ("Bass Reducer 3", [-10, -10, -6, 0, 0, 0, 0, 0, 0, 0]),
+    ("Treble Boost 1", [0, 0, 0, 0, 0, 0, 0, 2, 3, 3]),
+    ("Treble Boost 2", [0, 0, 0, 0, 0, 0, 0, 3, 6, 6]),
+    ("Treble Boost 3", [0, 0, 0, 0, 0, 0, 0, 6, 10, 10]),
+    ("Treble Reducer 1", [0, 0, 0, 0, 0, 0, 0, -2, -3, -3]),
+    ("Treble Reducer 2", [0, 0, 0, 0, 0, 0, 0, -3, -6, -6]),
+    ("Treble Reducer 3", [0, 0, 0, 0, 0, 0, 0, -6, -10, -10]),
+];
+
+type Gains = [i16; EQ_BANDS];
+
+/// A preset's gains, tenths of a dB
+fn preset_gains(i: usize) -> Option<Gains> {
+    let (_, positions) = EQ_PRESETS.get(i)?;
+    Some(positions.map(|p| EQ_STEPS[(i16::from(p) + 10).clamp(0, 20) as usize]))
+}
+
+/// The slider step nearest to `tenths`; the one nearer 0 on a tie
+fn nearest_step(tenths: i16) -> i16 {
+    EQ_STEPS.iter().copied().min_by_key(|&s| ((s - tenths).abs(), s.abs())).unwrap_or(0)
+}
+
+/// One band's write: `band` from 0, `tenths` one of [`EQ_STEPS`]
+fn eq_frame(band: usize, tenths: i16) -> Vec<u8> {
+    let mut payload = vec![EQ_HEAD | (band as u8 + 1)];
+    payload.extend(EQ_MASTER.to_be_bytes());
+    payload.extend(EQ_WIRE_HZ[band].to_be_bytes());
+    payload.extend((tenths * 6).to_be_bytes());
+    payload.extend(EQ_Q.to_be_bytes());
+    let mut p = vec![START, VERSION, 0x00, payload.len() as u8];
+    p.extend(EQ_VENDOR.to_be_bytes());
+    p.extend(EQ_WRITE.to_be_bytes());
+    p.extend(payload);
+    p
+}
+
+/// The model code at the head of a firmware string's hardware part
+/// (`TW600-3091_20250919_v0.4.1`: TW600); a status byte before it is
+/// passed over
+fn model_code(payload: &[u8]) -> Option<String> {
+    let text = payload.iter().position(u8::is_ascii_alphanumeric).map(|i| &payload[i..])?;
+    let text = std::str::from_utf8(text).ok()?;
+    let code = text.split(['_', '-']).next()?;
+    (!code.is_empty() && code.len() <= 16 && code.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| code.to_owned())
+}
+
+/// A band write waiting for its acknowledgements
+struct EqWrite {
+    gains: Gains,
+    acks: usize,
+    until: Instant,
+}
+
 /// Noise control's state on one channel
 #[derive(Default)]
 struct Noise {
@@ -410,6 +531,15 @@ struct Noise {
     /// Multipoint written, until its read-back: not written again meanwhile
     multipoint_asked: Option<bool>,
     multipoint_back: Option<Instant>,
+    /// The firmware string named a model whose equalizer is known: it is
+    /// offered
+    eq: bool,
+    /// The gains in force: known only once a write of this channel was
+    /// taken, as the equalizer cannot be read
+    eq_gains: Option<Gains>,
+    eq_write: Option<EqWrite>,
+    /// Asked for while a write waits: sent once it ends
+    eq_next: Option<Gains>,
 }
 
 impl Noise {
@@ -462,6 +592,58 @@ impl Noise {
         out.status.noise = if modes.is_empty() { None } else { self.mode() };
         out.status.noise_modes = modes;
         out.status.multipoint = self.multipoint;
+        out.status.eq = self.eq.then(|| {
+            let gains = self.eq_gains.map(|g| g.to_vec()).unwrap_or_default();
+            EqStatus {
+                presets: EQ_PRESETS.iter().map(|(name, _)| (*name).to_owned()).collect(),
+                // The preset whose curve is in force
+                preset: self
+                    .eq_gains
+                    .and_then(|g| (0..EQ_PRESETS.len()).find(|&i| preset_gains(i) == Some(g)))
+                    .map(|i| i as u32),
+                bands: EQ_HZ.iter().map(|&hz| EqBand { hz, min: -60, max: 60, step: 5 }).collect(),
+                gains,
+            }
+        });
+    }
+
+    /// Writes all bands, one frame each; the gains show once every frame
+    /// was taken
+    fn write_eq(&mut self, gains: Gains, now: Instant, out: &mut Out) {
+        if self.eq_write.is_some() {
+            self.eq_next = Some(gains);
+            return;
+        }
+        for (band, &g) in gains.iter().enumerate() {
+            out.send(eq_frame(band, g));
+        }
+        self.eq_write = Some(EqWrite { gains, acks: 0, until: now + EQ_ACK_WAIT });
+    }
+
+    /// A band write's acknowledgement
+    fn eq_acked(&mut self, payload: &[u8], now: Instant, out: &mut Out) {
+        let Some(w) = self.eq_write.as_mut() else { return };
+        if payload != [EQ_TAKEN] {
+            tracing::warn!("EarFun: the earbuds refused an equalizer band ({payload:02X?})");
+            self.eq_ended(None, now, out);
+            return;
+        }
+        w.acks += 1;
+        if w.acks == EQ_BANDS {
+            let gains = w.gains;
+            tracing::info!("EarFun: equalizer written");
+            self.eq_ended(Some(gains), now, out);
+        }
+    }
+
+    /// The write ended: confirmed with `gains`, or not (the bands in force
+    /// are then not known)
+    fn eq_ended(&mut self, gains: Option<Gains>, now: Instant, out: &mut Out) {
+        self.eq_write = None;
+        self.eq_gains = gains;
+        if let Some(next) = self.eq_next.take() {
+            self.write_eq(next, now, out);
+        }
     }
 
     /// Multipoint as an answer to its read gives it
@@ -483,13 +665,27 @@ impl Noise {
         }
     }
 
-    fn take(&mut self, p: &Packet, now: Instant) {
+    fn take(&mut self, p: &Packet, now: Instant, out: &mut Out) {
+        if p.vendor == EQ_VENDOR && p.command == EQ_ACK {
+            self.eq_acked(&p.payload, now, out);
+            return;
+        }
         if p.vendor != VENDOR {
             return;
         }
         let command = p.command & !ANSWER;
         if self.pending.is_some_and(|(c, ..)| c == command) {
             self.pending = None;
+        }
+        if command == FIRMWARE_READ {
+            let refused = p.command & ANSWER != 0 && p.payload.first() != Some(&0x00);
+            let model = if refused { None } else { model_code(&p.payload) };
+            tracing::info!("EarFun: model {}", model.as_deref().unwrap_or("not known"));
+            if model.as_deref() == Some(AIR_PRO_4) && !self.eq {
+                tracing::info!("EarFun: equalizer found");
+                self.eq = true;
+            }
+            return;
         }
         let Some(r) = reply(p, command) else { return };
         let before = self.mode();
@@ -547,6 +743,8 @@ impl Protocol for Noise {
         let now = Instant::now();
         self.read_all();
         self.queue(MULTIPOINT_READ);
+        // Tells the model, and with it whether the equalizer is known
+        self.queue(FIRMWARE_READ);
         self.refresh = Some(now + REFRESH);
         self.pump(now, out);
         self.show(out);
@@ -555,7 +753,7 @@ impl Protocol for Noise {
     fn received(&mut self, data: &[u8], out: &mut Out) {
         let now = Instant::now();
         for p in self.packets.feed(data) {
-            self.take(&p, now);
+            self.take(&p, now, out);
         }
         if self.read_back.is_some_and(|t| t <= now) {
             self.read_back = None;
@@ -613,6 +811,27 @@ impl Protocol for Noise {
         self.multipoint_back = Some(Instant::now() + MULTIPOINT_BACK);
     }
 
+    /// Writes the preset's curve: the earbuds hold no preset of their own
+    fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
+        if !self.eq {
+            return;
+        }
+        let Some(gains) = preset_gains(preset) else { return };
+        tracing::info!("EarFun: equalizer preset {preset} written");
+        self.write_eq(gains, Instant::now(), out);
+        self.show(out);
+    }
+
+    /// Each gain goes to the nearest slider position of EarFun's app
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        if !self.eq {
+            return;
+        }
+        let Ok(gains) = <Gains>::try_from(gains) else { return };
+        self.write_eq(gains.map(nearest_step), Instant::now(), out);
+        self.show(out);
+    }
+
     /// Only the earbuds' answers to reads tell the mode: a request, or a
     /// write's answer, does not
     fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
@@ -634,10 +853,16 @@ impl Protocol for Noise {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.read_back, self.multipoint_back, self.refresh]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.pending.map(|(_, at, _)| at + READ_WAIT),
+            self.read_back,
+            self.multipoint_back,
+            self.refresh,
+            self.eq_write.as_ref().map(|w| w.until),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -672,6 +897,10 @@ impl Protocol for Noise {
             if self.multipoint.is_some() {
                 self.queue(MULTIPOINT_READ);
             }
+        }
+        if let Some(w) = self.eq_write.as_ref().filter(|w| w.until <= now) {
+            tracing::info!("EarFun: {} of {EQ_BANDS} equalizer bands acknowledged", w.acks);
+            self.eq_ended(None, now, out);
         }
         self.pump(now, out);
         self.show(out);
@@ -778,8 +1007,19 @@ mod tests {
         n.received(&hex(anc), &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
         n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        // Another model's firmware string: no equalizer
+        n.received(&firmware("F3-3071_20240101_v1.0.0"), &mut out);
         assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.eq, None);
         (n, out)
+    }
+
+    /// The answer to the firmware read
+    fn firmware(text: &str) -> Vec<u8> {
+        let mut p = vec![0xFF, 0x04, 0x00, (text.len() + 1) as u8, 0x00, 0x0A, 0x83, 0x09, 0x00];
+        p.extend(text.as_bytes());
+        p
     }
 
     #[test]
@@ -859,8 +1099,14 @@ mod tests {
         // Then multipoint's, twice
         assert_eq!(out.take_sent().last(), Some(&hex("FF 04 00 00 00 0A 03 26")));
         n.timer(t + READ_WAIT * 4, &mut out);
-        n.timer(t + READ_WAIT * 5, &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
+        // Then the firmware's, twice
+        n.timer(t + READ_WAIT * 5, &mut out);
+        n.timer(t + READ_WAIT * 6, &mut out);
+        assert_eq!(out.take_sent(), vec![hex("FF 04 00 00 00 0A 03 09"); 2]);
+        n.timer(t + READ_WAIT * 7, &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.eq, None);
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.multipoint, None);
         n.timer(t + REFRESH * 2, &mut out);
@@ -937,6 +1183,7 @@ mod tests {
             n.received(&hex("FF 04 00 02 00 0A 83 3B 00 02"), &mut out);
             out.take_sent();
             n.received(&hex(answer), &mut out);
+            out.take_sent();
             assert_eq!(out.status.multipoint, None, "{answer}");
             assert!(!out.status.noise_modes.is_empty());
             n.set_multipoint(true, &mut out);
@@ -949,6 +1196,7 @@ mod tests {
         n.received(&hex("FF 04 00 01 00 0A 83 15 01"), &mut out);
         n.received(&hex("FF 04 00 01 00 0A 83 3B 01"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 26 00 01"), &mut out);
+        n.received(&firmware("TW600-3091_20250919_v0.4.1"), &mut out);
         out.take_sent();
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.multipoint, Some(true));
@@ -1054,5 +1302,178 @@ mod tests {
         }
         assert_eq!(out.status.noise, Some(Transparency));
         assert!(out.status.left.is_none());
+    }
+
+    #[test]
+    fn eq_frames() {
+        assert_eq!(eq_frame(0, 0), hex("FF 04 00 09 00 1D 0E 01 A1 FE 98 00 5E 00 00 0B 33"));
+        assert_eq!(eq_frame(9, 60), hex("FF 04 00 09 00 1D 0E 01 AA FE 98 BB 80 01 68 0B 33"));
+        assert_eq!(eq_frame(1, -60), hex("FF 04 00 09 00 1D 0E 01 A2 FE 98 00 BD FE 98 0B 33"));
+        assert_eq!(packet(FIRMWARE_READ, &[]), hex("FF 04 00 00 00 0A 03 09"));
+    }
+
+    #[test]
+    fn eq_presets_and_steps() {
+        assert_eq!(preset_gains(0), Some([0; EQ_BANDS]));
+        // Rock: 4 5 2 0 0 1 2 3 3 2
+        assert_eq!(preset_gains(1), Some([20, 25, 10, 0, 0, 5, 10, 15, 15, 10]));
+        // Bass Boost 3: 4 9; Treble Reducer 3: -6 -10 -10
+        assert_eq!(preset_gains(20).unwrap()[..2], [20, 50]);
+        assert_eq!(preset_gains(29).unwrap()[7..], [-30, -60, -60]);
+        assert_eq!(preset_gains(30), None);
+        // No two presets share a curve
+        for i in 0..EQ_PRESETS.len() {
+            for j in 0..i {
+                assert_ne!(preset_gains(i), preset_gains(j), "{i} {j}");
+            }
+        }
+        assert_eq!(nearest_step(45), 40);
+        assert_eq!(nearest_step(-45), -40);
+        assert_eq!(nearest_step(55), 50);
+        assert_eq!(nearest_step(60), 60);
+        assert_eq!(nearest_step(-5), -5);
+    }
+
+    #[test]
+    fn model_codes() {
+        assert_eq!(model_code(b"\0TW600-3091_20250919_v0.4.1").as_deref(), Some("TW600"));
+        assert_eq!(model_code(b"TW600_20250919_v0.4.1").as_deref(), Some("TW600"));
+        assert_eq!(model_code(b"TW230-3071_v1").as_deref(), Some("TW230"));
+        assert_eq!(model_code(b"\0"), None);
+        assert_eq!(model_code(&[0, 0xC3, 0x28]), None);
+    }
+
+    /// A protocol past its first reads, the firmware read answered with
+    /// the Air Pro 4's
+    fn air_pro_4() -> (Noise, Out) {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 00"), &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 3B 00 02"), &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
+        assert_eq!(out.status.eq, None);
+        n.received(&firmware("TW600-3091_20250919_v0.4.1"), &mut out);
+        out.take_sent();
+        (n, out)
+    }
+
+    const ACK: &str = "FF 04 00 01 00 1D 0F 81 01";
+
+    #[test]
+    fn eq_offered_on_the_air_pro_4_not_known_until_written() {
+        let (_, out) = air_pro_4();
+        let eq = out.status.eq.unwrap();
+        assert_eq!(eq.presets.len(), 30);
+        assert_eq!(eq.presets[0], "Default");
+        assert_eq!(eq.presets[16], "Vocal Enhancement");
+        assert_eq!(eq.presets[29], "Treble Reducer 3");
+        assert_eq!(eq.preset, None);
+        assert!(eq.gains.is_empty());
+        assert_eq!(eq.bands.len(), 10);
+        assert_eq!(eq.bands[0], EqBand { hz: 31, min: -60, max: 60, step: 5 });
+        assert_eq!(eq.bands[9].hz, 16000);
+    }
+
+    #[test]
+    fn a_preset_writes_its_curve_shown_once_acknowledged() {
+        let (mut n, mut out) = air_pro_4();
+        n.set_eq_preset(1, &mut out);
+        let sent = out.take_sent();
+        let rock = preset_gains(1).unwrap();
+        assert_eq!(sent, (0..EQ_BANDS).map(|b| eq_frame(b, rock[b])).collect::<Vec<_>>());
+        assert_eq!(sent[0], hex("FF 04 00 09 00 1D 0E 01 A1 FE 98 00 5E 00 78 0B 33"));
+        for _ in 0..9 {
+            n.received(&hex(ACK), &mut out);
+        }
+        assert!(out.status.eq.as_ref().unwrap().gains.is_empty());
+        // The last one in pieces, the version byte 03
+        let last = hex("FF 03 00 01 00 1D 0F 81 01");
+        n.received(&last[..4], &mut out);
+        n.received(&last[4..], &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.gains, rock);
+        assert_eq!(eq.preset, Some(1));
+        assert!(out.take_sent().is_empty());
+        // Custom bands: each to the nearest slider position
+        let mut gains = [0i16; EQ_BANDS];
+        gains[0] = 45;
+        gains[9] = -55;
+        n.set_eq_gains(&gains, &mut out);
+        let sent = out.take_sent();
+        assert_eq!(sent[0], eq_frame(0, 40));
+        assert_eq!(sent[9], eq_frame(9, -50));
+        n.received(&hex(&[ACK; 10].join(" ")), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.gains[0], 40);
+        assert_eq!(eq.gains[9], -50);
+        assert_eq!(eq.preset, None);
+        // Back to flat: Default
+        n.set_eq_gains(&[0; EQ_BANDS], &mut out);
+        n.received(&hex(&[ACK; 10].join(" ")), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        assert_eq!(out.take_sent().len(), EQ_BANDS);
+        // Not one gain per band: nothing
+        n.set_eq_gains(&[0; 6], &mut out);
+        n.set_eq_preset(30, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn eq_refused_or_not_acknowledged_is_not_known() {
+        let (mut n, mut out) = air_pro_4();
+        n.set_eq_preset(2, &mut out);
+        n.received(&hex(&[ACK; 10].join(" ")), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        out.take_sent();
+        // A refusal: the bands in force are no longer known
+        n.set_eq_preset(3, &mut out);
+        n.received(&hex(&format!("{ACK} FF 04 00 01 00 1D 0F 81 00")), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.preset, None);
+        assert!(eq.gains.is_empty());
+        // Acknowledgements that stop half way
+        n.set_eq_preset(2, &mut out);
+        n.received(&hex(&[ACK; 4].join(" ")), &mut out);
+        let at = n.deadline().unwrap();
+        n.timer(at, &mut out);
+        assert!(out.status.eq.as_ref().unwrap().gains.is_empty());
+        // Stray acknowledgements change nothing
+        n.received(&hex(ACK), &mut out);
+        assert!(out.status.eq.unwrap().gains.is_empty());
+    }
+
+    #[test]
+    fn eq_asked_for_while_a_write_waits_follows_it() {
+        let (mut n, mut out) = air_pro_4();
+        n.set_eq_preset(1, &mut out);
+        assert_eq!(out.take_sent().len(), EQ_BANDS);
+        n.set_eq_preset(4, &mut out);
+        n.set_eq_preset(5, &mut out);
+        assert!(out.take_sent().is_empty());
+        n.received(&hex(&[ACK; 10].join(" ")), &mut out);
+        // The last one asked for, at once
+        let classical = preset_gains(5).unwrap();
+        assert_eq!(out.take_sent(), (0..EQ_BANDS).map(|b| eq_frame(b, classical[b])).collect::<Vec<_>>());
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        n.received(&hex(&[ACK; 10].join(" ")), &mut out);
+        assert_eq!(out.status.eq.unwrap().preset, Some(5));
+    }
+
+    #[test]
+    fn no_eq_written_to_other_models() {
+        let (mut n, mut out) = started("FF 04 00 02 00 0A 83 15 00 00", "FF 04 00 02 00 0A 83 3B 00 02");
+        n.set_eq_preset(1, &mut out);
+        n.set_eq_gains(&[0; EQ_BANDS], &mut out);
+        assert!(out.take_sent().is_empty());
+        // A refused firmware read tells nothing either
+        let mut n = Noise::default();
+        n.received(&hex("FF 04 00 01 00 0A 83 09 01"), &mut out);
+        assert_eq!(out.status.eq, None);
+        // Nor does another app's traffic
+        let mut n2 = Noise::default();
+        n2.observe(&firmware("TW600-3091_20250919_v0.4.1"), true, &mut out);
+        n2.observe(&hex(ACK), true, &mut out);
+        assert_eq!(out.status.eq, None);
     }
 }

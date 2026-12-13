@@ -13,11 +13,22 @@
 //!
 //! Multipoint (the earbuds' dual connection) is offered when their feature
 //! read lists it, and like the noise mode is shown as read back after a
-//! write. The equalizer is not offered: its layout is not known.
+//! write.
+//!
+//! The equalizer's presets (read with 0x010F, written with 0x0406) are
+//! offered when the capabilities list them, once the product id is read and
+//! is not one of the two models whose presets have other ids. realme's four
+//! presets: 0 Nature Balance, 1 Bass Boost, 2 Clear Vocals, 3 Clear Bass. A
+//! higher id is a preset the user made, shown as none. Such presets are not
+//! offered: writing one replaces or renumbers the presets the user kept. A
+//! write is read back; the earbuds also report a new preset themselves
+//! (0x0504), which is shown at once.
 //!
 //! While another app controls the earbuds, its noise, battery and feature
 //! reads are watched: the earbuds' answers show the mode, the batteries and
-//! multipoint. A write's answer shows nothing ("taken" only), nor does an
+//! multipoint. The preset shows from the answers to its preset reads and
+//! from the earbuds' reports, once its capabilities and product reads found
+//! realme's presets. A write's answer shows nothing ("taken" only), nor does an
 //! answer to a request not seen.
 //!
 //! Not tried with real earbuds yet.
@@ -25,7 +36,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use ipc::{BudBattery, BudsStatus, NoiseMode};
+use ipc::{BudBattery, BudsStatus, EqStatus, NoiseMode};
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -56,10 +67,20 @@ const NOISE_KIND: [u8; 2] = [1, 1];
 const MULTIPOINT_READ: [u8; 2] = [1, DUAL_CONNECTION];
 /// The earbuds asking for the time (not answered: its layout is not known)
 const TIME_REQUEST: u16 = 0x0500;
+/// The equalizer preset: read, written, and reported by the earbuds when it
+/// changes
+const EQ_READ: u16 = 0x010F;
+const EQ_WRITE: u16 = 0x0406;
+const EQ_REPORT: u16 = 0x0504;
+/// realme's presets by id, as realme's app names them
+const EQ_PRESETS: [&str; 4] = ["Nature Balance", "Bass Boost", "Clear Vocals", "Clear Bass"];
+/// Products whose presets have other ids (Buds T110, Buds T01)
+const OTHER_PRESETS: [u32; 2] = [0x062812, 0x064412];
 
 // Bits of the capabilities read
 const CAN_READ_BATTERY: usize = 1;
 const HAS_NOISE_CONTROL: usize = 8;
+const HAS_EQ_PRESETS: usize = 10;
 
 // The earbuds' noise modes
 const OFF: u8 = 0x01;
@@ -150,6 +171,38 @@ fn read_batteries(payload: &[u8], status: &mut BudsStatus) -> bool {
     true
 }
 
+/// The product id in a product read's answer
+fn read_product(payload: &[u8]) -> Option<u32> {
+    match payload {
+        &[0, low, middle, high] => Some(u32::from_le_bytes([low, middle, high, 0])),
+        _ => None,
+    }
+}
+
+/// Whether realme's four presets are those of `product`
+fn presets_known(product: u32) -> bool {
+    !OTHER_PRESETS.contains(&product)
+}
+
+/// The preset in force from a read's answer (status 0, the id). An id past
+/// the four presets is the user's own preset: shown as none.
+fn read_preset(payload: &[u8]) -> Option<Option<u32>> {
+    match payload {
+        &[0, id] => Some(preset_of(id)),
+        _ => None,
+    }
+}
+
+fn preset_of(id: u8) -> Option<u32> {
+    (usize::from(id) < EQ_PRESETS.len()).then_some(u32::from(id))
+}
+
+/// The equalizer with `preset` in force: presets only, the user's own
+/// preset is not offered (writing one replaces the presets the user kept)
+fn eq_status(preset: Option<u32>) -> EqStatus {
+    EqStatus { presets: EQ_PRESETS.map(str::to_owned).to_vec(), preset, ..EqStatus::default() }
+}
+
 /// A request waiting for its answer
 struct Waiting {
     command: u16,
@@ -191,6 +244,16 @@ struct Realme {
     poll: Option<Instant>,
     /// The capabilities read went unanswered: nothing more is asked
     given_up: bool,
+    /// The capabilities list the presets
+    eq_capable: bool,
+    /// The presets are offered: listed, and the product's ids are realme's
+    eq: bool,
+    /// The preset of the write waiting for its answer
+    writing_eq: Option<u8>,
+    eq_read_back: Option<Instant>,
+    /// What another app's reads found: the presets listed, the product
+    app_eq_capable: bool,
+    app_product: Option<u32>,
 }
 
 impl Realme {
@@ -214,6 +277,12 @@ impl Realme {
             multipoint_read_back: None,
             poll: None,
             given_up: false,
+            eq_capable: false,
+            eq: false,
+            writing_eq: None,
+            eq_read_back: None,
+            app_eq_capable: false,
+            app_product: None,
         }
     }
 
@@ -240,6 +309,9 @@ impl Realme {
         if self.multipoint {
             self.ask(FEATURES_READ, &MULTIPOINT_READ);
         }
+        if self.eq {
+            self.ask(EQ_READ, &[]);
+        }
     }
 
     /// The next request, when one is due
@@ -255,6 +327,9 @@ impl Realme {
         if command == FEATURE_WRITE {
             self.writing_multipoint = payload.get(1).map(|&v| v == 1);
         }
+        if command == EQ_WRITE {
+            self.writing_eq = payload.first().copied();
+        }
         sent.push(packet(command, self.sequence, &payload));
         self.waiting = Some(Waiting { command, sequence: self.sequence, until: now + ANSWER_TIMEOUT });
     }
@@ -264,7 +339,7 @@ impl Realme {
             Some(w) => Some(w.until),
             None => (!self.queue.is_empty()).then_some(self.next_send),
         };
-        [send, self.read_back, self.multipoint_read_back, self.poll].into_iter().flatten().min()
+        [send, self.read_back, self.multipoint_read_back, self.eq_read_back, self.poll].into_iter().flatten().min()
     }
 
     fn timer(&mut self, now: Instant, status: &mut BudsStatus, sent: &mut Vec<Vec<u8>>) {
@@ -276,6 +351,9 @@ impl Realme {
             }
             if w.command == FEATURE_WRITE {
                 self.writing_multipoint = None;
+            }
+            if w.command == EQ_WRITE {
+                self.writing_eq = None;
             }
             if w.command == CAPABILITIES_READ {
                 self.capabilities_tries += 1;
@@ -300,6 +378,10 @@ impl Realme {
             self.multipoint_read_back = None;
             self.ask(FEATURES_READ, &MULTIPOINT_READ);
         }
+        if self.eq_read_back.is_some_and(|t| t <= now) {
+            self.eq_read_back = None;
+            self.ask(EQ_READ, &[]);
+        }
         if self.poll.is_some_and(|t| t <= now) {
             self.poll = Some(now + POLL);
             if self.queue.is_empty() {
@@ -321,6 +403,14 @@ impl Realme {
             tracing::info!("realme: the earbuds ask for the time, not answered");
             return;
         }
+        if answer.command == EQ_REPORT {
+            if self.eq
+                && let &[id] = &answer.payload[..]
+            {
+                self.eq_shown(preset_of(id), status);
+            }
+            return;
+        }
         let matches = self
             .waiting
             .as_ref()
@@ -336,6 +426,7 @@ impl Realme {
             CAPABILITIES_READ if payload.first() == Some(&0) => {
                 self.noise = capability(&payload, HAS_NOISE_CONTROL);
                 self.batteries = capability(&payload, CAN_READ_BATTERY);
+                self.eq_capable = capability(&payload, HAS_EQ_PRESETS);
                 tracing::info!("realme: noise control {}, battery read {}", self.noise, self.batteries);
                 self.ask_reads();
                 // Last: whether the earbuds have dual connection at all
@@ -350,10 +441,23 @@ impl Realme {
                 self.given_up = true;
             }
             PRODUCT_READ => {
-                if let [0, low, middle, high] = payload[..] {
-                    tracing::info!("realme: product {:06X}", u32::from_le_bytes([low, middle, high, 0]));
+                if let Some(product) = read_product(&payload) {
+                    tracing::info!("realme: product {product:06X}");
+                    // The capabilities come first
+                    if self.eq_capable && presets_known(product) {
+                        self.eq = true;
+                        self.ask(EQ_READ, &[]);
+                        if self.poll.is_none() {
+                            self.poll = Some(now + POLL);
+                        }
+                    }
                 }
             }
+            EQ_READ => match read_preset(&payload) {
+                Some(preset) => self.eq_shown(preset, status),
+                None => tracing::info!("realme: equalizer preset not read ({payload:02X?})"),
+            },
+            EQ_WRITE => self.eq_written(&payload, now),
             NOISE_READ => self.noise_read(&payload, status),
             NOISE_WRITE => self.noise_written(&payload, now, status),
             FEATURES_READ => self.multipoint_read(&payload, now, status),
@@ -398,6 +502,25 @@ impl Realme {
         }
     }
 
+    fn eq_shown(&mut self, preset: Option<u32>, status: &mut BudsStatus) {
+        if status.eq.as_ref().is_none_or(|e| e.preset != preset) {
+            tracing::info!("realme: equalizer preset {preset:?}");
+        }
+        status.eq = Some(eq_status(preset));
+    }
+
+    fn eq_written(&mut self, payload: &[u8], now: Instant) {
+        let Some(id) = self.writing_eq.take() else { return };
+        match payload.first() {
+            Some(0) => {
+                tracing::info!("realme: equalizer preset {id} taken, read back");
+                self.eq_read_back = Some(now + READ_BACK);
+            }
+            Some(&NOT_WORN) => tracing::info!("realme: equalizer preset {id} refused, the earbuds are not worn"),
+            other => tracing::info!("realme: equalizer preset {id} refused ({other:02X?})"),
+        }
+    }
+
     fn multipoint_read(&mut self, payload: &[u8], now: Instant, status: &mut BudsStatus) {
         if payload.first() != Some(&0) {
             tracing::info!("realme: features not read ({:02X?})", payload.first());
@@ -436,7 +559,10 @@ impl Realme {
     fn observe(&mut self, data: &[u8], from_earbuds: bool, status: &mut BudsStatus) {
         if !from_earbuds {
             for request in self.app_packets.feed(data) {
-                if matches!(request.command, NOISE_READ | BATTERY_READ | FEATURES_READ) {
+                if matches!(
+                    request.command,
+                    NOISE_READ | BATTERY_READ | FEATURES_READ | CAPABILITIES_READ | PRODUCT_READ | EQ_READ
+                ) {
                     if self.asked.len() == MAX_ASKED {
                         self.asked.pop_front();
                     }
@@ -447,6 +573,14 @@ impl Realme {
             return;
         }
         for answer in self.buds_packets.feed(data) {
+            // The earbuds report a new preset
+            if answer.command == EQ_REPORT
+                && self.app_eq()
+                && let &[id] = &answer.payload[..]
+            {
+                status.eq = Some(eq_status(preset_of(id)));
+                continue;
+            }
             // Notifications and the earbuds' own requests are not placed
             if answer.command & ANSWER == 0 {
                 continue;
@@ -482,9 +616,33 @@ impl Realme {
                         status.multipoint = Some(on);
                     }
                 }
+                CAPABILITIES_READ if answer.payload.first() == Some(&0) => {
+                    self.app_eq_capable = capability(&answer.payload, HAS_EQ_PRESETS);
+                }
+                PRODUCT_READ => self.app_product = read_product(&answer.payload),
+                EQ_READ if self.app_eq() => {
+                    if let Some(preset) = read_preset(&answer.payload) {
+                        status.eq = Some(eq_status(preset));
+                    }
+                }
                 _ => {}
             }
         }
+    }
+
+    /// Another app's reads found the presets listed and realme's ids
+    fn app_eq(&self) -> bool {
+        self.app_eq_capable && self.app_product.is_some_and(presets_known)
+    }
+
+    fn set_eq_preset(&mut self, preset: usize, now: Instant, sent: &mut Vec<Vec<u8>>) {
+        let Some(id) = u8::try_from(preset).ok().filter(|&id| usize::from(id) < EQ_PRESETS.len()) else { return };
+        if !self.eq || self.given_up {
+            return;
+        }
+        self.queue.retain(|(c, _)| *c != EQ_WRITE);
+        self.queue.push_back((EQ_WRITE, vec![id]));
+        self.send_due(now, sent);
     }
 
     fn set_noise(&mut self, mode: NoiseMode, now: Instant, status: &BudsStatus, sent: &mut Vec<Vec<u8>>) {
@@ -537,6 +695,12 @@ impl Protocol for Realme {
     fn set_multipoint(&mut self, on: bool, out: &mut Out) {
         let mut sent = Vec::new();
         Realme::set_multipoint(self, on, Instant::now(), &mut sent);
+        send_all(sent, out);
+    }
+
+    fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
+        let mut sent = Vec::new();
+        Realme::set_eq_preset(self, preset, Instant::now(), &mut sent);
         send_all(sent, out);
     }
 
@@ -971,5 +1135,166 @@ mod tests {
         assert!(s.noise_modes.is_empty());
         r.set_noise(NoiseMode::Off, Instant::now(), &s, &mut sent);
         assert_eq!(sent.len(), 2);
+    }
+
+    /// The command and sequence of a frame sent
+    fn sent_request(frame: &[u8]) -> (u16, u8) {
+        (u16::from_le_bytes([frame[4], frame[5]]), frame[6])
+    }
+
+    /// Runs the earbuds until nothing more is asked: each request sent is
+    /// answered with what `earbuds` gives for its command (None: no
+    /// answer). The commands sent, in order.
+    fn run(r: &mut Realme, s: &mut BudsStatus, t: &mut Instant, earbuds: impl Fn(u16) -> Option<Vec<u8>>) -> Vec<u16> {
+        let mut commands = Vec::new();
+        for _ in 0..32 {
+            let mut sent = Vec::new();
+            *t = (*t + REQUEST_GAP).max(r.next_send);
+            r.timer(*t, s, &mut sent);
+            let Some(frame) = sent.pop() else { break };
+            let (command, sequence) = sent_request(&frame);
+            commands.push(command);
+            match earbuds(command) {
+                Some(payload) => r.received(&answer(command, sequence, &payload), *t, s, &mut sent),
+                None => *t += ANSWER_TIMEOUT,
+            }
+        }
+        commands
+    }
+
+    /// Earbuds with the presets (capability bit 10), product `product`,
+    /// preset `preset` in force; no noise control or battery read
+    fn presets_buds(product: [u8; 3], preset: u8) -> impl Fn(u16) -> Option<Vec<u8>> {
+        move |command| match command {
+            CAPABILITIES_READ => Some(vec![0, 0x00, 0x04]),
+            PRODUCT_READ => Some(vec![0, product[0], product[1], product[2]]),
+            FEATURES_READ => Some(vec![0, 0]),
+            EQ_READ => Some(vec![0, preset]),
+            EQ_WRITE => Some(vec![0]),
+            _ => None,
+        }
+    }
+
+    /// The Buds T310's product id, low byte first
+    const T310: [u8; 3] = [0x12, 0x3C, 0x06];
+
+    #[test]
+    fn preset_frames() {
+        assert_eq!(packet(EQ_READ, 7, &[]), hex("AA 07 00 00 0F 01 07 00 00"));
+        assert_eq!(packet(EQ_WRITE, 7, &[1]), hex("AA 08 00 00 06 04 07 01 00 01"));
+        assert_eq!(packet(EQ_WRITE, 7, &[3]), hex("AA 08 00 00 06 04 07 01 00 03"));
+        assert_eq!(read_product(&[0, 0x12, 0x3C, 0x06]), Some(0x063C12));
+        assert_eq!(read_preset(&[0, 4]), Some(None));
+        assert_eq!(read_preset(&[0, 2]), Some(Some(2)));
+        assert_eq!(read_preset(&[1, 2]), None);
+    }
+
+    #[test]
+    fn presets_offered_written_and_reported() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        let mut t = Instant::now();
+        r.start(t);
+        let commands = run(&mut r, &mut s, &mut t, presets_buds(T310, 1));
+        assert_eq!(commands, [CAPABILITIES_READ, PRODUCT_READ, FEATURES_READ, EQ_READ]);
+        let eq = s.eq.clone().unwrap();
+        assert_eq!(eq.presets, ["Nature Balance", "Bass Boost", "Clear Vocals", "Clear Bass"]);
+        assert_eq!(eq.preset, Some(1));
+        assert!(eq.bands.is_empty());
+        assert!(s.noise_modes.is_empty());
+        // Clear Bass: written, shown once read back
+        let mut sent = Vec::new();
+        t += REQUEST_GAP;
+        r.set_eq_preset(3, t, &mut sent);
+        assert_eq!(sent.len(), 1);
+        let (command, sequence) = sent_request(&sent[0]);
+        assert_eq!(sent[0], packet(EQ_WRITE, sequence, &[3]));
+        r.received(&answer(command, sequence, &[0]), t, &mut s, &mut sent);
+        assert_eq!(s.eq.as_ref().unwrap().preset, Some(1));
+        t += READ_BACK;
+        assert_eq!(run(&mut r, &mut s, &mut t, presets_buds(T310, 3)), [EQ_READ]);
+        assert_eq!(s.eq.as_ref().unwrap().preset, Some(3));
+        // Changed elsewhere: the earbuds report it
+        let mut sent = Vec::new();
+        r.received(&packet(EQ_REPORT, 0, &[2]), t, &mut s, &mut sent);
+        assert!(sent.is_empty());
+        assert_eq!(s.eq.as_ref().unwrap().preset, Some(2));
+        // A preset of the user's own: none shown, and never written
+        r.received(&packet(EQ_REPORT, 0, &[4]), t, &mut s, &mut sent);
+        assert_eq!(s.eq.as_ref().unwrap().preset, None);
+        r.set_eq_preset(4, t, &mut sent);
+        assert!(sent.is_empty());
+        // The poll reads it again
+        t += POLL;
+        assert!(run(&mut r, &mut s, &mut t, presets_buds(T310, 0)).contains(&EQ_READ));
+        assert_eq!(s.eq.as_ref().unwrap().preset, Some(0));
+    }
+
+    #[test]
+    fn a_refused_preset_is_not_read_back() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        let mut t = Instant::now();
+        r.start(t);
+        run(&mut r, &mut s, &mut t, presets_buds(T310, 0));
+        let mut sent = Vec::new();
+        t += REQUEST_GAP;
+        r.set_eq_preset(1, t, &mut sent);
+        let (command, sequence) = sent_request(&sent[0]);
+        r.received(&answer(command, sequence, &[NOT_WORN]), t, &mut s, &mut sent);
+        assert_eq!(r.eq_read_back, None);
+        assert_eq!(s.eq.unwrap().preset, Some(0));
+    }
+
+    #[test]
+    fn no_presets_on_other_models_or_without_the_capability() {
+        // The Buds T110 and T01 have presets of other ids
+        for product in [[0x12, 0x28, 0x06], [0x12, 0x44, 0x06]] {
+            let mut r = Realme::new();
+            let mut s = BudsStatus::default();
+            let mut t = Instant::now();
+            r.start(t);
+            let commands = run(&mut r, &mut s, &mut t, presets_buds(product, 0));
+            assert!(!commands.contains(&EQ_READ));
+            assert_eq!(s.eq, None);
+            let mut sent = Vec::new();
+            r.set_eq_preset(1, t, &mut sent);
+            r.received(&packet(EQ_REPORT, 0, &[1]), t, &mut s, &mut sent);
+            assert!(sent.is_empty());
+            assert_eq!(s.eq, None);
+        }
+        // Not in the capabilities
+        let (mut r, mut s, t) = running(OFF);
+        let mut sent = Vec::new();
+        r.set_eq_preset(1, t, &mut sent);
+        r.received(&packet(EQ_REPORT, 0, &[1]), t, &mut s, &mut sent);
+        assert!(sent.is_empty());
+        assert_eq!(s.eq, None);
+    }
+
+    #[test]
+    fn another_apps_preset_reads_and_reports() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        // A preset read before the capabilities and product: nothing
+        watch(&mut r, &mut s, &packet(EQ_READ, 1, &[]), &answer(EQ_READ, 1, &[0, 1]), 3);
+        assert_eq!(s.eq, None);
+        let app = [packet(CAPABILITIES_READ, 2, &[]), packet(PRODUCT_READ, 3, &[]), packet(EQ_READ, 4, &[])].concat();
+        let buds = [
+            answer(CAPABILITIES_READ, 2, &[0, 0x00, 0x04]),
+            answer(PRODUCT_READ, 3, &[0, 0x12, 0x3C, 0x06]),
+            answer(EQ_READ, 4, &[0, 2]),
+        ]
+        .concat();
+        watch(&mut r, &mut s, &app, &buds, 5);
+        assert_eq!(s.eq.as_ref().unwrap().preset, Some(2));
+        // A report from the earbuds; the app's write and its answer tell nothing
+        watch(&mut r, &mut s, &[], &packet(EQ_REPORT, 0, &[3]), 4);
+        assert_eq!(s.eq.as_ref().unwrap().preset, Some(3));
+        watch(&mut r, &mut s, &packet(EQ_WRITE, 5, &[1]), &answer(EQ_WRITE, 5, &[0]), 4);
+        assert_eq!(s.eq.as_ref().unwrap().preset, Some(3));
+        let mut out = Out::default();
+        Protocol::observe(&mut r, &[], true, &mut out);
+        assert!(out.take_sent().is_empty());
     }
 }
