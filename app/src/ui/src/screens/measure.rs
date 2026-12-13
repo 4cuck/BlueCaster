@@ -110,6 +110,10 @@ pub struct Measure {
     mono: bool,
     /// profile.set_headset_mic is under way
     mic_switching: bool,
+    /// The microphone turned on here: its profile and the mode it had,
+    /// put back when it is turned off or the tab closes (the switch is for
+    /// the measurement, not a setting of the profile)
+    mic_restore: Option<(String, HeadsetMicMode)>,
     rate: u32,
     seconds: u32,
     saving: bool,
@@ -183,6 +187,7 @@ impl Measure {
             invert: false,
             mono: false,
             mic_switching: false,
+            mic_restore: None,
             rate: WAV_DEFAULT_RATE,
             seconds: WAV_DEFAULT_SECONDS,
             saving: false,
@@ -243,6 +248,9 @@ impl Measure {
             let level_db = this.mic_tools.monitor_db;
             app::request::<serde_json::Value>(Method::MeasureMicMonitor { on: false, level_db }, cx).detach();
             app::request::<serde_json::Value>(Method::MeasureMicRecord { on: false }, cx).detach();
+            if let Some((name, mode)) = this.mic_restore.take() {
+                app::request::<serde_json::Value>(Method::ProfileSetHeadsetMic { name: Some(name), mode }, cx).detach();
+            }
         })
         .detach();
         // The spectrum while the tab shows (the task ends with it)
@@ -758,14 +766,39 @@ impl Measure {
             .into_any_element()
     }
 
-    /// The headset microphone of the stream's profile on (mode On) or
-    /// muted (its mode kept)
+    /// The headset microphone of the stream's profile on (mode On) for the
+    /// measurement, or back to the mode it had before (Auto when it was
+    /// turned on elsewhere)
     fn set_mic(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some((name, mode_now)) = app::core(cx).read(cx).snap().and_then(|s| {
+            let name = s.stream.profile.clone()?;
+            let p = s.profiles.iter().find(|p| p.name == name)?;
+            let mode = match p.headset_mic.as_str() {
+                "on" => HeadsetMicMode::On,
+                "auto" => HeadsetMicMode::Auto,
+                _ => HeadsetMicMode::Off,
+            };
+            Some((name, mode))
+        }) else {
+            return;
+        };
+        let mode = if on {
+            if mode_now != HeadsetMicMode::On {
+                self.mic_restore = Some((name.clone(), mode_now));
+            }
+            HeadsetMicMode::On
+        } else {
+            match self.mic_restore.take() {
+                Some((was, mode)) if was == name => mode,
+                _ => HeadsetMicMode::Auto,
+            }
+        };
         self.mic_switching = true;
         cx.notify();
-        let mode = if on { HeadsetMicMode::On } else { HeadsetMicMode::Off };
-        let task =
-            app::run(app::request::<serde_json::Value>(Method::ProfileSetHeadsetMic { name: None, mode }, cx), cx);
+        let task = app::run(
+            app::request::<serde_json::Value>(Method::ProfileSetHeadsetMic { name: Some(name), mode }, cx),
+            cx,
+        );
         cx.spawn(async move |this: WeakEntity<Measure>, cx: &mut gpui_kit::AsyncApp| {
             task.await;
             let _ = this.update(cx, |this, cx| {
