@@ -1550,6 +1550,19 @@ fn ask_records(host: &BtHost, device: [u8; 6]) -> Option<Vec<SdpRecord>> {
 /// `kept`: the vendor an earlier connection's Device ID gave
 /// ([`KnownCodecs::vendor`])
 fn vendor_made(host: &BtHost, req: &StreamRequest, records: &mut Records, kept: Option<&str>, id: &str) -> bool {
+    vendor_told(host, req, records, kept, id, true)
+}
+
+/// As [`vendor_made`]; `log_others`: also logs the Device ID of earbuds
+/// that are not the vendor's
+fn vendor_told(
+    host: &BtHost,
+    req: &StreamRequest,
+    records: &mut Records,
+    kept: Option<&str>,
+    id: &str,
+    log_others: bool,
+) -> bool {
     let Some(v) = vendor::vendor(id) else { return false };
     match vendor::mode(id) {
         vendor::Mode::Never => {
@@ -1569,6 +1582,7 @@ fn vendor_made(host: &BtHost, req: &StreamRequest, records: &mut Records, kept: 
     // vendors that say so (Vendor::service_over_device_id)
     let claim = v.claim(d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id));
     match d {
+        _ if !claim.theirs() && !log_others => {}
         None if claim == vendor::Claim::EarlierDeviceId => {
             tracing::info!("{}: no Device ID from the device this time, theirs by an earlier one", v.name)
         }
@@ -1590,6 +1604,27 @@ fn vendor_made(host: &BtHost, req: &StreamRequest, records: &mut Records, kept: 
         ),
     }
     claim.theirs()
+}
+
+/// For a vendor [`vendor_made`] took the device for: whether their Device ID
+/// or own service tells, or only developer mode's Always. Logs nothing.
+fn control_pick(
+    host: &BtHost,
+    req: &StreamRequest,
+    records: &mut Records,
+    kept: Option<&str>,
+    v: &vendor::Vendor,
+) -> vendor::control::Pick {
+    if vendor::mode(v.id) != vendor::Mode::Always {
+        return vendor::control::Pick::Claimed;
+    }
+    let listed = records.get(host, req.device);
+    let d = listed.and_then(bt_host::device_id);
+    if v.claim(d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id)).theirs() {
+        vendor::control::Pick::Claimed
+    } else {
+        vendor::control::Pick::Always
+    }
 }
 
 /// Whether the device lists a codec AirPods never offer (they list SBC and AAC)
@@ -2947,23 +2982,43 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         inner.start_apple(host.clone(), req.device);
     }
     // Other makers' earbuds: noise control over their own control service
-    // ([`vendor::control`]), the first maker whose earbuds these are. Makers
-    // not tried with real earbuds: developer mode only.
-    let control = if airpods || stopped() {
+    // ([`vendor::control`]), of every maker whose earbuds these may be: those
+    // their Device ID or own service tells first, then those developer
+    // mode's Always names, each tried until one answers. Makers not tried
+    // with real earbuds: developer mode only.
+    let makers = if airpods || stopped() {
         None
     } else {
-        vendor::VENDORS
-            .iter()
-            .filter(|v| v.control.is_some() && (inner.developer() || !v.untested))
-            .find(|v| match vendors_checked.iter().find(|(id, _)| *id == v.id) {
+        let mut list = Vec::new();
+        let mut asked = 0;
+        for v in vendor::VENDORS.iter().filter(|v| inner.developer() || !v.untested) {
+            let Some(control) = v.control.as_ref() else { continue };
+            let theirs = match vendors_checked.iter().find(|(id, _)| *id == v.id) {
                 // Told already (its codec switch): not asked, nor logged, again
                 Some(&(_, theirs)) => theirs,
-                None => vendor_made(&host, &req, &mut records, kept.as_deref(), v.id),
-            })
-            .and_then(|v| v.control.as_ref())
+                None => {
+                    asked += 1;
+                    vendor_told(&host, &req, &mut records, kept.as_deref(), v.id, false)
+                }
+            };
+            if theirs {
+                list.push((control_pick(&host, &req, &mut records, kept.as_deref(), v), v.name, control));
+            }
+        }
+        let makers = vendor::control::Makers::new(list);
+        match &makers {
+            Some(m) if m.names().len() > 1 => {
+                tracing::info!("earbuds control: makers tried in turn: {}", m.names().join(", "))
+            }
+            None if asked > 0 => {
+                tracing::info!("earbuds control: not the earbuds of any of {asked} makers with noise control")
+            }
+            _ => {}
+        }
+        makers
     };
-    if let Some(c) = control {
-        inner.start_earbuds_control(c, host.clone(), req.device);
+    if let Some(m) = &makers {
+        inner.start_earbuds_control(m.clone(), host.clone(), req.device);
     }
     let _earbuds = EarbudsMark(inner);
 
@@ -3687,8 +3742,9 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         // The control channel went with the connection
         if airpods {
             inner.start_apple(host.clone(), req.device);
-        } else if let Some(c) = control {
-            inner.start_earbuds_control(c, host.clone(), req.device);
+        } else if let Some(m) = &makers {
+            // From the maker tried last: those before it were not the earbuds'
+            inner.start_earbuds_control(m.clone(), host.clone(), req.device);
         }
     }
 

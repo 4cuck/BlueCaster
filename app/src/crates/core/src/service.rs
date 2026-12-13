@@ -915,8 +915,9 @@ impl crate::pc_link::Owner for LinkOwner {
 /// The vendor control of the stream's earbuds, and who controls them
 #[derive(Default)]
 struct EarbudsControl {
-    /// The stream's earbuds and their maker's control, while it streams
-    target: Option<(&'static crate::vendor::control::Control, Arc<BtHost>, [u8; 6])>,
+    /// The stream's earbuds and the makers whose control they may have,
+    /// while it streams
+    target: Option<(crate::vendor::control::Makers, Arc<BtHost>, [u8; 6])>,
     /// The devices each connected IPC client opened an RFCOMM channel to
     claims: std::collections::HashMap<u64, std::collections::HashSet<[u8; 6]>>,
     /// While a client controls the target's earbuds: their state as its
@@ -2124,18 +2125,14 @@ impl Inner {
             session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>);
     }
 
-    /// Opens a vendor's control channel of the stream to `device` (a
-    /// running one ends first). While an IPC client controls the earbuds
-    /// ([`Inner::external_channel`]), only watches what it does instead.
-    pub fn start_earbuds_control(
-        &self,
-        control: &'static crate::vendor::control::Control,
-        host: Arc<BtHost>,
-        device: [u8; 6],
-    ) {
+    /// Opens a vendor's control channel of the stream to `device`, of the
+    /// maker `makers` tries now (a running one ends first). While an IPC
+    /// client controls the earbuds ([`Inner::external_channel`]), only
+    /// watches what it does instead.
+    pub fn start_earbuds_control(&self, makers: crate::vendor::control::Makers, host: Arc<BtHost>, device: [u8; 6]) {
         let claimed = {
             let mut c = self.lock_earbuds_control();
-            c.target = Some((control, host.clone(), device));
+            c.target = Some((makers.clone(), host.clone(), device));
             c.watcher = None;
             c.shown = None;
             c.claimed(device)
@@ -2146,7 +2143,7 @@ impl Inner {
             self.start_watch(device);
             return;
         }
-        let session = crate::vendor::control::Session::start(control, host, device, self.event_sender());
+        let session = crate::vendor::control::Session::start(makers, host, device, self.event_sender());
         let old = std::mem::replace(
             &mut *self.earbuds.lock().unwrap_or_else(|e| e.into_inner()),
             session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>),
@@ -2180,10 +2177,12 @@ impl Inner {
 
     /// Starts watching another app's traffic with the stream's earbuds
     fn start_watch(&self, device: [u8; 6]) {
-        let Some((control, host, _)) = self.lock_earbuds_control().target.clone().filter(|t| t.2 == device) else {
+        let Some((makers, host, _)) = self.lock_earbuds_control().target.clone().filter(|t| t.2 == device) else {
             return;
         };
-        // May ask the device's SDP records: not under the lock
+        // The maker the session tried last. May ask the device's SDP
+        // records: not under the lock.
+        let control = makers.control();
         let places = (control.places)(&host, device);
         let watcher = crate::vendor::control::Watcher::new(control, &places);
         let mut c = self.lock_earbuds_control();
@@ -2252,10 +2251,10 @@ impl Inner {
                 _ => None,
             }
         };
-        if let Some((control, host, device)) = again {
+        if let Some((makers, host, device)) = again {
             tracing::info!("earbuds control: the other app has gone, BlueCaster controls the earbuds again");
             self.send_event(ServiceEvent::Buds(None));
-            self.start_earbuds_control(control, host, device);
+            self.start_earbuds_control(makers, host, device);
         }
     }
 
