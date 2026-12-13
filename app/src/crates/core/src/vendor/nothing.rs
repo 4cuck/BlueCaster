@@ -31,9 +31,11 @@
 //! written is the strongest noise cancelling level, adaptive, transparency
 //! or off; any level reported counts as noise cancellation. The modes
 //! offered are known for a few model codes; other models that report a
-//! mode are offered every one, and a mode they do not take goes. Nothing is
-//! offered until the earbuds report a mode. A write's acknowledgement only
-//! means it arrived, so the mode is read back before it is shown.
+//! mode are offered every one, and a mode they refuse goes. Nothing is
+//! offered until the earbuds report a mode (also one not known); the read
+//! is tried again after growing pauses while it gets no answer. A write's
+//! acknowledgement only means it arrived, so the mode is read back, up to
+//! three times in about 5 s, before it is shown.
 //!
 //! Dual connection is offered once the earbuds report it, and read back
 //! after a write as the mode is. Some models restart to apply it: the
@@ -158,6 +160,22 @@ impl Frame {
     }
 }
 
+/// A frame's size by its header: None when the header is not all there or
+/// announces more than any frame holds
+fn frame_size(b: &[u8]) -> Option<usize> {
+    let control = u16::from_le_bytes([*b.get(1)?, *b.get(2)?]);
+    let length = usize::from(u16::from_le_bytes([*b.get(5)?, *b.get(6)?]));
+    (length <= MAX_PAYLOAD).then_some(HEADER + length + if control & CONTROL_CRC != 0 { 2 } else { 0 })
+}
+
+/// Whether `b` starts with a whole frame whose CRC is right
+fn whole_frame_at(b: &[u8]) -> bool {
+    let Some(total) = frame_size(b) else { return false };
+    u16::from_le_bytes([b[1], b[2]]) & CONTROL_CRC != 0
+        && b.len() >= total
+        && crc16(&b[..total - 2]) == u16::from_le_bytes([b[total - 2], b[total - 1]])
+}
+
 /// Cuts the bytes received into frames: one may come in pieces, one piece
 /// may hold several. Bytes that start no valid frame are skipped.
 #[derive(Default)]
@@ -182,13 +200,19 @@ impl Frames {
             let control = u16::from_le_bytes([b[1], b[2]]);
             let command = u16::from_le_bytes([b[3], b[4]]);
             let length = usize::from(u16::from_le_bytes([b[5], b[6]]));
-            if length > MAX_PAYLOAD {
+            let Some(total) = frame_size(b) else {
                 self.buf.drain(..1);
                 continue;
-            }
+            };
             let with_crc = control & CONTROL_CRC != 0;
-            let total = HEADER + length + if with_crc { 2 } else { 0 };
             if b.len() < total {
+                // A stray start byte may announce more than ever comes: a
+                // whole frame with a right CRC after it means it began none
+                if let Some(at) = (1..b.len()).find(|&i| b[i] == START && whole_frame_at(&b[i..])) {
+                    tracing::debug!("Nothing: {at} bytes before a frame skipped");
+                    self.buf.drain(..at);
+                    continue;
+                }
                 break;
             }
             if with_crc && crc16(&b[..total - 2]) != u16::from_le_bytes([b[total - 2], b[total - 1]]) {
@@ -200,6 +224,11 @@ impl Frames {
             self.buf.drain(..total);
         }
         out
+    }
+
+    /// Drops the bytes of a frame not complete yet; how many
+    fn drop_held(&mut self) -> usize {
+        std::mem::take(&mut self.buf).len()
     }
 }
 
@@ -639,11 +668,14 @@ const BATTERY_CASE: u8 = 0x04;
 /// Headphones' one battery
 const BATTERY_SINGLE: u8 = 0x06;
 
-/// From a mode written to its read-back, and between read-backs (some
-/// earbuds report the old mode at first)
-const READ_BACK: Duration = Duration::from_secs(1);
-const READ_BACK_AGAIN: Duration = Duration::from_secs(2);
-const READ_BACKS: u8 = 2;
+/// From a value written to its first read-back, then between read-backs
+/// (about 5 s in all): slow earbuds report the old value at first
+const READ_BACKS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(2)];
+/// Pauses before the noise read is tried again while it gets no answer:
+/// the earbuds may still settle after the channel opened
+const NOISE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
+/// Silence after which the bytes of a frame not complete are dropped
+const HELD_SILENCE: Duration = Duration::from_millis(500);
 
 const ALL_MODES: [NoiseMode; 4] =
     [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency, NoiseMode::Adaptive];
@@ -671,10 +703,18 @@ fn noise_value(mode: NoiseMode) -> u8 {
     }
 }
 
+/// The mode group's value in a noise answer or report
+fn noise_value_reported(payload: &[u8]) -> Option<u8> {
+    payload.as_chunks::<3>().0.iter().find(|g| g[0] == NOISE_GROUP_MODE).map(|g| g[1])
+}
+
 /// The mode in a noise answer or report; every noise cancelling level is
 /// noise cancellation
 fn noise_reported(payload: &[u8]) -> Option<NoiseMode> {
-    let [_, value, _] = *payload.as_chunks::<3>().0.iter().find(|g| g[0] == NOISE_GROUP_MODE)?;
+    noise_mode(noise_value_reported(payload)?)
+}
+
+fn noise_mode(value: u8) -> Option<NoiseMode> {
     match value {
         ANC_HIGH | ANC_MID | ANC_LOW => Some(NoiseMode::NoiseCancellation),
         ADAPTIVE => Some(NoiseMode::Adaptive),
@@ -713,7 +753,7 @@ struct Pending<T> {
 
 impl<T> Pending<T> {
     fn new(value: T) -> Pending<T> {
-        Pending { value, read_at: Some(Instant::now() + READ_BACK), reads: 0 }
+        Pending { value, read_at: Some(Instant::now() + READ_BACKS[0]), reads: 0 }
     }
 
     /// A read-back ended without the value: true when that was the last
@@ -721,8 +761,8 @@ impl<T> Pending<T> {
         if self.read_at.is_some() {
             return false;
         }
-        if self.reads < READ_BACKS {
-            self.read_at = Some(now + READ_BACK_AGAIN);
+        if let Some(&gap) = READ_BACKS.get(usize::from(self.reads)) {
+            self.read_at = Some(now + gap);
             false
         } else {
             true
@@ -742,7 +782,13 @@ struct Noise {
     /// The earbuds reported a listening mode: they have noise control
     heard: bool,
     noise_read: &'static [u8],
-    /// Asked for and not taken: not offered again until reported
+    /// The noise read is tried again then, while it got no answer
+    /// ([`NOISE_AGAIN`]), and how many times it was
+    noise_again: Option<Instant>,
+    noise_rounds: u8,
+    /// When bytes came last
+    received_at: Option<Instant>,
+    /// Refused: not offered again until reported
     refused: Vec<NoiseMode>,
     asked: Option<Pending<NoiseMode>>,
     /// Dual connection asked for
@@ -765,6 +811,9 @@ impl Noise {
             model: None,
             heard: false,
             noise_read: NOISE_READ_APP,
+            noise_again: None,
+            noise_rounds: 0,
+            received_at: None,
             refused: Vec::new(),
             asked: None,
             multi_asked: None,
@@ -873,8 +922,9 @@ impl Noise {
         };
     }
 
+    /// The earbuds refused `mode` outright (a status in the acknowledgement)
     fn refuse(&mut self, mode: NoiseMode, out: &mut Out) {
-        tracing::info!("Nothing: {mode:?} not taken, no longer offered");
+        tracing::info!("Nothing: {mode:?} refused, no longer offered");
         self.asked = None;
         self.refused.push(mode);
         self.update_modes(out);
@@ -911,7 +961,7 @@ impl Noise {
             NOISE_PUSH => self.on_noise(&f.payload, false, out),
             c if c == answer_to(NOISE_WRITE) && !accepted => {
                 if let Some(a) = self.asked.take() {
-                    tracing::info!("Nothing: {:?} refused (status {:02X})", a.value, f.status());
+                    tracing::info!("Nothing: status {:02X} for {:?}", f.status(), a.value);
                     self.refuse(a.value, out);
                 }
             }
@@ -964,24 +1014,35 @@ impl Noise {
         }
     }
 
-    /// A mode reported; `read`: as the answer to a read (a read-back)
+    /// A mode reported; `read`: as the answer to a read (a read-back). A
+    /// value not known still means noise control: the modes are offered,
+    /// none shown in force.
     fn on_noise(&mut self, payload: &[u8], read: bool, out: &mut Out) {
-        let Some(mode) = noise_reported(payload) else { return };
+        let Some(value) = noise_value_reported(payload) else { return };
+        let mode = noise_mode(value);
+        if mode.is_none() {
+            tracing::info!("Nothing: listening mode {value:#04X} not known");
+        }
         if !self.heard {
             self.heard = true;
+            self.noise_again = None;
             tracing::info!("Nothing: noise control reported ({mode:?})");
         }
         if let Some(a) = self.asked.as_mut() {
-            if a.value == mode {
-                tracing::info!("Nothing: {mode:?} in force");
+            if Some(a.value) == mode {
+                tracing::info!("Nothing: {:?} in force", a.value);
                 self.asked = None;
             } else if read && a.missed(Instant::now()) {
-                let asked = a.value;
-                self.refuse(asked, out);
+                // Slow earbuds or not taken: the mode stays offered, as
+                // only a refusal tells it is not there
+                tracing::info!("Nothing: {:?} not read back after {} reads", a.value, a.reads);
+                self.asked = None;
             }
         }
-        self.refused.retain(|m| *m != mode);
-        out.status.noise = Some(mode);
+        if let Some(m) = mode {
+            self.refused.retain(|r| *r != m);
+        }
+        out.status.noise = mode;
         self.update_modes(out);
     }
 }
@@ -1004,6 +1065,7 @@ impl Protocol for Noise {
     }
 
     fn received(&mut self, data: &[u8], out: &mut Out) {
+        self.received_at = Some(Instant::now());
         for f in self.frames.feed(data) {
             self.on_frame(&f, out);
         }
@@ -1067,6 +1129,7 @@ impl Protocol for Noise {
             self.multi_asked.as_ref().and_then(|a| a.read_at),
             self.preset_asked.as_ref().and_then(|a| a.read_at),
             self.gains_asked.as_ref().and_then(|a| a.read_at),
+            self.noise_again,
         ]
         .into_iter()
         .flatten()
@@ -1079,11 +1142,28 @@ impl Protocol for Noise {
         {
             self.waiting = None;
             tracing::info!("Nothing: no answer to {:04X}", command | 0x8000);
+            // A stray start byte may hold back what follows it
+            if self.received_at.is_none_or(|t| t + HELD_SILENCE <= now) {
+                let held = self.frames.drop_held();
+                if held > 0 {
+                    tracing::debug!("Nothing: {held} bytes of a frame not complete dropped");
+                }
+            }
             if command == answer_to(NOISE_READ) {
                 if !self.heard && !self.noise_read.is_empty() {
                     // Asked once more as other apps do, without the payload
                     self.noise_read = &[];
                     self.queue.push_front((NOISE_READ, Vec::new()));
+                } else if !self.heard {
+                    match NOISE_AGAIN.get(usize::from(self.noise_rounds)) {
+                        // A read only, never a write
+                        Some(&pause) => {
+                            self.noise_rounds += 1;
+                            tracing::info!("Nothing: no noise answer yet, reading it again in {} s", pause.as_secs());
+                            self.noise_again = Some(now + pause);
+                        }
+                        None => tracing::info!("Nothing: no noise answer, no noise control"),
+                    }
                 } else if let Some(a) = self.asked.as_mut()
                     && a.missed(now)
                 {
@@ -1139,6 +1219,14 @@ impl Protocol for Noise {
             a.read_at = None;
             a.reads += 1;
             self.push(CUSTOM_READ, &[]);
+        }
+        if self.noise_again.is_some_and(|t| now >= t) {
+            self.noise_again = None;
+            // In the app's form first again, then without the payload
+            if !self.heard && !self.reading(NOISE_READ) {
+                self.noise_read = NOISE_READ_APP;
+                self.push(NOISE_READ, NOISE_READ_APP);
+            }
         }
         self.send_next(out);
     }
@@ -1277,6 +1365,56 @@ mod tests {
         assert_eq!(Frames::default().feed(&bad), [one(&reply)]);
         // A length beyond any frame
         assert!(Frames::default().feed(&hex("55 60 01 29 40 FF FF 01 02")).is_empty());
+    }
+
+    #[test]
+    fn a_stray_start_byte_holds_nothing_back() {
+        let reply = hex("55 60 01 1E 40 06 00 0C 01 07 00 02 04 00 10 7A");
+        // A start byte announcing 1000 bytes, then a real answer: the
+        // answer is found at once, also when it comes in pieces
+        let mut stream = hex("55 60 01 00 00 E8 03 00");
+        stream.extend(&reply);
+        assert_eq!(Frames::default().feed(&stream), [one(&reply)]);
+        let mut frames = Frames::default();
+        let mut got = Vec::new();
+        for piece in stream.chunks(5) {
+            got.extend(frames.feed(piece));
+        }
+        assert_eq!(got, [one(&reply)]);
+        // A notification without a CRC cannot be told from garbage: it
+        // waits, and goes once the bytes held are dropped
+        let mut frames = Frames::default();
+        let mut stream = hex("55 60 01 00 00 E8 03 00");
+        stream.extend(hex("55 00 01 03 E0 03 00 00 01 04 00"));
+        assert!(frames.feed(&stream).is_empty());
+        assert_eq!(frames.drop_held(), stream.len());
+        assert_eq!(frames.feed(&reply), [one(&reply)]);
+        // A long frame in pieces is still waited for
+        let long = answer(0x4044, 1, &custom_payload(&ear2_bands()));
+        let mut frames = Frames::default();
+        assert!(frames.feed(&long[..30]).is_empty());
+        assert_eq!(frames.feed(&long[30..]).len(), 1);
+    }
+
+    #[test]
+    fn bytes_held_are_dropped_after_an_answer_timeout() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        out.take_sent();
+        // Half a frame, then nothing: dropped once the answer is given up
+        p.received(&hex("55 60 01 00 00 E8 03"), &mut out);
+        let t = p.deadline().unwrap();
+        p.received_at = Some(t - HELD_SILENCE);
+        p.timer(t, &mut out);
+        assert!(p.frames.buf.is_empty());
+        assert_eq!(out.take_sent(), [frame(ACTIVATE, 2, &[])]);
+        // Bytes that came just before the timeout are kept
+        p.received(&hex("55 60 01"), &mut out);
+        let t = p.deadline().unwrap();
+        p.received_at = Some(t);
+        p.timer(t, &mut out);
+        assert_eq!(p.frames.buf.len(), 3);
     }
 
     #[test]
@@ -1427,7 +1565,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_or_ignored_mode_goes() {
+    fn a_refused_mode_goes() {
         // A model not known: every mode offered
         let (mut p, mut out) = started(&hex("99 B1"), OFF);
         assert_eq!(out.status.noise_modes, ALL_MODES);
@@ -1438,18 +1576,113 @@ mod tests {
         p.received(&refused, &mut out);
         assert!(!out.status.noise_modes.contains(&NoiseMode::Adaptive));
         assert_eq!(p.deadline(), None);
-        // Acknowledged but never taken: gone after two read-backs
+        // Reported from the earbuds: offered again
+        p.received(&answer(NOISE_PUSH, 1, &hex("01 04 00")), &mut out);
+        assert_eq!(out.status.noise_modes, ALL_MODES);
+    }
+
+    #[test]
+    fn a_mode_read_back_old_stays_offered() {
+        let (mut p, mut out) = started(&hex("99 B1"), OFF);
+        // Acknowledged, the old mode read back three times in about 5 s:
+        // given up, still offered (slow earbuds, or a write not taken)
+        assert_eq!(READ_BACKS.iter().sum::<Duration>(), Duration::from_secs(5));
         p.set_noise(NoiseMode::Transparency, &mut out);
-        p.received(&answer(0x700F, 7, &[]), &mut out);
-        for seq in [8, 9] {
+        assert_eq!(out.take_sent(), [frame(NOISE_WRITE, 8, &[0x01, TRANSPARENCY, 0x00])]);
+        p.received(&answer(0x700F, 8, &[]), &mut out);
+        for seq in [9, 10, 11] {
             p.timer(p.deadline().unwrap(), &mut out);
+            assert_eq!(out.take_sent(), [frame(NOISE_READ, seq, NOISE_READ_APP)]);
             p.received(&answer(0x401E, seq, &hex("01 05 00")), &mut out);
         }
-        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
+        assert_eq!(p.deadline(), None);
+        assert_eq!(out.status.noise_modes, ALL_MODES);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
-        // Reported from the earbuds: offered again
-        p.received(&answer(NOISE_PUSH, 1, &hex("01 07 00")), &mut out);
-        assert!(out.status.noise_modes.contains(&NoiseMode::Transparency));
+        // The third read-back brings the new mode: in force
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        p.received(&answer(0x700F, 12, &[]), &mut out);
+        for (seq, mode) in [(13, OFF), (14, OFF), (15, TRANSPARENCY)] {
+            p.timer(p.deadline().unwrap(), &mut out);
+            assert_eq!(out.take_sent().last(), Some(&frame(NOISE_READ, seq, NOISE_READ_APP)));
+            p.received(&answer(0x401E, seq, &[0x01, mode, 0x00]), &mut out);
+        }
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        assert_eq!(p.deadline(), None);
+        // A read-back never answered: given up after three, nothing written
+        // again, the mode still offered
+        p.set_noise(NoiseMode::Off, &mut out);
+        let mut sent = out.take_sent();
+        while let Some(at) = p.deadline() {
+            p.timer(at, &mut out);
+            sent.extend(out.take_sent());
+        }
+        assert_eq!(sent.iter().filter(|f| f[3..5] == NOISE_WRITE.to_le_bytes()).count(), 1);
+        assert_eq!(sent.iter().filter(|f| f[3..5] == NOISE_READ.to_le_bytes()).count(), 3);
+        assert_eq!(out.status.noise_modes, ALL_MODES);
+    }
+
+    #[test]
+    fn a_mode_not_known_still_offers_the_modes() {
+        // Ear (3a) reports a value no source names: the modes offered,
+        // none in force
+        let (mut p, mut out) = started(&hex("90 B1"), 0x09);
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.noise_modes, ALL_MODES);
+        // A mode written is read back as usual
+        p.set_noise(NoiseMode::Off, &mut out);
+        assert_eq!(out.take_sent(), [frame(NOISE_WRITE, 8, &[0x01, OFF, 0x00])]);
+        p.received(&answer(0x700F, 8, &[]), &mut out);
+        p.timer(p.deadline().unwrap(), &mut out);
+        p.received(&answer(0x401E, 9, &hex("01 05 00")), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Changed on the earbuds to another value not known
+        p.received(&answer(NOISE_PUSH, 1, &hex("01 0A 00")), &mut out);
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.noise_modes, ALL_MODES);
+        // A model known to have no noise control: still nothing offered
+        let (_, out) = started(&hex("57 B1"), 0x09);
+        assert!(out.status.noise_modes.is_empty());
+        // No mode group at all: not noise control
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.received(&answer(0x401E, 1, &hex("02 04 00")), &mut out);
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn the_noise_read_is_tried_again_after_pauses() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        for (command, payload) in
+            [(0x4001, &b"4.0"[..]), (0x7001, &[]), (0x401C, &[0x74, 0xB1]), (0x4007, &hex("01 02 32")[..])]
+        {
+            p.received(&answer(command, 1, payload), &mut out);
+        }
+        assert_eq!(out.take_sent().last(), Some(&frame(NOISE_READ, 5, NOISE_READ_APP)));
+        // No answer: once more without the payload, then dual connection
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [frame(NOISE_READ, 6, &[])]);
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [frame(MULTI_READ, 7, &[])]);
+        p.received(&answer(0x4027, 7, &[0x00]), &mut out);
+        // Read again after 3 s, in both forms
+        assert_eq!(p.deadline(), Some(t + NOISE_AGAIN[0]));
+        p.timer(t + NOISE_AGAIN[0], &mut out);
+        assert_eq!(out.take_sent(), [frame(NOISE_READ, 8, NOISE_READ_APP)]);
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [frame(NOISE_READ, 9, &[])]);
+        // Answered in the second form: no more rounds, and that form is
+        // the one read back with
+        p.received(&answer(0x401E, 9, &hex("01 05 00")), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert_eq!(p.deadline(), None);
+        assert_eq!(p.noise_read, &[] as &[u8]);
+        // Ear (open) has no noise control: nothing offered all the same
+        assert!(out.status.noise_modes.is_empty());
     }
 
     #[test]
@@ -1460,7 +1693,8 @@ mod tests {
         assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
         assert_eq!(out.status.noise_modes.len(), 3);
         // Nothing answers: every request given up in turn, the noise read
-        // once more without its payload, nothing offered
+        // once more without its payload, then both again after each pause,
+        // nothing offered
         let mut p = Noise::new();
         let mut out = Out::default();
         p.start(&mut out);
@@ -1469,9 +1703,11 @@ mod tests {
             p.timer(at, &mut out);
             sent.extend(out.take_sent());
         }
-        assert_eq!(sent.len(), 7);
+        assert_eq!(sent.len(), 7 + 2 * NOISE_AGAIN.len());
         assert_eq!(sent[5], frame(NOISE_READ, 6, &[]));
         assert_eq!(sent[6], frame(MULTI_READ, 7, &[]));
+        assert_eq!(sent[7], frame(NOISE_READ, 8, NOISE_READ_APP));
+        assert_eq!(sent[12], frame(NOISE_READ, 13, &[]));
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status, BudsStatus::default());
     }
@@ -1608,10 +1844,10 @@ mod tests {
         p.received(&refusal(0x701A, 7, &[]), &mut out);
         assert_eq!(out.status.multipoint, Some(false));
         assert_eq!(p.deadline(), None);
-        // Acknowledged, read back twice as off: given up, still off
+        // Acknowledged, read back three times as off: given up, still off
         p.set_multipoint(true, &mut out);
         p.received(&answer(0x701A, 8, &[]), &mut out);
-        for seq in [10, 11] {
+        for seq in [10, 11, 12] {
             p.timer(p.deadline().unwrap(), &mut out);
             assert_eq!(out.take_sent().last(), Some(&frame(MULTI_READ, seq, &[])));
             p.received(&answer(0x4027, seq, &[0x00]), &mut out);
@@ -1626,7 +1862,7 @@ mod tests {
             p.timer(at, &mut out);
             sent += out.take_sent().len();
         }
-        assert_eq!(sent, 2);
+        assert_eq!(sent, READ_BACKS.len());
         assert_eq!(out.status.multipoint, Some(false));
     }
 
@@ -1838,7 +2074,7 @@ mod tests {
             let Some(at) = p.deadline() else { break };
             p.timer(at, &mut out);
         }
-        assert_eq!(reads, READ_BACKS as usize);
+        assert_eq!(reads, READ_BACKS.len());
         let eq = out.status.eq.clone().unwrap();
         assert_eq!((eq.preset, eq.gains), (Some(0), vec![0, 0, 0]));
         // Refused: no read-back
