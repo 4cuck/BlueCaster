@@ -17,6 +17,11 @@
 //! headset refuses takes noise control away. The headset gets a read every
 //! 15 seconds, which also picks up a change made with its button.
 //!
+//! While another app controls the headset ([`control::Protocol::observe`]),
+//! the mode is taken from the headset's answers to that app's reads of the
+//! noise cancelling mode, told by their sequence. A write's bare
+//! acknowledgement shows nothing: only the next read does.
+//!
 //! Not tried with real headsets yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -135,6 +140,75 @@ impl Answers {
     }
 }
 
+/// A request another app sent
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Request {
+    seq: u8,
+    command: u8,
+    feature: [u8; 2],
+    params: Vec<u8>,
+}
+
+impl Request {
+    /// A read of the noise cancelling mode
+    fn reads_noise(&self) -> bool {
+        self.command == READ_PARAM && self.feature == NOISE && self.params == [NOISE_MODE]
+    }
+}
+
+/// The bytes after a request's feature, by its command: a read or a write
+/// kind plus their number; None: not a command
+fn params_len(command: u8) -> Option<usize> {
+    match command {
+        0x46..=0x7F => Some(usize::from(command - 0x46)),
+        0x86..=0xBF => Some(usize::from(command - 0x86)),
+        _ => None,
+    }
+}
+
+/// Cuts the bytes another app sends into requests, as [`Answers`] does
+#[derive(Default)]
+struct Requests {
+    buf: Vec<u8>,
+}
+
+impl Requests {
+    fn feed(&mut self, data: &[u8]) -> Vec<Request> {
+        self.buf.extend_from_slice(data);
+        let mut out = Vec::new();
+        loop {
+            match self.buf.windows(2).position(|w| w == REQUEST) {
+                Some(0) => {}
+                Some(i) => {
+                    self.buf.drain(..i);
+                }
+                None => {
+                    let keep = usize::from(self.buf.last() == Some(&REQUEST[0]));
+                    self.buf.drain(..self.buf.len() - keep);
+                    break;
+                }
+            }
+            let [_, _, seq, command, f0, f1, ..] = self.buf[..] else { break };
+            let Some(params) = params_len(command) else {
+                // Not a request's start: look for the next one
+                self.buf.drain(..1);
+                continue;
+            };
+            let len = HEADER + params;
+            if self.buf.len() < len {
+                break;
+            }
+            let params = self.buf[HEADER..len].to_vec();
+            self.buf.drain(..len);
+            out.push(Request { seq, command, feature: [f0, f1], params });
+        }
+        if self.buf.len() > MAX_BUFFER {
+            self.buf.clear();
+        }
+        out
+    }
+}
+
 /// A request's frame
 fn request(seq: u8, command: u8, feature: [u8; 2], params: &[u8]) -> Vec<u8> {
     let mut out = vec![REQUEST[0], REQUEST[1], seq, command, feature[0], feature[1]];
@@ -188,7 +262,14 @@ struct Jabra {
     /// A mode written and not read back yet
     asking: Option<NoiseMode>,
     next_poll: Option<Instant>,
+    /// Another app's requests, while it controls the headset
+    requests: Requests,
+    /// The sequences of that app's mode reads not answered yet
+    reads: VecDeque<u8>,
 }
+
+/// Mode reads of another app remembered at most
+const MAX_READS: usize = 8;
 
 impl Jabra {
     fn ask(&mut self, asked: Asked, now: Instant, out: &mut Out) {
@@ -329,6 +410,32 @@ impl control::Protocol for Jabra {
         }
         self.idle(now);
     }
+
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            for r in self.requests.feed(data) {
+                // A sequence used again is for this request only
+                self.reads.retain(|&s| s != r.seq);
+                if r.reads_noise() {
+                    if self.reads.len() == MAX_READS {
+                        self.reads.pop_front();
+                    }
+                    self.reads.push_back(r.seq);
+                }
+            }
+            return;
+        }
+        for a in self.answers.feed(data) {
+            if a.feature == NOTIFICATION {
+                continue;
+            }
+            let Some(i) = self.reads.iter().position(|&s| s == a.seq) else { continue };
+            self.reads.remove(i);
+            if let Some(mode) = noise_mode(&a) {
+                out.status.noise = Some(mode);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -461,5 +568,81 @@ mod tests {
         p.start(&mut out);
         p.received(b"AT+BRSF=0\r\nOK\r\n", &mut out);
         assert_eq!(p.phase, Phase::ProductId);
+    }
+
+    #[test]
+    fn requests_in_pieces_and_together() {
+        // A product id read, a mode read, a write, a subscription; noise before
+        let stream =
+            hex("00 04 04 09 00 46 02 11 04 09 01 47 13 BE 01 04 09 02 88 13 BE 01 04 04 09 03 8A 0D 4C 00 00 01 00");
+        let whole = Requests::default().feed(&stream);
+        let mut requests = Requests::default();
+        let mut got = Vec::new();
+        for piece in stream.chunks(3) {
+            got.extend(requests.feed(piece));
+        }
+        assert_eq!(got, whole);
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0], Request { seq: 0, command: READ, feature: PRODUCT_ID, params: vec![] });
+        assert!(got[1].reads_noise());
+        assert_eq!(got[2].params, [NOISE_MODE, NOISE_ON]);
+        assert!(!got[2].reads_noise());
+        assert_eq!(got[3].params.len(), 4);
+        // A read of another parameter of the feature is not the mode's
+        let level = Requests::default().feed(&hex("04 09 05 47 13 BE 03"));
+        assert!(!level[0].reads_noise());
+    }
+
+    /// Another app's traffic, as the watcher feeds it
+    fn watch(p: &mut Jabra, out: &mut Out, app: &str, headset: &str) {
+        p.observe(&hex(app), false, out);
+        p.observe(&hex(headset), true, out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn another_apps_reads_show_the_mode() {
+        let mut p = Jabra::default();
+        let mut out = Out::default();
+        watch(&mut p, &mut out, "04 09 10 46 02 11", "09 04 10 C8 02 11 4B 25");
+        assert_eq!(out.status.noise, None);
+        // A mode read, its answer in pieces with the app's next request between
+        p.observe(&hex("04 09 11 47 13 BE 01"), false, &mut out);
+        p.observe(&hex("09 04 11 C7"), true, &mut out);
+        p.observe(&hex("04 09 12 88 13"), false, &mut out);
+        p.observe(&hex("13 BE 04"), true, &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        // The write's bare acknowledgement shows nothing; the read after it does
+        p.observe(&hex("BE 01 01"), false, &mut out);
+        p.observe(&hex("09 04 12 80 13 BE"), true, &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        watch(&mut p, &mut out, "04 09 13 47 13 BE 01", "09 04 13 C7 13 BE 01");
+        assert_eq!(out.status.noise, Some(Off));
+        assert!(out.status.noise_modes.is_empty());
+        assert!(p.reads.is_empty());
+    }
+
+    #[test]
+    fn what_cannot_be_placed_leaves_the_mode() {
+        let mut p = Jabra::default();
+        let mut out = Out::default();
+        // An answer to a read not seen: no mode
+        p.observe(&hex("09 04 20 C7 13 BE 04"), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        watch(&mut p, &mut out, "04 09 21 47 13 BE 01", "09 04 21 C7 13 BE 04");
+        assert_eq!(out.status.noise, Some(Anc));
+        // The level parameter's answer, an error, a blob, a notification, garbage
+        watch(&mut p, &mut out, "04 09 22 47 13 BE 03", "09 04 22 C7 13 BE 01");
+        watch(&mut p, &mut out, "04 09 23 47 13 BE 01", "09 04 23 CB 13 BE");
+        watch(&mut p, &mut out, "04 09 24 47 13 BE 01", "09 04 24 CA 13 BE 00 00 00 01");
+        watch(&mut p, &mut out, "", "09 04 00 08 0D 4C 09 00");
+        p.observe(&[0xFF; 64], false, &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        // A sequence used again by another request: its answer is not the mode's
+        p.observe(&hex("04 09 25 47 13 BE 01 04 09 25 46 02 11"), false, &mut out);
+        p.observe(&hex("09 04 25 C7 13 BE 01"), true, &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        p.observe(b"AT+BRSF=0\r\nOK\r\n", true, &mut out);
+        assert_eq!(out.status, ipc::BudsStatus { noise: Some(Anc), ..Default::default() });
     }
 }

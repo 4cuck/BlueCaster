@@ -31,6 +31,12 @@
 //! reports it. Their noise adaptation and ambient level are written back as
 //! read.
 //!
+//! While another app controls the headphones ([`control::Protocol::observe`]),
+//! only what they send it is read: their answers to its protocol request and
+//! function list give the generation and the noise control setting, and the
+//! setting's answers and notifications the mode. The app's own frames are
+//! not needed, as each answer names its setting.
+//!
 //! Not tried with real headphones yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -1042,6 +1048,35 @@ impl Noise {
             }
         }
     }
+
+    /// A command another app received from the headphones
+    fn watch(&mut self, payload: &[u8], out: &mut Out) {
+        if let Some(p) = protocol(payload) {
+            if self.generation != Some(p.generation) {
+                self.setting = None;
+                out.status.noise = None;
+            }
+            self.generation = Some(p.generation);
+            return;
+        }
+        let Some(generation) = self.generation else { return };
+        if let Some(list) = functions(generation, payload) {
+            let setting = nc_setting(generation, &list);
+            if setting != self.setting {
+                out.status.noise = None;
+            }
+            self.setting = setting;
+            tracing::info!("Sony: another app's channel, protocol {generation:?}, noise control {setting:?}");
+            return;
+        }
+        if battery(generation, payload, &mut out.status) {
+            return;
+        }
+        let Some(s) = self.setting else { return };
+        let Some(f) = s.parse(NC_ANSWER, payload).or_else(|| s.parse(NC_NOTIFY, payload)) else { return };
+        // A type without modes of ours shows none, as it offers none
+        out.status.noise = if s.modes(&f).is_empty() { None } else { s.mode(&f) };
+    }
 }
 
 impl control::Protocol for Noise {
@@ -1094,6 +1129,18 @@ impl control::Protocol for Noise {
         self.push(&write, Want::Nothing);
         self.asking = Some(Asking { mode, until: now + NOISE_WAIT, read_back: false });
         self.pump(now, out);
+    }
+
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        // The table-2 commands (and the ACKs) carry nothing shown
+        for f in self.frames.feed(data) {
+            if f.kind == TYPE_COMMAND && !f.payload.is_empty() {
+                self.watch(&f.payload, out);
+            }
+        }
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -1523,5 +1570,115 @@ mod tests {
         let (mut p, mut out) = ready_v2();
         p.received(&device(0, "99 00 07 01"), &mut out);
         assert_eq!(out.take_sent(), [ack(1)]);
+    }
+
+    /// Another app's channel: its handshake with second-generation
+    /// headphones with noise control and L/R batteries, in both directions
+    fn watched_v2() -> (Noise, Out) {
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        let app = |p: &mut Noise, out: &mut Out, bytes: &[u8]| p.observe(bytes, false, out);
+        app(&mut p, &mut out, &hex("3E 0C 00 00 00 00 02 00 00 0E 3C"));
+        let mut d = ack(1);
+        d.extend(device(0, "01 00 03 00 00 00 00 00"));
+        p.observe(&d, true, &mut out);
+        app(&mut p, &mut out, &ack(1));
+        // The app's request and the list, cut and interleaved
+        let request = hex("3E 0C 01 00 00 00 02 06 00 15 3C");
+        let list = device(1, "07 00 03 6B 00 21 00 E3 00");
+        app(&mut p, &mut out, &request[..5]);
+        p.observe(&list[..6], true, &mut out);
+        app(&mut p, &mut out, &request[5..]);
+        p.observe(&list[6..], true, &mut out);
+        // The table-2 list says nothing of noise control
+        p.observe(&frame(TYPE_COMMAND_2, 0, &hex("07 00 01 62 00")), true, &mut out);
+        assert_eq!(p.setting, Some(NcSetting::V2(0x17)));
+        assert_eq!(out.status.noise, None);
+        assert!(out.take_sent().is_empty());
+        (p, out)
+    }
+
+    #[test]
+    fn another_apps_channel_shows_the_mode() {
+        let (mut p, mut out) = watched_v2();
+        // The app reads; the answer in pieces, the app's ACK in between
+        p.observe(&frame(TYPE_COMMAND, 0, &hex("66 17")), false, &mut out);
+        let answer = device(0, "67 17 01 01 00 00 00");
+        p.observe(&answer[..4], true, &mut out);
+        p.observe(&ack(1), false, &mut out);
+        p.observe(&answer[4..], true, &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        // The app's write alone shows nothing; the notification does
+        p.observe(&frame(TYPE_COMMAND, 1, &hex("68 17 01 01 01 00 00")), false, &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        let mut d = ack(0);
+        d.extend(device(1, "69 17 01 01 01 00 00"));
+        p.observe(&d, true, &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        // A button: notified
+        p.observe(&device(0, "69 17 01 00 01 00 00"), true, &mut out);
+        assert_eq!(out.status.noise, Some(Off));
+        // Batteries as in the active mode
+        p.observe(&device(1, "23 01 50 00 3C 00"), true, &mut out);
+        assert_eq!(out.status.left, Some(BudBattery { percent: 80, charging: false }));
+        assert!(out.status.noise_modes.is_empty());
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn another_apps_channel_without_context_shows_nothing() {
+        // No protocol answer seen: no generation, no setting
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.observe(&device(0, "07 00 02 6B 00 21 00"), true, &mut out);
+        p.observe(&device(1, "69 17 01 01 00 00 00"), true, &mut out);
+        p.observe(&device(0, "23 01 50 00 3C 00"), true, &mut out);
+        assert_eq!(out.status, BudsStatus::default());
+        // A generation but no list
+        p.observe(&device(1, "01 00 03 00 00 00 00 00"), true, &mut out);
+        p.observe(&device(0, "69 17 01 01 00 00 00"), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // A list without noise control
+        p.observe(&device(1, "07 00 01 21 00"), true, &mut out);
+        p.observe(&device(0, "69 17 01 01 00 00 00"), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // The app's frames teach nothing
+        let mut p = Noise::default();
+        p.observe(&device(0, "01 00 03 00 00 00 00 00"), false, &mut out);
+        p.observe(&device(1, "07 00 02 6B 00 21 00"), false, &mut out);
+        p.observe(&device(0, "69 17 01 01 00 00 00"), false, &mut out);
+        assert_eq!(out.status.noise, None);
+        assert!(p.generation.is_none());
+    }
+
+    #[test]
+    fn another_apps_channel_ignores_what_it_cannot_place() {
+        let (mut p, mut out) = watched_v2();
+        p.observe(&device(0, "69 17 01 01 00 00 00"), true, &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        // Another setting's sub-type, a wrong length, a broken checksum,
+        // the connection mode, table 2, garbage
+        p.observe(&device(1, "69 19 01 00 00 00 00 00 00"), true, &mut out);
+        p.observe(&device(0, "69 17 01 00 00 00"), true, &mut out);
+        p.observe(&hex("3E 0C 00 00 00 00 07 69 17 01 00 00 00 00 FF 3C"), true, &mut out);
+        p.observe(&device(1, "E9 02 00"), true, &mut out);
+        p.observe(&frame(TYPE_COMMAND_2, 0, &hex("69 17 01 00 00 00 00")), true, &mut out);
+        p.observe(b"AT+BRSF=0\r\nOK\r\n", true, &mut out);
+        p.observe(&[0x3E; 40], true, &mut out);
+        p.observe(&(0..=255).collect::<Vec<u8>>(), true, &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        // First generation: its own layout, wind noise reduction is no mode
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.observe(&hex("3E 0C 00 00 00 00 04 01 00 40 10 61 3C"), true, &mut out);
+        p.observe(&device(1, "07 00 02 62 15"), true, &mut out);
+        assert_eq!(p.setting, Some(NcSetting::V1));
+        p.observe(&device(0, "67 02 11 02 02 01 00 00"), true, &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        p.observe(&device(1, "69 02 11 02 01 01 00 00"), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // Level type: none of our modes
+        p.observe(&device(0, "69 02 00 01 05 01 00 00"), true, &mut out);
+        assert_eq!(out.status.noise, None);
     }
 }
