@@ -41,8 +41,19 @@
 //!
 //! Multipoint is read from the state, so only models whose state layout is
 //! known offer it. A write is acknowledged without its value: the state is
-//! read again before the new value is shown. The earbuds' equalizer is not
-//! offered.
+//! read again before the new value is shown.
+//!
+//! The equalizer is read from the state too: a preset id (FE FE: the custom
+//! curve) and the curve in force, a byte per band (120 + tenths of a dB),
+//! one or two channels. It is offered for the models whose state layout and
+//! write are known and whose write carries no hearing test (HearID) data;
+//! the others would need the user's HearID tuning copied from a state whose
+//! layout is not known. A write carries the preset id and the whole curve:
+//! for a preset its own curve (the earbuds do not look it up), the same on
+//! both channels. Some models take a second, derived curve after it; it is
+//! worked out from the eight bands. The two bands the app does not show go
+//! back as the state reported them. The state is read again before a new
+//! equalizer is shown.
 //!
 //! While another app controls the earbuds over a channel of its own, its
 //! traffic is only watched ([`Protocol::observe`]): the mode comes from the
@@ -94,6 +105,10 @@ const STATE_LAYOUTS: &[(u32, usize, usize)] = &[
 const MULTIPOINT_LAYOUTS: &[(u32, usize, usize)] = &[
     // Space One (A3035)
     (0xB3035, 7, 81),
+    // Liberty 5 (A3957), Sport X20 (A3968): the serial number where the
+    // Liberty 4 earbuds have it
+    (0xB3957, 16, 130),
+    (0xB3968, 16, 126),
 ];
 const MULTIPOINT_WRITE: [u8; 2] = [0x0B, 0x84];
 
@@ -430,6 +445,208 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     }
 }
 
+/// The equalizer's writes: the whole configuration, and the same with the
+/// derived curve after it
+const EQ_WRITE: [u8; 2] = [0x02, 0x81];
+const EQ_WRITE_DRC: [u8; 2] = [0x02, 0x83];
+/// The preset id of the custom curve
+const EQ_CUSTOM: [u8; 2] = [0xFE, 0xFE];
+/// A band's byte at 0 dB: the byte is 120 + tenths of a dB
+const EQ_ZERO: i16 = 120;
+/// The bands shown, low to high
+const EQ_HZ: [u32; 8] = [100, 200, 400, 800, 1600, 3200, 6400, 12800];
+/// The two bands a 10-band channel has beyond those, as presets carry them
+const EQ_HIDDEN: [u8; 2] = [0x78, 0x00];
+
+/// The presets, by id, as the app names them
+const EQ_PRESETS: [&str; 22] = [
+    "Soundcore Signature",
+    "Acoustic",
+    "Bass Booster",
+    "Bass Reducer",
+    "Classical",
+    "Podcast",
+    "Dance",
+    "Deep",
+    "Electronic",
+    "Flat",
+    "Hip Hop",
+    "Jazz",
+    "Latin",
+    "Lounge",
+    "Piano",
+    "Pop",
+    "RnB",
+    "Rock",
+    "Small Speakers",
+    "Spoken Word",
+    "Treble Booster",
+    "Treble Reducer",
+];
+
+/// Each preset's curve, dB per band shown
+const EQ_CURVES: [[i8; 8]; 22] = [
+    [0, 0, 0, 0, 0, 0, 0, 0],
+    [4, 1, 2, 2, 4, 4, 4, 2],
+    [4, 3, 1, 0, 0, 0, 0, 0],
+    [-4, -3, -1, 0, 0, 0, 0, 0],
+    [3, 3, -2, -2, 0, 2, 3, 4],
+    [-3, 2, 4, 4, 3, 2, 0, -2],
+    [2, -3, -1, 1, 2, 2, 1, -3],
+    [2, 1, 3, 3, 2, -2, -4, -5],
+    [3, 2, -2, 2, 1, 2, 3, 3],
+    [-2, -2, -1, 0, 0, 0, -2, -2],
+    [2, 3, -1, -1, 2, -1, 2, 3],
+    [2, 2, -2, -2, 0, 2, 3, 4],
+    [0, 0, -2, -2, -2, 0, 3, 5],
+    [-1, 2, 4, 3, 0, -2, 2, 1],
+    [0, 3, 3, 2, 4, 5, 3, 4],
+    [-1, 1, 3, 3, 1, -1, -2, -3],
+    [6, 2, -2, -2, 2, 3, 3, 4],
+    [3, 2, -1, -1, 1, 3, 3, 3],
+    [4, 3, 1, 0, -2, -3, -4, -4],
+    [-3, -2, 1, 2, 2, 1, 0, -3],
+    [-2, -2, -2, -1, 1, 2, 2, 4],
+    [0, 0, 0, -2, -3, -4, -4, -6],
+];
+
+/// Where a model's state holds its equalizer, and how it is written
+struct EqLayout {
+    /// The model's digits in the service UUID
+    model: u32,
+    /// Where the state holds the serial number, which starts with the
+    /// model's number and so confirms the layout; None: not checked
+    serial: Option<usize>,
+    /// Where the state holds the preset id (2 bytes), the channels after it
+    at: usize,
+    channels: usize,
+    /// Bands per channel: the 8 shown, or 10
+    bands: usize,
+    /// The derived curve follows the gains ([`EQ_WRITE_DRC`])
+    drc: bool,
+}
+
+const EQ_LAYOUTS: &[EqLayout] = &[
+    // Life Q35 (A3027), Life Q30 (A3028), Life 2 Neo (A3033)
+    EqLayout { model: 0xB3027, serial: None, at: 2, channels: 1, bands: 8, drc: false },
+    EqLayout { model: 0xB3028, serial: None, at: 2, channels: 1, bands: 8, drc: false },
+    EqLayout { model: 0xB3033, serial: None, at: 2, channels: 1, bands: 8, drc: false },
+    // Vortex (A3031)
+    EqLayout { model: 0xB3031, serial: None, at: 6, channels: 2, bands: 8, drc: false },
+    // Life Dot 2 NC (A3931)
+    EqLayout { model: 0xB3931, serial: None, at: 6, channels: 2, bands: 8, drc: true },
+    // Q20i (A3004)
+    EqLayout { model: 0xB3004, serial: Some(7), at: 23, channels: 1, bands: 10, drc: true },
+];
+
+/// An equalizer asked for: preset id, gains (tenths of a dB)
+type EqAsked = ([u8; 2], [i16; 8]);
+
+/// The equalizer as a state holds it
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Eq {
+    preset: [u8; 2],
+    /// The bands shown, tenths of a dB, of the first channel
+    gains: [i16; 8],
+    /// Each channel's bands beyond those shown (10-band layouts)
+    hidden: Vec<[u8; 2]>,
+}
+
+impl EqLayout {
+    fn of(model: Option<u32>) -> Option<&'static EqLayout> {
+        EQ_LAYOUTS.iter().find(|l| Some(l.model) == model)
+    }
+
+    fn write(&self) -> [u8; 2] {
+        if self.drc { EQ_WRITE_DRC } else { EQ_WRITE }
+    }
+
+    /// The equalizer in a state of this layout
+    fn read(&self, state: &[u8]) -> Option<Eq> {
+        if let Some(serial) = self.serial {
+            let number = format!("{:04X}", self.model & 0xFFFF);
+            (state.get(serial..serial + 4)? == number.as_bytes()).then_some(())?;
+        }
+        let bytes = state.get(self.at..self.at + 2 + self.channels * self.bands)?;
+        let preset = [bytes[0], bytes[1]];
+        // A preset id not known: not the layout thought
+        if preset != EQ_CUSTOM && (preset[1] != 0 || usize::from(preset[0]) >= EQ_PRESETS.len()) {
+            return None;
+        }
+        let channels: Vec<&[u8]> = bytes[2..].chunks(self.bands).collect();
+        // A first channel of FF bytes: none
+        if channels[0][..8].contains(&0xFF) {
+            return None;
+        }
+        let mut gains = [0i16; 8];
+        for (g, &b) in gains.iter_mut().zip(channels[0]) {
+            *g = i16::from(b) - EQ_ZERO;
+        }
+        let hidden = channels.iter().filter(|c| c.len() == 10).map(|c| [c[8], c[9]]).collect();
+        Some(Eq { preset, gains, hidden })
+    }
+
+    /// A write: `preset`, `gains` (tenths of a dB) on every channel; a
+    /// 10-band channel's last two bands from `hidden`, else as presets
+    /// carry them; the derived curve after it if the model takes one
+    fn body(&self, preset: [u8; 2], gains: &[i16; 8], hidden: &[[u8; 2]]) -> Vec<u8> {
+        let bytes = gains.map(|g| (g + EQ_ZERO).clamp(0, 254) as u8);
+        let mut body = preset.to_vec();
+        for c in 0..self.channels {
+            body.extend(bytes);
+            if self.bands == 10 {
+                body.extend(hidden.get(c).copied().unwrap_or(EQ_HIDDEN));
+            }
+        }
+        if self.drc {
+            let curve = drc(gains);
+            for _ in 0..self.channels {
+                body.extend(curve);
+                if self.bands == 10 {
+                    body.extend(EQ_HIDDEN);
+                }
+            }
+        }
+        body
+    }
+
+    fn status(&self, eq: &Eq) -> ipc::EqStatus {
+        ipc::EqStatus {
+            presets: EQ_PRESETS.iter().map(|s| s.to_string()).collect(),
+            preset: (eq.preset != EQ_CUSTOM).then_some(u32::from(eq.preset[0])),
+            bands: EQ_HZ.iter().map(|&hz| ipc::EqBand { hz, min: -60, max: 60, step: 10 }).collect(),
+            gains: eq.gains.to_vec(),
+        }
+    }
+}
+
+/// The derived curve the earbuds take after the gains: each band a mix of
+/// all eight, in tenths of a dB, as a byte (120 + tenths)
+fn drc(gains: &[i16; 8]) -> [u8; 8] {
+    const S: f64 = 0.85;
+    const L: f64 = 0.95;
+    const N: f64 = -0.81 * S;
+    const MIX: [[f64; 8]; 8] = [
+        [1.26, -0.71 * S, 0.177, -0.0494, 0.0345, -0.0197, 0.0075, -0.00217],
+        [-0.71 * S, 1.73 * L, N, 0.204, -0.068, 0.045, -0.0235, 0.0075],
+        [0.177, N, 1.73 * L, N, 0.208, -0.07, 0.045, -0.0197],
+        [-0.0494, 0.204, N, 1.73 * L, -0.82 * S, 0.208, -0.068, 0.0345],
+        [0.0345, -0.068, 0.208, -0.82 * S, 1.73 * L, N, 0.204, -0.0494],
+        [-0.0197, 0.045, -0.07, 0.208, N, 1.73 * L, N, 0.177],
+        [0.0075, -0.0235, 0.045, -0.068, 0.204, N, 1.83 * L, -0.71 * S],
+        [-0.00217, 0.0075, -0.0197, 0.0345, -0.0494, 0.177, -0.71 * S, 1.5],
+    ];
+    MIX.map(|row| {
+        let tenths: f64 = row.iter().zip(gains).map(|(a, &g)| a * f64::from(g) / 10.0).sum();
+        (f64::from(EQ_ZERO) + tenths.round()).clamp(0.0, 254.0) as u8
+    })
+}
+
+/// A preset's curve in tenths of a dB
+fn preset_gains(id: usize) -> Option<[i16; 8]> {
+    Some(EQ_CURVES.get(id)?.map(|db| i16::from(db) * 10))
+}
+
 /// Noise control ([`super::Vendor::control`])
 pub const CONTROL: Control =
     Control { places: control_places, protocol: |places| Box::new(Noise::new(model_of(places))) };
@@ -570,6 +787,12 @@ struct Noise {
     queue: VecDeque<Vec<u8>>,
     /// Multipoint asked for, and whether the earbuds acknowledged it
     multipoint: Option<(bool, bool)>,
+    eq_layout: Option<&'static EqLayout>,
+    /// The equalizer as the state last reported it
+    eq: Option<Eq>,
+    /// The equalizer asked for (preset id, gains), and whether the earbuds
+    /// acknowledged it
+    eq_asked: Option<(EqAsked, bool)>,
 }
 
 impl Noise {
@@ -584,7 +807,56 @@ impl Noise {
             refused: Vec::new(),
             queue: VecDeque::new(),
             multipoint: None,
+            eq_layout: EqLayout::of(model),
+            eq: None,
+            eq_asked: None,
         }
+    }
+
+    /// The state answered: the equalizer, for the models whose layout is
+    /// known
+    fn on_eq_state(&mut self, body: &[u8], out: &mut Out) {
+        let Some(eq) = self.eq_layout.and_then(|l| l.read(body).map(|eq| (l, eq))) else { return };
+        let (layout, eq) = eq;
+        if self.eq.is_none() {
+            tracing::info!("Soundcore: equalizer reported");
+        }
+        if let Some((asked, true)) = self.eq_asked {
+            if (eq.preset, eq.gains) == asked {
+                tracing::info!("Soundcore: equalizer in force");
+            } else {
+                tracing::info!("Soundcore: equalizer not taken");
+            }
+            self.eq_asked = None;
+        }
+        out.status.eq = Some(layout.status(&eq));
+        self.eq = Some(eq);
+    }
+
+    fn on_eq_ack(&mut self) {
+        let Some(layout) = self.eq_layout else { return };
+        if !self.waiting_for(layout.write()) {
+            return;
+        }
+        self.waiting = None;
+        if let Some((_, acked)) = self.eq_asked.as_mut() {
+            *acked = true;
+            self.queue.push_front(packet(STATE, &[]));
+        }
+    }
+
+    /// Writes the equalizer: `preset` and its curve
+    fn write_eq(&mut self, preset: [u8; 2], gains: [i16; 8], out: &mut Out) {
+        let Some(layout) = self.eq_layout else { return };
+        // The bands not shown as the state reported them: none read, none
+        // written
+        let Some(eq) = &self.eq else { return };
+        let body = layout.body(preset, &gains, &eq.hidden);
+        let write = layout.write();
+        self.queue.retain(|b| b[5..7] != write);
+        self.queue.push_back(packet(write, &body));
+        self.eq_asked = Some(((preset, gains), false));
+        self.next(out);
     }
 
     fn send(&mut self, bytes: Vec<u8>, out: &mut Out) {
@@ -609,11 +881,17 @@ impl Noise {
         MULTIPOINT_LAYOUTS.iter().any(|l| Some(l.0) == self.model)
     }
 
+    /// The state is read: for multipoint or the equalizer
+    fn reads_state(&self) -> bool {
+        self.has_multipoint() || self.eq_layout.is_some()
+    }
+
     /// The state answered: multipoint, for the models whose layout is known
     fn on_state(&mut self, body: &[u8], out: &mut Out) {
         if self.waiting_for(STATE) {
             self.waiting = None;
         }
+        self.on_eq_state(body, out);
         let Some(on) = multipoint_in_state(self.model, body) else { return };
         if out.status.multipoint.is_none() {
             tracing::info!("Soundcore: multipoint reported ({})", on_off(on));
@@ -709,7 +987,7 @@ impl Protocol for Noise {
         } else {
             tracing::info!("Soundcore: sound mode layout not known for this model, no noise control");
         }
-        if self.has_multipoint() {
+        if self.reads_state() {
             self.queue.push_back(packet(STATE, &[]));
         }
         self.next(out);
@@ -722,6 +1000,7 @@ impl Protocol for Noise {
                 NOISE_WRITE => self.on_ack(),
                 STATE => self.on_state(&p.body, out),
                 MULTIPOINT_WRITE => self.on_multipoint_ack(),
+                EQ_WRITE | EQ_WRITE_DRC => self.on_eq_ack(),
                 _ => {}
             }
         }
@@ -732,6 +1011,16 @@ impl Protocol for Noise {
         self.asked = Some(mode);
         // A request running goes on; its end brings the next step
         self.next(out);
+    }
+
+    fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
+        let (Some(gains), Ok(id)) = (preset_gains(preset), u8::try_from(preset)) else { return };
+        self.write_eq([id, 0x00], gains, out);
+    }
+
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        let Ok(gains) = <[i16; 8]>::try_from(gains) else { return };
+        self.write_eq(EQ_CUSTOM, gains, out);
     }
 
     fn set_multipoint(&mut self, on: bool, out: &mut Out) {
@@ -774,10 +1063,17 @@ impl Protocol for Noise {
                 tracing::info!("Soundcore: multipoint write not acknowledged");
                 self.multipoint = None;
             }
+            EQ_WRITE | EQ_WRITE_DRC => {
+                tracing::info!("Soundcore: equalizer write not acknowledged");
+                self.eq_asked = None;
+            }
             STATE => {
                 tracing::info!("Soundcore: no answer to the state request");
                 if self.multipoint.is_some_and(|(_, acked)| acked) {
                     self.multipoint = None;
+                }
+                if self.eq_asked.is_some_and(|(_, acked)| acked) {
+                    self.eq_asked = None;
                 }
             }
             _ => tracing::info!("Soundcore: no answer to the sound mode read"),
@@ -804,8 +1100,15 @@ impl Protocol for Noise {
                     if let Some(on) = multipoint_in_state(self.model, &p.body) {
                         out.status.multipoint = Some(on);
                     }
+                    if let Some(l) = self.eq_layout
+                        && let Some(eq) = l.read(&p.body)
+                    {
+                        out.status.eq = Some(l.status(&eq));
+                    }
                 }
                 MULTIPOINT_WRITE => out.status.multipoint = None,
+                // Taken in: shown again once the state reports it
+                EQ_WRITE | EQ_WRITE_DRC if self.eq_layout.is_some() => out.status.eq = None,
                 _ => {}
             }
         }
@@ -1257,5 +1560,223 @@ mod tests {
         p.observe(&from_earbuds(STATE, &space_one_state(1)), true, &mut out);
         assert_eq!(out.status.multipoint, None);
         assert!(out.take_sent().is_empty());
+    }
+
+    /// A layout for the sheet's examples, which name no model
+    const fn test_layout(channels: usize, bands: usize, drc: bool) -> EqLayout {
+        EqLayout { model: 0, serial: None, at: 0, channels, bands, drc }
+    }
+
+    #[test]
+    fn equalizer_packets() {
+        let one = test_layout(1, 8, false);
+        let custom = [-60, 60, 23, 40, 22, 60, -4, 16];
+        assert_eq!(
+            packet(one.write(), &one.body(EQ_CUSTOM, &custom, &[])),
+            hex("08 ee 00 00 00 02 81 14 00 fe fe 3c b4 8f a0 8e b4 74 88 e6")
+        );
+        assert_eq!(
+            packet(one.write(), &one.body([0, 0], &preset_gains(0).unwrap(), &[])),
+            hex("08 ee 00 00 00 02 81 14 00 00 00 78 78 78 78 78 78 78 78 4d")
+        );
+        assert_eq!(
+            packet(one.write(), &one.body([0x15, 0], &preset_gains(0x15).unwrap(), &[])),
+            hex("08 ee 00 00 00 02 81 14 00 15 00 78 78 78 64 5a 50 50 3c a4")
+        );
+        let two = test_layout(2, 8, false);
+        assert_eq!(
+            packet(two.write(), &two.body([0x15, 0], &preset_gains(0x15).unwrap(), &[])),
+            hex("08 ee 00 00 00 02 81 1c 00 15 00 78 78 78 64 5a 50 50 3c 78 78 78 64 5a 50 50 3c ae")
+        );
+        // With the derived curve
+        let drc_one = test_layout(1, 8, true);
+        assert_eq!(
+            packet(drc_one.write(), &drc_one.body(EQ_CUSTOM, &[-60, 60, 23, 120, 22, -120, -4, 16], &[])),
+            hex("08 ee 00 00 00 02 83 1c 00 fe fe 3c b4 8f f0 8e 00 74 88 6d 86 70 88 7b 66 7e 79 4f")
+        );
+        assert_eq!(drc(&[120; 8]), [130, 126, 127, 127, 127, 127, 127, 133]);
+        assert_eq!(drc(&[0; 8]), [120; 8]);
+        // The presets' curves: Bass Booster as earbuds reported it
+        assert_eq!(preset_gains(2).unwrap().map(|g| (g + EQ_ZERO) as u8), hex("a0 96 82 78 78 78 78 78")[..]);
+        assert_eq!(preset_gains(22), None);
+        assert_eq!(EQ_PRESETS[0x0A], "Hip Hop");
+    }
+
+    /// A Q20i (A3004) state: the serial number, then the equalizer
+    fn q20i_state(preset: [u8; 2], gains: &[u8; 8], hidden: [u8; 2]) -> Vec<u8> {
+        let mut state = vec![0u8; 40];
+        state[0] = 4;
+        state[1] = 0xFF;
+        state[2..7].copy_from_slice(b"01.23");
+        state[7..23].copy_from_slice(b"3004ABCDEF012345");
+        state[23..25].copy_from_slice(&preset);
+        state[25..33].copy_from_slice(gains);
+        state[33..35].copy_from_slice(&hidden);
+        state
+    }
+
+    #[test]
+    fn equalizer_in_the_state() {
+        let q20i = EqLayout::of(Some(0xB3004)).unwrap();
+        let bass = hex("a0 96 82 78 78 78 78 78").try_into().unwrap();
+        let eq = q20i.read(&q20i_state([0x02, 0x00], &bass, [0x78, 0x00])).unwrap();
+        assert_eq!(eq, Eq { preset: [2, 0], gains: [40, 30, 10, 0, 0, 0, 0, 0], hidden: vec![[0x78, 0x00]] });
+        let status = q20i.status(&eq);
+        assert_eq!((status.preset, status.presets[2].as_str()), (Some(2), "Bass Booster"));
+        assert_eq!(status.bands.len(), 8);
+        assert_eq!(status.bands[7], ipc::EqBand { hz: 12800, min: -60, max: 60, step: 10 });
+        assert_eq!(status.gains, [40, 30, 10, 0, 0, 0, 0, 0]);
+        // The custom curve: no preset
+        let custom = q20i.read(&q20i_state(EQ_CUSTOM, &[0x78; 8], [0x78, 0x78])).unwrap();
+        assert_eq!(q20i.status(&custom).preset, None);
+        // A serial of another model, a preset id not known, no first
+        // channel, cut short: not read
+        let mut other = q20i_state([0, 0], &[0x78; 8], [0x78, 0x00]);
+        other[7..11].copy_from_slice(b"3035");
+        assert_eq!(q20i.read(&other), None);
+        assert_eq!(q20i.read(&q20i_state([0x16, 0], &[0x78; 8], [0x78, 0])), None);
+        assert_eq!(q20i.read(&q20i_state([0x01, 0x01], &[0x78; 8], [0x78, 0])), None);
+        assert_eq!(q20i.read(&q20i_state([0, 0], &[0xFF; 8], [0xFF, 0xFF])), None);
+        assert_eq!(q20i.read(&q20i_state([0, 0], &[0x78; 8], [0x78, 0])[..34]), None);
+        // The write: the hidden bands as reported, the derived curve after
+        let body = q20i.body(EQ_CUSTOM, &[10; 8], &custom.hidden);
+        let mut want = hex("fe fe 82 82 82 82 82 82 82 82 78 78");
+        want.extend(drc(&[10; 8]));
+        want.extend(EQ_HIDDEN);
+        assert_eq!(body, want);
+        // Two channels, a Vortex (A3031): both the same, no derived curve
+        let vortex = EqLayout::of(Some(0xB3031)).unwrap();
+        let mut state = vec![0u8; 22];
+        state[6..8].copy_from_slice(&[0x15, 0x00]);
+        state[8..24 - 2].copy_from_slice(&hex("78 78 78 64 5a 50 50 3c 78 78 78 64 5a 50"));
+        assert_eq!(vortex.read(&state), None);
+        state.extend(hex("50 3c"));
+        assert_eq!(vortex.read(&state).unwrap().gains, preset_gains(0x15).unwrap());
+        assert_eq!(vortex.write(), EQ_WRITE);
+        assert!(EqLayout::of(Some(0xB3947)).is_none());
+    }
+
+    /// Q20i started: no sound mode known, the state answered
+    fn q20i() -> (Noise, Out) {
+        let mut p = Noise::new(Some(0xB3004));
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        for piece in from_earbuds(STATE, &q20i_state([0, 0], &[0x78; 8], [0x78, 0x00])).chunks(5) {
+            p.received(piece, &mut out);
+        }
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.multipoint, None);
+        assert_eq!(p.deadline(), None);
+        (p, out)
+    }
+
+    #[test]
+    fn equalizer_written_and_read_back() {
+        let (mut p, mut out) = q20i();
+        let q20i = EqLayout::of(Some(0xB3004)).unwrap();
+        // Bass Booster: its id and its curve
+        p.set_eq_preset(2, &mut out);
+        let gains = preset_gains(2).unwrap();
+        assert_eq!(out.take_sent(), [packet(EQ_WRITE_DRC, &q20i.body([2, 0], &gains, &[[0x78, 0x00]]))]);
+        p.received(&from_earbuds(EQ_WRITE_DRC, &[]), &mut out);
+        // Shown once the state is read again
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        let bass = gains.map(|g| (g + EQ_ZERO) as u8);
+        p.received(&from_earbuds(STATE, &q20i_state([2, 0], &bass, [0x78, 0x00])), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, gains);
+        assert!(p.eq_asked.is_none());
+        // Custom bands, ignored by the earbuds: the state shows them as
+        // they are
+        p.set_eq_gains(&[60, 0, 0, 0, 0, 0, 0, -60], &mut out);
+        let sent = out.take_sent();
+        assert_eq!(sent[0][5..9], [0x02, 0x83, 0x20, 0x00]);
+        assert_eq!(sent[0][9..11], EQ_CUSTOM);
+        p.received(&from_earbuds(EQ_WRITE_DRC, &[]), &mut out);
+        p.received(&from_earbuds(STATE, &q20i_state([2, 0], &bass, [0x78, 0x00])), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        assert!(p.eq_asked.is_none());
+        assert_eq!(p.deadline(), None);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        // Not one gain per band, a preset not offered: nothing sent
+        p.set_eq_gains(&[0; 7], &mut out);
+        p.set_eq_preset(22, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn equalizer_never_acknowledged() {
+        let (mut p, mut out) = q20i();
+        p.set_eq_preset(1, &mut out);
+        while let Some(at) = p.deadline() {
+            p.timer(at, &mut out);
+        }
+        let sent = out.take_sent();
+        assert_eq!(sent.len(), 3);
+        assert!(sent.iter().all(|s| s[5..7] == EQ_WRITE_DRC));
+        assert!(p.eq_asked.is_none());
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+    }
+
+    #[test]
+    fn equalizer_only_for_a_known_layout() {
+        // Liberty 4 NC: its write carries HearID data, not offered
+        let mut p = Noise::new(Some(0xB3947));
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.received(&from_earbuds(STATE, &q20i_state([0, 0], &[0x78; 8], [0x78, 0])), &mut out);
+        assert_eq!(out.status.eq, None);
+        p.set_eq_preset(1, &mut out);
+        p.set_eq_gains(&[0; 8], &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
+        // A Q20i whose state is not read yet: nothing written
+        let mut p = Noise::new(Some(0xB3004));
+        let mut out = Out::default();
+        p.set_eq_preset(1, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn another_apps_equalizer_is_watched() {
+        let mut p = Noise::new(Some(0xB3004));
+        let mut out = Out::default();
+        p.observe(&from_earbuds(STATE, &q20i_state([0x15, 0], &[0x78; 8], [0x78, 0])), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0x15));
+        // The app's write alone changes nothing; the acknowledgement leaves
+        // it unknown, the state brings it
+        p.observe(&packet(EQ_WRITE_DRC, &hex("fe fe 78 78 78 78 78 78 78 78 78 00")), false, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0x15));
+        p.observe(&from_earbuds(EQ_WRITE_DRC, &[]), true, &mut out);
+        assert_eq!(out.status.eq, None);
+        p.observe(&from_earbuds(STATE, &q20i_state(EQ_CUSTOM, &[0x82; 8], [0x78, 0])), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, None);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [10; 8]);
+        assert!(out.take_sent().is_empty());
+    }
+
+    /// A Liberty 5 or Sport X20 state: the serial number where Liberty 4
+    /// earbuds have it, multipoint at `at`
+    fn newer_state(number: &[u8; 4], at: usize, multipoint: u8) -> Vec<u8> {
+        let mut state = vec![0u8; 143];
+        state[16..20].copy_from_slice(number);
+        state[at] = multipoint;
+        state
+    }
+
+    #[test]
+    fn multipoint_of_newer_models() {
+        assert_eq!(multipoint_in_state(Some(0xB3957), &newer_state(b"3957", 130, 1)), Some(true));
+        assert_eq!(multipoint_in_state(Some(0xB3968), &newer_state(b"3968", 126, 0)), Some(false));
+        assert_eq!(multipoint_in_state(Some(0xB3968), &newer_state(b"3957", 126, 1)), None);
+        // Read at the start, without noise control
+        let mut p = Noise::new(Some(0xB3968));
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        p.received(&from_earbuds(STATE, &newer_state(b"3968", 126, 1)), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
     }
 }
