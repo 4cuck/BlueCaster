@@ -1516,7 +1516,7 @@ impl Protocol for Noise {
                 self.eq_asked = None;
             }
             STATE => {
-                tracing::info!("Soundcore: no answer to the state request");
+                tracing::info!("Soundcore: the state not answered");
                 if self.multipoint.is_some_and(|(_, acked)| acked) {
                     self.multipoint = None;
                 }
