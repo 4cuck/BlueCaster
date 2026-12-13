@@ -82,7 +82,7 @@ All of these are off by default and take effect when the next stream starts. Whi
 
 ### Vendors {#developer-vendors}
 
-On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC and low latency, OPPO for Hi-Res, vivo for LE Audio, AirPods for battery and noise control (see [Codecs](usage#codecs)).
+On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC and low latency, OPPO for Hi-Res, vivo for LE Audio, AirPods and many other earbuds for battery and noise control (see [Codecs](usage#codecs)).
 
 - Each vendor has **Vendor protocol**:
   - **Auto** (the default): earbuds that report that vendor as their maker, whatever their name
@@ -677,7 +677,7 @@ All options of `bluecaster-core.exe --cli` (basic use: [CLI Mode](usage#cli-mode
 |:-------|:------------|
 | `-d <addr>` | Bluetooth address of the headphones / receiver (`AA:BB:CC:DD:EE:FF`; default: the first audio device paired with Windows) |
 | `--device-name <name>` | The device's name, with `-d`, as for a saved device |
-| `--noise-control <mode>` | AirPods: switches to this noise control mode (`off`, `anc`, `transparency`, `adaptive`) once the earbuds support it |
+| `--noise-control <mode>` | Earbuds with noise control: switches to this noise control mode (`off`, `anc`, `transparency`, `adaptive`) once the earbuds support it |
 | `-l` | List the Bluetooth devices paired with Windows and exit |
 | `-u <adapter>` | The USB adapter to use when several have WinUSB: instance ID, device path or `VID:PID` (e.g. `0bda:8771`) |
 | `-c <codec>` | `ldac`, `aptxhd`, `aptxll`, `aptx`, `aptxad`, `aac`, `sbcxq`, `sbc`, `lhdcv5`, `opus`, `opus05`, `ssc`, `faststream`, `auto` (default: `auto`) |

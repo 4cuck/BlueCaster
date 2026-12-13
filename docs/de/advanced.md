@@ -82,7 +82,7 @@ Alle diese Schalter sind standardmäßig aus und gelten ab dem nächsten Streams
 
 ### Hersteller {#developer-vendors}
 
-Auf der Registerkarte **Stream** legen Sie unter **Hersteller** fest, ob BlueCaster die eigenen Protokolle von Ohrhörern verwendet: Huawei für LDAC und niedrige Latenz, OPPO für Hi-Res, vivo für LE Audio, AirPods für Akku und Geräuschkontrolle (siehe [Codecs](usage#codecs)).
+Auf der Registerkarte **Stream** legen Sie unter **Hersteller** fest, ob BlueCaster die eigenen Protokolle von Ohrhörern verwendet: Huawei für LDAC und niedrige Latenz, OPPO für Hi-Res, vivo für LE Audio, AirPods und viele andere Ohrhörer für Akku und Geräuschkontrolle (siehe [Codecs](usage#codecs)).
 
 - Jeder Hersteller hat **Herstellerprotokoll**:
   - **Automatisch** (Standard): Ohrhörer, die sich als Geräte dieses Herstellers melden, unabhängig vom Namen
@@ -530,7 +530,7 @@ Alle Optionen von `bluecaster-core.exe --cli` (Grundlagen: [CLI-Modus](usage#cli
 |:-------|:-------------|
 | `-d <addr>` | Bluetooth-Adresse der Kopfhörer / des Empfängers (`AA:BB:CC:DD:EE:FF`; Standard: das erste mit Windows gekoppelte Audiogerät) |
 | `--device-name <name>` | Der Name des Geräts, zusammen mit `-d`, wie bei einem gespeicherten Gerät |
-| `--noise-control <mode>` | AirPods: wechselt in diesen Modus der Geräuschkontrolle (`off`, `anc`, `transparency`, `adaptive`), sobald die Ohrhörer ihn unterstützen |
+| `--noise-control <mode>` | Ohrhörer mit Geräuschkontrolle: wechselt in diesen Modus der Geräuschkontrolle (`off`, `anc`, `transparency`, `adaptive`), sobald die Ohrhörer ihn unterstützen |
 | `-l` | Die mit Windows gekoppelten Bluetooth-Geräte auflisten und beenden |
 | `-u <adapter>` | Der zu verwendende USB-Adapter, wenn mehrere WinUSB haben: Instanz-ID, Gerätepfad oder `VID:PID` (z. B. `0bda:8771`) |
 | `-c <codec>` | `ldac`, `aptxhd`, `aptxll`, `aptx`, `aptxad`, `aac`, `sbcxq`, `sbc`, `lhdcv5`, `opus`, `opus05`, `ssc`, `faststream`, `auto` (Standard: `auto`) |

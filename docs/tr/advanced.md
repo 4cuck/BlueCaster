@@ -82,7 +82,7 @@ Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başla
 
 ### Üreticiler {#developer-vendors}
 
-**Akış** sekmesindeki **Üreticiler** bölümü, BlueCaster'ın kulak içi kulaklıkların kendi protokollerini kullanıp kullanmayacağını belirler: LDAC ve düşük gecikme için Huawei, Hi-Res için OPPO, LE Audio için vivo, pil ve gürültü denetimi için AirPods (bkz. [Codec'ler](usage#codecs)).
+**Akış** sekmesindeki **Üreticiler** bölümü, BlueCaster'ın kulak içi kulaklıkların kendi protokollerini kullanıp kullanmayacağını belirler: LDAC ve düşük gecikme için Huawei, Hi-Res için OPPO, LE Audio için vivo, pil ve gürültü denetimi için AirPods ve diğer birçok kulak içi kulaklık (bkz. [Codec'ler](usage#codecs)).
 
 - Her üreticinin bir **Üretici protokolü** ayarı vardır:
   - **Otomatik** (varsayılan): Adı ne olursa olsun, üreticisi olarak bu üreticiyi bildiren kulak içi kulaklıklar
@@ -530,7 +530,7 @@ Bu anahtarlara sahip olan herkes cihazın kimliğine bürünebilir. Anahtarları
 |:--------|:---------|
 | `-d <addr>` | Kulaklığın / alıcının Bluetooth adresi (`AA:BB:CC:DD:EE:FF`; varsayılan: Windows ile eşleştirilmiş ilk ses cihazı) |
 | `--device-name <name>` | `-d` ile birlikte, kayıtlı bir cihazdaki gibi cihazın adı |
-| `--noise-control <mode>` | AirPods: Kulak içi kulaklıklar desteklediği anda bu gürültü denetimi moduna geçer (`off`, `anc`, `transparency`, `adaptive`) |
+| `--noise-control <mode>` | Gürültü denetimi olan kulak içi kulaklıklar: Kulaklıklar desteklediği anda bu gürültü denetimi moduna geçer (`off`, `anc`, `transparency`, `adaptive`) |
 | `-l` | Windows ile eşleştirilmiş Bluetooth cihazlarını listeler ve çıkar |
 | `-u <adapter>` | Birden çok bağdaştırıcıda WinUSB varsa kullanılacak USB bağdaştırıcısı: örnek kimliği, cihaz yolu veya `VID:PID` (örneğin `0bda:8771`) |
 | `-c <codec>` | `ldac`, `aptxhd`, `aptxll`, `aptx`, `aptxad`, `aac`, `sbcxq`, `sbc`, `lhdcv5`, `opus`, `opus05`, `ssc`, `faststream`, `auto` (varsayılan: `auto`) |

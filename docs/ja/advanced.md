@@ -83,7 +83,7 @@ nav_order: 2.3
 
 ### ベンダー {#developer-vendors}
 
-**ストリーム** タブの **ベンダー** では、BlueCaster がイヤホン独自のプロトコルを使うかどうかを決めます: Huawei は LDAC と低遅延、OPPO は Hi-Res、vivo は LE Audio、AirPods はバッテリーとノイズコントロールに使います（[コーデック](usage#codecs)を参照）。
+**ストリーム** タブの **ベンダー** では、BlueCaster がイヤホン独自のプロトコルを使うかどうかを決めます: Huawei は LDAC と低遅延、OPPO は Hi-Res、vivo は LE Audio、AirPods など多くのイヤホンはバッテリーとノイズコントロールに使います（[コーデック](usage#codecs)を参照）。
 
 - ベンダーごとに **メーカー独自プロトコル** があります:
   - **自動**（既定）: 名前に関係なく、そのメーカー製と報告したイヤホンで使います
@@ -554,7 +554,7 @@ LE のキーの入手元:
 |:-----------|:-----|
 | `-d <addr>` | ヘッドホン / 受信機の Bluetooth アドレス（`AA:BB:CC:DD:EE:FF`。既定: Windows でペアリングした最初のオーディオデバイス） |
 | `--device-name <name>` | `-d` と一緒に使い、保存済みのデバイスと同じようにデバイスの名前を指定します |
-| `--noise-control <mode>` | AirPods: イヤホンが対応していれば、指定したノイズコントロールモード（`off`、`anc`、`transparency`、`adaptive`）に切り替えます |
+| `--noise-control <mode>` | ノイズコントロール対応のイヤホン: イヤホンが対応していれば、指定したノイズコントロールモード（`off`、`anc`、`transparency`、`adaptive`）に切り替えます |
 | `-l` | Windows でペアリングした Bluetooth デバイスを表示して終了 |
 | `-u <adapter>` | WinUSB のアダプターが複数あるときに使う USB アダプター: インスタンス ID、デバイスパス、または `VID:PID`（例: `0bda:8771`） |
 | `-c <codec>` | `ldac`、`aptxhd`、`aptxll`、`aptx`、`aptxad`、`aac`、`sbcxq`、`sbc`、`lhdcv5`、`opus`、`opus05`、`ssc`、`faststream`、`auto`（既定: `auto`） |

@@ -82,7 +82,7 @@ nav_order: 2.3
 
 ### 제조사 {#developer-vendors}
 
-**스트림** 탭의 **제조사**에서는 BlueCaster가 이어폰 고유의 프로토콜을 쓸지 정합니다. Huawei는 LDAC과 저지연, OPPO는 Hi-Res, vivo는 LE Audio, AirPods는 배터리와 소음 제어에 씁니다([코덱](usage#codecs) 참조).
+**스트림** 탭의 **제조사**에서는 BlueCaster가 이어폰 고유의 프로토콜을 쓸지 정합니다. Huawei는 LDAC과 저지연, OPPO는 Hi-Res, vivo는 LE Audio, AirPods를 비롯한 많은 이어폰은 배터리와 소음 제어에 씁니다([코덱](usage#codecs) 참조).
 
 - 제조사마다 **제조사 프로토콜**이 있습니다.
   - **자동**(기본값): 이름과 관계없이 해당 제조사 제품으로 식별되는 이어폰
@@ -530,7 +530,7 @@ LE 키를 얻는 방법:
 |:-----|:-----|
 | `-d <addr>` | 헤드폰 / 수신기의 Bluetooth 주소 (`AA:BB:CC:DD:EE:FF`. 기본값: Windows와 페어링된 첫 번째 오디오 장치) |
 | `--device-name <name>` | `-d`와 함께 쓰는 장치 이름. 저장된 장치의 이름과 같은 역할 |
-| `--noise-control <mode>` | AirPods: 이어폰이 지원하면 이 소음 제어 모드(`off`, `anc`, `transparency`, `adaptive`)로 전환 |
+| `--noise-control <mode>` | 소음 제어를 지원하는 이어폰: 이어폰이 지원하면 이 소음 제어 모드(`off`, `anc`, `transparency`, `adaptive`)로 전환 |
 | `-l` | Windows와 페어링된 Bluetooth 장치 목록을 표시하고 종료 |
 | `-u <adapter>` | 여러 어댑터에 WinUSB가 있을 때 사용할 USB 어댑터: 인스턴스 ID, 장치 경로 또는 `VID:PID` (예: `0bda:8771`) |
 | `-c <codec>` | `ldac`, `aptxhd`, `aptxll`, `aptx`, `aptxad`, `aac`, `sbcxq`, `sbc`, `lhdcv5`, `opus`, `opus05`, `ssc`, `faststream`, `auto` (기본값: `auto`) |

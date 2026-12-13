@@ -82,7 +82,7 @@ nav_order: 2.3
 
 ### 廠商 {#developer-vendors}
 
-在 **串流** 分頁上，**廠商** 設定 BlueCaster 是否使用耳機廠商自有的協定：華為用於 LDAC，OPPO 用於 Hi-Res，vivo 用於 LE Audio，AirPods 用於電池和噪音控制（請參閱 [編解碼器](usage#codecs)）。
+在 **串流** 分頁上，**廠商** 設定 BlueCaster 是否使用耳機廠商自有的協定：華為用於 LDAC，OPPO 用於 Hi-Res，vivo 用於 LE Audio，AirPods 和許多其他耳機用於電池和噪音控制（請參閱 [編解碼器](usage#codecs)）。
 
 - 每家廠商各有 **廠商協定**：
   - **自動**（預設）：回報製造商為該廠商的耳機，與名稱無關
@@ -530,7 +530,7 @@ LE 金鑰的來源：
 |:-------|:------------|
 | `-d <addr>` | 耳機 / 接收器的藍牙位址（`AA:BB:CC:DD:EE:FF`；預設：第一個與 Windows 配對的音訊裝置） |
 | `--device-name <name>` | 裝置名稱，搭配 `-d` 使用，作用與已儲存裝置的名稱相同 |
-| `--noise-control <mode>` | AirPods：耳機支援此噪音控制模式（`off`、`anc`、`transparency`、`adaptive`）後，即切換到該模式 |
+| `--noise-control <mode>` | 支援噪音控制的耳機：耳機支援此噪音控制模式（`off`、`anc`、`transparency`、`adaptive`）後，即切換到該模式 |
 | `-l` | 列出與 Windows 配對的藍牙裝置後結束 |
 | `-u <adapter>` | 有多個介面卡使用 WinUSB 時，要使用的 USB 介面卡：執行個體 ID、裝置路徑或 `VID:PID`（例如 `0bda:8771`） |
 | `-c <codec>` | `ldac`、`aptxhd`、`aptxll`、`aptx`、`aptxad`、`aac`、`sbcxq`、`sbc`、`lhdcv5`、`opus`、`opus05`、`ssc`、`faststream`、`auto`（預設：`auto`） |
