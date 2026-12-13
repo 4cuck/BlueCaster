@@ -494,8 +494,7 @@ fn model_code(payload: &[u8]) -> Option<String> {
     let text = payload.iter().position(u8::is_ascii_alphanumeric).map(|i| &payload[i..])?;
     let text = std::str::from_utf8(text).ok()?;
     let code = text.split(['_', '-']).next()?;
-    (!code.is_empty() && code.len() <= 16 && code.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .then(|| code.to_owned())
+    (!code.is_empty() && code.len() <= 16 && code.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| code.to_owned())
 }
 
 /// A band write waiting for its acknowledgements
@@ -1476,6 +1475,5 @@ mod tests {
         n2.observe(&firmware("TW600-3091_20250919_v0.4.1"), true, &mut out);
         n2.observe(&hex(ACK), true, &mut out);
         assert_eq!(out.status.eq, None);
-
     }
 }

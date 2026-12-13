@@ -841,7 +841,6 @@ fn with_gains(curve: &Curve, gains: &[i16]) -> Curve {
 }
 
 impl Noise {
-
     fn modes(&self) -> Vec<NoiseMode> {
         if !self.offered {
             return Vec::new();
@@ -1843,7 +1842,10 @@ mod tests {
         n.set_eq_gains(&[-120, 27, 30, -29, 0], &mut out);
         let sent = out.take_sent();
         assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0][8..], hex(&EDGE_CURVE.replace("00 FF A6", "00 FD 30").replace("13 33 00 00 B4", "13 33 00 00 00")));
+        assert_eq!(
+            sent[0][8..],
+            hex(&EDGE_CURVE.replace("00 FF A6", "00 FD 30").replace("13 33 00 00 B4", "13 33 00 00 00"))
+        );
         // Not one gain per band
         n.set_eq_gains(&[0; 4], &mut out);
         assert!(out.take_sent().is_empty());

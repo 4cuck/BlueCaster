@@ -1521,10 +1521,7 @@ mod tests {
         n.set_eq_gains(&[30, 0, 0, 0, -60], &mut out);
         assert_eq!(
             out.take_sent(),
-            [
-                hex("FF 04 00 01 00 1D 0A 03 3F"),
-                hex("FF 04 00 0C 00 1D 0A 06 00 04 00 B4 00 00 00 00 00 00 FE 98"),
-            ]
+            [hex("FF 04 00 01 00 1D 0A 03 3F"), hex("FF 04 00 0C 00 1D 0A 06 00 04 00 B4 00 00 00 00 00 00 FE 98"),]
         );
         // The choice answered: the bands read before show
         n.received(&music_answer(3, "3F"), &mut out);
