@@ -456,6 +456,11 @@ impl Settings {
         }
         section =
             section.child(div().pt(theme::S2).font_weight(FontWeight::SEMIBOLD).child(t("ui.home.noise_control")));
+        // Another app holds the earbuds' control channel: the keys reach
+        // nothing until it lets go
+        if ui_model::view::stream::read_only_buds(&snap.stream) {
+            section = section.child(ui::hint(t("ui.settings.noise_keys_other_app"), cx));
+        }
         for a in noise {
             section = section.child(self.shortcut_row(a, s, failed, cx));
         }

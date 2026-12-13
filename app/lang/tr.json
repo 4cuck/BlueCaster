@@ -1566,6 +1566,7 @@
   "ui.settings.key_clear": "Kısayolu kaldır",
   "ui.settings.key_in_use_here": "Zaten “%s” için kullanılıyor.",
   "ui.settings.key_in_use": "Başka bir uygulama bu kısayolu kullanıyor.",
+  "ui.settings.noise_keys_other_app": "Kulaklığınızı başka bir uygulama denetliyor. O uygulama kapatılınca bu kısayollar yeniden çalışır.",
   "ui.settings.battery_low": "Pil azaldığında bildir",
   "ui.settings.battery_low_hint": "Her bağlantıda bir kez.",
   "ui.settings.battery_low_below": "%%%d altında",

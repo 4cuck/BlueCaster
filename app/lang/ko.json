@@ -1566,6 +1566,7 @@
   "ui.settings.key_clear": "바로 가기 키 제거",
   "ui.settings.key_in_use_here": "이미 “%s”에 사용 중입니다.",
   "ui.settings.key_in_use": "다른 앱이 이 바로 가기 키를 사용하고 있습니다.",
+  "ui.settings.noise_keys_other_app": "다른 앱이 헤드폰을 제어하고 있습니다. 해당 앱을 닫으면 이 바로 가기 키를 다시 사용할 수 있습니다.",
   "ui.settings.battery_low": "배터리가 부족하면 알림",
   "ui.settings.battery_low_hint": "연결마다 한 번.",
   "ui.settings.battery_low_below": "%d%% 미만",

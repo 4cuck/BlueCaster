@@ -1566,6 +1566,7 @@
   "ui.settings.key_clear": "Видалити сполучення клавіш",
   "ui.settings.key_in_use_here": "Уже використовується для «%s».",
   "ui.settings.key_in_use": "Інша програма використовує це сполучення клавіш.",
+  "ui.settings.noise_keys_other_app": "Інша програма керує навушниками. Ці сполучення клавіш знову запрацюють після закриття цієї програми.",
   "ui.settings.battery_low": "Сповіщати про низький заряд акумулятора",
   "ui.settings.battery_low_hint": "Один раз за підключення.",
   "ui.settings.battery_low_below": "Нижче %d%%",

@@ -1566,6 +1566,7 @@
   "ui.settings.key_clear": "Удалить сочетание клавиш",
   "ui.settings.key_in_use_here": "Уже используется для «%s».",
   "ui.settings.key_in_use": "Другое приложение использует это сочетание клавиш.",
+  "ui.settings.noise_keys_other_app": "Другое приложение управляет наушниками. Эти сочетания клавиш снова заработают после закрытия этого приложения.",
   "ui.settings.battery_low": "Уведомлять о низком заряде батареи",
   "ui.settings.battery_low_hint": "Один раз за подключение.",
   "ui.settings.battery_low_below": "Ниже %d%%",

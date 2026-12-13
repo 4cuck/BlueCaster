@@ -1566,6 +1566,7 @@
   "ui.settings.key_clear": "Quitar atajo",
   "ui.settings.key_in_use_here": "Ya se usa para «%s».",
   "ui.settings.key_in_use": "Otra aplicación usa este atajo.",
+  "ui.settings.noise_keys_other_app": "Otra aplicación está controlando los auriculares. Estos atajos vuelven a funcionar cuando se cierra esa aplicación.",
   "ui.settings.battery_low": "Avisar cuando la batería esté baja",
   "ui.settings.battery_low_hint": "Una vez por conexión.",
   "ui.settings.battery_low_below": "Por debajo del %d%%",

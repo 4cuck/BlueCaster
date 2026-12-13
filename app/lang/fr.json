@@ -1566,6 +1566,7 @@
   "ui.settings.key_clear": "Supprimer le raccourci",
   "ui.settings.key_in_use_here": "Déjà utilisé pour « %s ».",
   "ui.settings.key_in_use": "Une autre application utilise ce raccourci.",
+  "ui.settings.noise_keys_other_app": "Une autre application contrôle votre casque. Ces raccourcis fonctionnent de nouveau quand cette application est fermée.",
   "ui.settings.battery_low": "Prévenir quand la batterie est faible",
   "ui.settings.battery_low_hint": "Une fois par connexion.",
   "ui.settings.battery_low_below": "Sous %d%%",

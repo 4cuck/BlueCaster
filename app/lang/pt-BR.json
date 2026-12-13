@@ -1566,6 +1566,7 @@
   "ui.settings.key_clear": "Remover atalho",
   "ui.settings.key_in_use_here": "Já usado para “%s”.",
   "ui.settings.key_in_use": "Outro aplicativo está usando este atalho.",
+  "ui.settings.noise_keys_other_app": "Outro aplicativo está controlando seus fones de ouvido. Estes atalhos voltam a funcionar quando você fechar esse aplicativo.",
   "ui.settings.battery_low": "Notificar quando a bateria estiver fraca",
   "ui.settings.battery_low_hint": "Uma vez por conexão.",
   "ui.settings.battery_low_below": "Abaixo de %d%%",

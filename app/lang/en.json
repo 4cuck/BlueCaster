@@ -1566,6 +1566,7 @@
   "ui.settings.key_clear": "Remove shortcut",
   "ui.settings.key_in_use_here": "Already used for “%s”.",
   "ui.settings.key_in_use": "Another app is using this shortcut.",
+  "ui.settings.noise_keys_other_app": "Another app is controlling your headphones. These shortcuts work again when that app closes.",
   "ui.settings.battery_low": "Notify when the battery is low",
   "ui.settings.battery_low_hint": "Once per connection.",
   "ui.settings.battery_low_below": "Below %d%%",

@@ -1566,6 +1566,7 @@
   "ui.settings.key_clear": "删除快捷键",
   "ui.settings.key_in_use_here": "已用于“%s”。",
   "ui.settings.key_in_use": "其他应用正在使用此快捷键。",
+  "ui.settings.noise_keys_other_app": "其他应用正在控制耳机。关闭该应用后，这些快捷键即可重新使用。",
   "ui.settings.battery_low": "电池电量低时通知",
   "ui.settings.battery_low_hint": "每次连接只通知一次。",
   "ui.settings.battery_low_below": "低于 %d%%",
