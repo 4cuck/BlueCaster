@@ -1559,7 +1559,6 @@
   "ui.settings.key_connect_toggle": "연결 또는 연결 끊기",
   "ui.settings.key_next_device": "다음 장치로 전환",
   "ui.settings.key_mic_mute": "마이크 음소거 전환",
-  "ui.settings.key_noise_cycle": "다음 모드",
   "ui.settings.key_set": "바로 가기 키 설정",
   "ui.settings.key_recording": "바로 가기 키를 누르세요…",
   "ui.settings.key_recording_hint": "Ctrl, Alt, Shift 또는 Win을 누른 채 키를 누르세요. Esc를 누르면 취소됩니다.",

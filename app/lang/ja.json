@@ -1559,7 +1559,6 @@
   "ui.settings.key_connect_toggle": "接続または切断",
   "ui.settings.key_next_device": "次のデバイスに切り替え",
   "ui.settings.key_mic_mute": "マイクのミュートを切り替え",
-  "ui.settings.key_noise_cycle": "次のモード",
   "ui.settings.key_set": "ショートカットを設定",
   "ui.settings.key_recording": "ショートカットを押してください…",
   "ui.settings.key_recording_hint": "Ctrl、Alt、Shift、Win のいずれかを押しながらキーを押します。Esc でキャンセルします。",

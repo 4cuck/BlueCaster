@@ -1559,7 +1559,6 @@
   "ui.settings.key_connect_toggle": "Bağlan veya bağlantıyı kes",
   "ui.settings.key_next_device": "Sonraki cihaza geç",
   "ui.settings.key_mic_mute": "Mikrofonu sessize al veya sesini aç",
-  "ui.settings.key_noise_cycle": "Sonraki mod",
   "ui.settings.key_set": "Kısayol ata",
   "ui.settings.key_recording": "Bir kısayola basın…",
   "ui.settings.key_recording_hint": "Ctrl, Alt, Shift veya Win tuşunu basılı tutup bir tuşa basın. İptal etmek için Esc’ye basın.",

@@ -5240,17 +5240,11 @@ impl CoreState {
                 Ok(_) => tracing::info!("shortcut key {name}: microphone muted or unmuted"),
                 Err(e) => tracing::info!("shortcut key {name}: {}", e.code),
             },
-            HotkeyAction::NoiseCycle => match self.service.cycle_noise_control() {
-                Some(mode) => tracing::info!("shortcut key {name}: {mode:?}"),
-                None => tracing::info!("shortcut key {name}: no earbuds with noise control"),
-            },
-            HotkeyAction::NoiseOff
-            | HotkeyAction::NoiseCancellation
-            | HotkeyAction::NoiseTransparency
-            | HotkeyAction::NoiseAdaptive => {
+            HotkeyAction::NoiseCancellation | HotkeyAction::NoiseTransparency | HotkeyAction::NoiseAdaptive => {
                 let Some(mode) = action.noise_mode() else { return };
-                if !self.service.set_noise_control(mode) {
-                    tracing::info!("shortcut key {name}: the earbuds take no {mode:?} now");
+                match self.service.toggle_noise_control(mode) {
+                    Some(asked) => tracing::info!("shortcut key {name}: {asked:?}"),
+                    None => tracing::info!("shortcut key {name}: the earbuds take no {mode:?} now"),
                 }
             }
         }

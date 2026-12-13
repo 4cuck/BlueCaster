@@ -1559,7 +1559,6 @@
   "ui.settings.key_connect_toggle": "Verbinden oder trennen",
   "ui.settings.key_next_device": "Zum nächsten Gerät wechseln",
   "ui.settings.key_mic_mute": "Mikrofon-Stummschaltung ein/aus",
-  "ui.settings.key_noise_cycle": "Nächster Modus",
   "ui.settings.key_set": "Tastenkombination festlegen",
   "ui.settings.key_recording": "Tastenkombination drücken…",
   "ui.settings.key_recording_hint": "Halten Sie Strg, Alt, Umschalt oder Win gedrückt und drücken Sie eine Taste. Mit Esc abbrechen.",

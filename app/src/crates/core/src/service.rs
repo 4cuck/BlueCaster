@@ -2894,10 +2894,10 @@ impl Service {
         self.inner.external_client_gone(client);
     }
 
-    /// Asks the connected earbuds for their next listening mode (a shortcut
-    /// key); None: no earbuds with noise control connected
-    pub fn cycle_noise_control(&self) -> Option<ipc::NoiseMode> {
-        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.cycle_noise())
+    /// A mode's shortcut key: asks the connected earbuds for `mode`, or for
+    /// Off while `mode` is in force. None: no earbuds connected that offer it.
+    pub fn toggle_noise_control(&self, mode: ipc::NoiseMode) -> Option<ipc::NoiseMode> {
+        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.toggle_noise(mode))
     }
 
     /// Sets the connected Huawei earbuds' low latency; Home shows what they

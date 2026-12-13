@@ -1559,7 +1559,6 @@
   "ui.settings.key_connect_toggle": "Connecter ou déconnecter",
   "ui.settings.key_next_device": "Passer à l’appareil suivant",
   "ui.settings.key_mic_mute": "Activer ou désactiver le micro",
-  "ui.settings.key_noise_cycle": "Mode suivant",
   "ui.settings.key_set": "Définir un raccourci",
   "ui.settings.key_recording": "Appuyez sur un raccourci…",
   "ui.settings.key_recording_hint": "Maintenez Ctrl, Alt, Maj ou Win enfoncée et appuyez sur une touche. Échap pour annuler.",

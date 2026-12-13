@@ -44,16 +44,16 @@ fn recording(view: &Entity<Settings>, cx: &TestAppContext) -> Option<HotkeyActio
 #[gpui_kit::test]
 fn a_row_records_the_shortcut_pressed(cx: &mut TestAppContext) {
     let (mut h, w, view) = open(cx, json!({"resync": "ctrl+alt+r"}));
-    click(&mut h, cx, w, "key-noise_cycle");
-    assert_eq!(recording(&view, cx), Some(HotkeyAction::NoiseCycle));
+    click(&mut h, cx, w, "key-noise_cancellation");
+    assert_eq!(recording(&view, cx), Some(HotkeyAction::NoiseCancellation));
     // No modifier, or a key a shortcut cannot end with: still waiting
     h.key(cx, w, "n");
     h.key(cx, w, "ctrl-tab");
-    assert_eq!(recording(&view, cx), Some(HotkeyAction::NoiseCycle));
+    assert_eq!(recording(&view, cx), Some(HotkeyAction::NoiseCancellation));
     assert!(h.calls("settings.set").is_empty());
     h.key(cx, w, "shift-alt-n");
     assert_eq!(recording(&view, cx), None);
-    assert_eq!(saved_keys(&h), json!({"resync": "ctrl+alt+r", "noise_cycle": "alt+shift+n"}));
+    assert_eq!(saved_keys(&h), json!({"resync": "ctrl+alt+r", "noise_cancellation": "alt+shift+n"}));
 }
 
 #[gpui_kit::test]
@@ -71,8 +71,8 @@ fn esc_leaves_the_shortcut_as_it_was(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_remove_button_clears_the_row(cx: &mut TestAppContext) {
-    let (mut h, w, _view) = open(cx, json!({"resync": "ctrl+alt+r", "noise_off": "win+alt+3"}));
-    click(&mut h, cx, w, "key-clear-noise_off");
+    let (mut h, w, _view) = open(cx, json!({"resync": "ctrl+alt+r", "noise_adaptive": "win+alt+3"}));
+    click(&mut h, cx, w, "key-clear-noise_adaptive");
     assert_eq!(saved_keys(&h), json!({"resync": "ctrl+alt+r"}));
 }
 
