@@ -15,9 +15,10 @@ GMAS only with --gmap-role. The cases:
                          --le-low-latency: BAP low latency with 7.5 ms frames
                          (48_5_1: 117 octets, RTN 5, 15 ms on the radio;
                          issue #828)
-  gmap-not-ugt-10ms      gmap-not-ugt with a sink that rejects Enable with
-                         7.5 ms frames (--reject-7500-enable): set up again
-                         on a new link with 10 ms frames first (48_6_1)
+  gmap-not-ugt-10ms      gmap-not-ugt with a sink that rejects Enable for
+                         7.5 ms frames (--reject-7500-enable): the stream
+                         restarts on a new link with 10 ms frames first
+                         (48_6_1)
   gmap-media-context     a UGT whose PACS has Media but not Game available:
                          48_3_gr with the Media context (not Unspecified)
 """
