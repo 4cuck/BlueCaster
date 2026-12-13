@@ -68,10 +68,11 @@ nav_order: 2.5
 | Huawei FreeBuds Neo | RTL8761B (0BDA:A760) | ✅ LDAC 990 kbps · ✅ AAC 256 kbps · ✅ SBC | Выберите LDAC в профиле (автовыбор выключен). При загруженном Wi-Fi 2,4 GHz выберите для AFH «Вручную» с каналом роутера | 2.0.2-beta.13 | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208), [#30](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/30) |
 | EDIFIER W820NB (с двумя золотыми знаками) | CSR8510 A10 | ✅ SBC · ❓ LDAC | Исправление LDAC пока не подтверждено | 1.0.16 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | ROSESELSA Ceramics Ultra | UGREEN Bluetooth 5.4 / 6.0 | ✅ LDAC · ⚠️ LHDC V5 · ✅ AAC · ✅ SBC | LDAC работал стабильнее всего. LHDC V5 иногда прерывается без видимой причины | 2.0.1 | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
+| Наушники FiiO с шейным ободом (модель не указана) | Не указан | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
 
 ## Ещё не проверено
 
-- **Кодеки на реальных наушниках**: aptX HD, aptX Low Latency, Opus, Opus 05, FastStream
+- **Кодеки на реальных наушниках**: Opus, Opus 05, FastStream
 - **LE Audio** (экспериментально): на реальных адаптерах пока работает ненадёжно
 - **Windows на ARM64** и **Windows 10 с v2 и новее**
 

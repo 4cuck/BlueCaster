@@ -82,7 +82,7 @@ BlueCaster передаёт на наушники звук в Hi-Fi-кодека
 | SSC | Для Galaxy Buds. Подтверждён на Galaxy Buds 2 (48 kHz, 24 бит, 192 kbps). «Авто» никогда его не выбирает |
 
 {: .warning }
-**aptX HD, aptX Low Latency, Opus, Opus 05 и FastStream** ещё не проверены на реальных наушниках.
+**Opus, Opus 05 и FastStream** ещё не проверены на реальных наушниках.
 
 ## Режимы захвата звука
 
