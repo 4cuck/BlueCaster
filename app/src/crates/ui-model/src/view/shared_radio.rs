@@ -53,11 +53,19 @@ pub fn sharing_tab_shown(s: &Settings, status: Option<&SharedRadioStatus>) -> bo
     s.developer_mode && s.dev_features.peripherals && (sharing_on(s) || sharing_running(status))
 }
 
-/// Adapter > Share with Windows (experimental): set up in developer mode,
-/// on a WinUSB adapter, and hidden without it (the settings stay, sharing
-/// is off)
-pub fn shared_radio_shown(developer: bool, winusb: bool, peers: usize) -> bool {
-    developer && (winusb || peers > 0)
+/// Share with Windows is offered: developer mode with Features >
+/// Peripherals on, as the core applies it (Settings::shared_radio). Not
+/// while only keyboards and mice from before Peripherals existed keep the
+/// tool reachable: a switch turned on there would not be in force
+pub fn shared_radio_offered(s: &Settings) -> bool {
+    s.developer_mode && s.dev_features.peripherals
+}
+
+/// Share with Windows (experimental): set up while it is offered
+/// ([`shared_radio_offered`]), on a WinUSB adapter, and hidden without it
+/// (the settings stay, sharing is off)
+pub fn shared_radio_shown(offered: bool, winusb: bool, peers: usize) -> bool {
+    offered && (winusb || peers > 0)
 }
 
 /// A random address that changes (resolvable or non-resolvable private:
@@ -507,7 +515,15 @@ mod tests {
         assert!(!sharing_on(&Settings { developer_mode: false, ..sharing() }));
         assert!(!sharing_on(&Settings { shared_radio_enabled: false, ..sharing() }));
         assert!(!sharing_on(&Settings { shared_radio_peers: vec![], ..sharing() }));
-        // Shown in developer mode on a WinUSB adapter, or while peripherals are listed
+        // Offered in developer mode with Features > Peripherals, as the
+        // core applies it
+        assert!(shared_radio_offered(&sharing()));
+        assert!(!shared_radio_offered(&Settings { developer_mode: false, ..sharing() }));
+        let mut legacy = sharing();
+        legacy.dev_features.peripherals = false;
+        legacy.hid_host = true;
+        assert!(!shared_radio_offered(&legacy) && !sharing_on(&legacy));
+        // Shown while offered on a WinUSB adapter, or while peripherals are listed
         assert!(shared_radio_shown(true, true, 0));
         assert!(shared_radio_shown(true, false, 1));
         assert!(!shared_radio_shown(true, false, 0));

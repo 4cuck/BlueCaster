@@ -75,6 +75,8 @@ pub struct StreamRequest {
     /// The microphone's sampling rate chosen (Hz): the first source preset
     /// at that rate; None, or none at that rate: the first one that fits
     pub source_rate: Option<u32>,
+    /// The earbud whose microphone is used
+    pub source_side: MicSide,
     /// With the microphone in the stream, the sink ASEs take the
     /// microphone's preset too (32_2_2 with the default order), as a phone
     /// in a call does: Qualcomm headsets play nothing and send empty
@@ -150,6 +152,7 @@ impl Default for StreamRequest {
             source_preset_exact: false,
             source_contexts: CONTEXT_CONVERSATIONAL,
             source_rate: None,
+            source_side: MicSide::Auto,
             sinks_follow_microphone: true,
             duplex_sinks: None,
             duplex_refused: false,
@@ -856,6 +859,59 @@ fn microphone_sink_order(devices: &[PlanDevice], request: &StreamRequest, preset
     names
 }
 
+/// The earbud whose microphone is used
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MicSide {
+    /// Every device of the set, on its first sink CIS
+    #[default]
+    Auto,
+    Left,
+    Right,
+}
+
+impl MicSide {
+    /// "left" | "right" (profiles.json, IPC); anything else: Auto
+    pub fn from_key(key: &str) -> MicSide {
+        match key {
+            "left" => MicSide::Left,
+            "right" => MicSide::Right,
+            _ => MicSide::Auto,
+        }
+    }
+
+    /// As saved: Auto, the default, as none
+    pub fn key(self) -> &'static str {
+        match self {
+            MicSide::Auto => "",
+            MicSide::Left => "left",
+            MicSide::Right => "right",
+        }
+    }
+
+    fn location(self) -> u32 {
+        match self {
+            MicSide::Auto => 0,
+            MicSide::Left => LOCATION_FRONT_LEFT,
+            MicSide::Right => LOCATION_FRONT_RIGHT,
+        }
+    }
+}
+
+static OWN_MIC_CIS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Developer (game_codec.json "mic_own_cis"): the microphone of the next
+/// plans on a CIS of its own, not beside a sink
+pub fn set_own_mic_cis(on: bool) {
+    OWN_MIC_CIS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The index of the sink CIS beside which the microphone of `device` goes:
+/// the one that plays `side`, else its first; None: it has none
+fn mic_cis(cis: &[CisPlan], device: u32, side: MicSide) -> Option<usize> {
+    let on = |c: &CisPlan| c.device_id == device;
+    cis.iter().position(|c| on(c) && c.allocation() & side.location() != 0).or_else(|| cis.iter().position(on))
+}
+
 /// The source direction of a conversational plan: preset, and one source
 /// ASE per device with one on its first sink CIS (or a source-only CIS).
 /// Err(why) when there is none.
@@ -871,10 +927,17 @@ fn plan_source(
     cis: &mut Vec<CisPlan>,
 ) -> Result<SourcePlan, String> {
     // The first source ASE of every device that has one
-    let mics: Vec<(&PlanDevice, u8)> = devices
+    let mut mics: Vec<(&PlanDevice, u8)> = devices
         .iter()
         .filter_map(|d| d.ases.iter().filter(|a| !a.sink).map(|a| a.id).min().map(|id| (d, id)))
         .collect();
+    // A set's earbud chosen: only the devices that play that side (all of
+    // them when none of those with a microphone does)
+    let side = request.source_side;
+    let plays = |d: &PlanDevice| cis.iter().any(|c| c.device_id == d.id && c.allocation() & side.location() != 0);
+    if mics.iter().any(|(d, _)| plays(d)) {
+        mics.retain(|(d, _)| plays(d));
+    }
     if mics.is_empty() {
         return Err("no device of the group has a source ASE".into());
     }
@@ -932,11 +995,14 @@ fn plan_source(
     }
 
     let mut extra = 0;
+    let own = OWN_MIC_CIS.load(std::sync::atomic::Ordering::Relaxed);
     for (d, ase_id) in &mics {
+        let beside = mic_cis(cis, d.id, side);
+        let target = beside.filter(|_| !own);
         // One source location: that one. Several: the one the microphone's
         // CIS carries (Front Left first), as the ASE shares that CIS; a
         // device with 0x3 got no Channel Allocation before (issue #641)
-        let shared = cis.iter().find(|c| c.device_id == d.id).map_or(0, |c| c.allocation()) & d.source_locations;
+        let shared = beside.map_or(0, |i| cis[i].allocation()) & d.source_locations;
         let allocation = if d.source_locations.count_ones() == 1 {
             d.source_locations
         } else if shared & LOCATION_FRONT_LEFT != 0 {
@@ -947,7 +1013,7 @@ fn plan_source(
             LOCATION_MONO
         };
         let dir = SourceDir { ase_id: *ase_id, channels: 1, allocation, octets: preset.octets };
-        match cis.iter_mut().find(|c| c.device_id == d.id) {
+        match target.map(|i| &mut cis[i]) {
             Some(c) => c.source_ase = Some(dir),
             None => {
                 extra += 1;
@@ -1952,6 +2018,36 @@ mod tests {
         // No source ASE at all
         let p = plan(&[sink(1, FL | FR, 2, 0x03)], &conversational(), EMU_ISO).unwrap();
         assert_eq!(p.source_note, "no device of the group has a source ASE");
+    }
+
+    #[test]
+    fn the_microphone_goes_to_the_chosen_side() {
+        let with = |side| StreamRequest { source_side: side, ..conversational() };
+        let mics = |p: &StreamPlan| -> Vec<(u32, u32, u32)> {
+            p.source_cis().map(|c| (c.device_id, c.allocation(), c.source_ase.unwrap().allocation)).collect()
+        };
+        // Earbuds behind one link: two sink CIS, one of them two-way
+        let one = [with_mic(sink(1, FL | FR, 2, 0x01), FL | FR)];
+        for (side, at) in [(MicSide::Auto, FL), (MicSide::Left, FL), (MicSide::Right, FR)] {
+            let p = plan(&one, &with(side), EMU_ISO).unwrap();
+            assert_eq!((p.cis.len(), mics(&p)), (2, vec![(1, at, at)]), "{side:?}");
+        }
+        // A link per earbud: both microphones, or the chosen one's
+        let set = [with_mic(sink(1, FL, 1, 0x01), FL), with_mic(sink(2, FR, 1, 0x01), FR)];
+        for (side, want) in [
+            (MicSide::Auto, vec![(1, FL, FL), (2, FR, FR)]),
+            (MicSide::Left, vec![(1, FL, FL)]),
+            (MicSide::Right, vec![(2, FR, FR)]),
+        ] {
+            assert_eq!(mics(&plan(&set, &with(side), EMU_ISO).unwrap()), want, "{side:?}");
+        }
+        // The chosen earbud is not there, or has no microphone: the other's
+        assert_eq!(mics(&plan(&set[..1], &with(MicSide::Right), EMU_ISO).unwrap()), vec![(1, FL, FL)]);
+        let left_only = [set[0].clone(), sink(2, FR, 1, 0x01)];
+        assert_eq!(mics(&plan(&left_only, &with(MicSide::Right), EMU_ISO).unwrap()), vec![(1, FL, FL)]);
+        for side in [MicSide::Auto, MicSide::Left, MicSide::Right] {
+            assert_eq!(MicSide::from_key(side.key()), side);
+        }
     }
 
     #[test]

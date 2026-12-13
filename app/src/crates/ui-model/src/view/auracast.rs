@@ -135,14 +135,17 @@ pub struct SourceOption {
     pub group: Option<String>,
 }
 
-/// The sources to choose from: the tone, the system audio, Windows' output
-/// and recording devices, and a chosen device that is not there now (by
-/// its name in `names`, the devices listed before)
+/// The sources to choose from: the tone, the system audio, what the A2DP
+/// sink tool receives (`received`: its feature is on, view::developer::
+/// a2dp_sink; kept in the list while chosen), Windows' output and recording
+/// devices, and a chosen device that is not there now (by its name in
+/// `names`, the devices listed before)
 pub fn source_options(
     chosen: &Source,
     outputs: &[AudioDevice],
     inputs: &[AudioDevice],
     names: &DeviceNames,
+    received: bool,
 ) -> Vec<SourceOption> {
     let plain = |value: Source, key: &str| SourceOption { value, label: t(key), group: None };
     let device = |make: fn(String) -> Source, group: String| {
@@ -152,11 +155,11 @@ pub fn source_options(
             group: Some(group.clone()),
         }
     };
-    let mut options = vec![
-        plain(Source::Tone, "receiver.source_tone"),
-        plain(Source::Loopback, "receiver.source_system"),
-        plain(Source::Received, "capture.bluetooth"),
-    ];
+    let mut options =
+        vec![plain(Source::Tone, "receiver.source_tone"), plain(Source::Loopback, "receiver.source_system")];
+    if received || *chosen == Source::Received {
+        options.push(plain(Source::Received, "capture.bluetooth"));
+    }
     options.extend(outputs.iter().map(device(Source::Output, t("ui.dev.auracast_outputs"))));
     options.extend(inputs.iter().map(device(Source::Input, t("ui.dev.auracast_inputs"))));
     if !options.iter().any(|o| o.value == *chosen) {
@@ -1553,7 +1556,13 @@ mod tests {
         assert_eq!((sent.source.as_str(), sent.source_id), ("bluetooth", None));
         assert!(plays_source(Some(&info("bluetooth", "")), &source_params(&Source::Received, &[], &[], &none)));
         assert_eq!(source_of_info(Some(&info("bluetooth", "")), &[], &[]), Some(Source::Received));
-        assert!(source_options(&Source::Tone, &[], &[], &none).iter().any(|o| o.value == Source::Received));
+        let offered = |chosen: &Source, received| {
+            source_options(chosen, &[], &[], &none, received).iter().any(|o| o.value == Source::Received)
+        };
+        assert!(offered(&Source::Tone, true));
+        // Without Features > A2DP sink only while it is the one chosen
+        assert!(!offered(&Source::Tone, false));
+        assert!(offered(&Source::Received, false));
         assert!(!followable(&Source::Received));
     }
 
@@ -1678,7 +1687,7 @@ mod tests {
     #[test]
     fn lists_the_devices_under_their_headings_and_one_chosen_that_is_gone() {
         let (outputs, inputs, none) = ([dev("{spk}", "Speakers")], [dev("{mic}", "Microphone")], DeviceNames::new());
-        let options = source_options(&Source::Tone, &outputs, &inputs, &none);
+        let options = source_options(&Source::Tone, &outputs, &inputs, &none, true);
         let values: Vec<Source> = options.iter().map(|o| o.value.clone()).collect();
         assert_eq!(
             values,
@@ -1693,12 +1702,12 @@ mod tests {
         assert_ne!(options[3].group, options[4].group);
         let old = Source::Input("{old}".into());
         let names = DeviceNames::from([("{old}".to_owned(), "Headset".to_owned())]);
-        let gone = source_options(&old, &outputs, &inputs, &names);
+        let gone = source_options(&old, &outputs, &inputs, &names, true);
         let last = gone.last().expect("an entry for the device gone");
         assert_eq!((&last.value, &last.group), (&old, &options[4].group));
         // By the name it had, never by its id
         assert!(last.label.contains("Headset"));
-        let unnamed = source_options(&old, &outputs, &inputs, &none);
+        let unnamed = source_options(&old, &outputs, &inputs, &none, true);
         assert!(!unnamed.last().expect("an entry").label.contains("{old}"));
     }
 

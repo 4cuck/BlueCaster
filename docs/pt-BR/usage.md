@@ -300,7 +300,7 @@ A tela Adaptadores mostra seus adaptadores Bluetooth USB e configura o driver e 
 #### Lista de adaptadores {#adapter-list}
 
 - Cada adaptador mostra o chip, o endereço, o ID USB, a versão do Bluetooth, o **Driver** e o **Firmware**. A lista é atualizada quando você conecta ou desconecta um adaptador.
-- **Driver** mostra **Driver original** (o que o Windows ou o fabricante instalou) ou **Driver WinUSB** (o que o BlueCaster usa).
+- **Driver** mostra **Driver original** (o que o Windows ou o fabricante instalou) ou **WinUSB** (o que o BlueCaster usa).
 - A maioria dos adaptadores mostra o endereço e a versão do Bluetooth depois de serem usados pelo Bluetooth do Windows ou pelo BlueCaster. Os adaptadores Realtek mostram o endereço desde o início.
 
 #### Driver e firmware {#adapter-driver-firmware}
@@ -316,7 +316,7 @@ A tela Adaptadores mostra seus adaptadores Bluetooth USB e configura o driver e 
 
 #### Adaptadores que o BlueCaster não pode usar {#unsupported-adapters}
 
-Um adaptador que o BlueCaster não pode usar (alguns modelos MediaTek e Qualcomm) mantém o driver atual. Os botões de WinUSB e de firmware desse adaptador ficam desativados. O modo de desenvolvedor pode atribuir o WinUSB mesmo assim e ler os dados do chip para um relatório (consulte [Chip](advanced#developer-chip)).
+Um adaptador que o BlueCaster não pode usar (alguns modelos MediaTek e Qualcomm) mantém o driver atual. Os botões de WinUSB e de firmware desse adaptador ficam desativados. Com **Ferramentas do chip e adaptadores incompatíveis** ativado em **Ferramentas > Escolher ferramentas**, você pode atribuir o WinUSB mesmo assim e ler os dados do chip para um relatório (consulte [Chip](advanced#developer-chip)).
 
 #### Bluetooth e Wi-Fi {#adapter-bluetooth-wifi}
 
@@ -336,7 +336,7 @@ Um adaptador que o BlueCaster não pode usar (alguns modelos MediaTek e Qualcomm
 |:------|:--------------|
 | Aparência | Idioma, tema (Sistema / Claro / Escuro) |
 | Inicialização | **Iniciar com o Windows** e **Iniciar na área de notificação** (consulte [Iniciar com o Windows](#autostart)), **Minimizar para a área de notificação** e **Abrir a janela da área de notificação a partir de** (consulte [Ícone e janela da área de notificação](#tray)) |
-| Atalhos de teclado | **Redefinir atraso de áudio**: **Nenhum** (o padrão), **Ctrl+Alt+R**, **Ctrl+Alt+S**, **Ctrl+Shift+F9** ou **Ctrl+Alt+F12**. O atalho funciona em todos os aplicativos, inclusive em jogos (consulte [Atraso que aumenta](#growing-delay)) |
+| Atalhos de teclado | Atalhos para **Conectar ou desconectar**, **Mudar para o próximo dispositivo**, **Silenciar ou reativar o microfone** e **Redefinir atraso de áudio** (consulte [Atraso que aumenta](#growing-delay)). Em **Controle de ruído**, para AirPods: **Próximo modo** e um atalho para cada modo. Para definir um atalho, selecione o botão dele e pressione as teclas: Ctrl, Alt, Shift ou Win com uma letra, um número, F1 a F24, Espaço, uma tecla de seta, Insert, Delete, Home, End, Page Up ou Page Down. Os atalhos funcionam em todos os aplicativos, inclusive em jogos. Se outro aplicativo já usa um atalho, a linha desse atalho avisa. |
 | Notificações | **Notificar quando um dispositivo se conectar** (ativado por padrão); **Notificar quando a bateria estiver fraca**: **Abaixo de 20%** (o padrão), **Abaixo de 10%**, **Abaixo de 5%** ou **Nunca**, uma vez por conexão |
 | Atualizações | **Verificar atualizações**, **Verificar atualizações na inicialização**, **Incluir versões preliminares na busca por atualizações**, **Atualizar agora** (consulte [Atualizações](#updates)) |
 | Avançado | **Modo de desenvolvedor** (consulte [Recursos avançados e modo de desenvolvedor](advanced#developer-mode)), **Abrir pasta de configurações**, **Executar configuração**, **Fazer backup**, **Restaurar**, **Redefinir todas as configurações** |
@@ -662,6 +662,7 @@ O aptX Adaptive foi confirmado com fones reais em 48 kHz e 96 kHz ([#86](https:/
 - **Formato**: 48 kHz estéreo, 24 bits. O modo Automático transmite em 48 kHz.
 - **96 kHz**: apenas em Alta, quando você escolhe essa taxa nas configurações do codec (CLI `--rate 96000`). As configurações só oferecem 96 kHz para fones que anunciam essa taxa (aptX Adaptive R2).
 - **Fones de ouvido**: receptores R1 (por exemplo, B&W Px7 S2e) e receptores R2.
+- **Sem som**: se os fones conectam, mas ficam sem som, ative **Sincronizado pela fonte** nas configurações do codec (consulte [Sincronizado pela fonte](advanced#aptx-adaptive-source-timed)).
 
 | Qualidade (**...** / `-q`) | Receptores R1 | Receptores R2 | Pacotes |
 |:---------------------------|:--------------|:--------------|:--------|
@@ -712,7 +713,7 @@ Um codec pode estar ausente porque os fones também estão conectados a um celul
 
 - Um PC cujo Bluetooth integrado ainda está pareado com os fones também conta como outro dispositivo.
 - Fones Sony como o WH-1000XM4 não oferecem LDAC enquanto **Conectar a 2 dispositivos simultaneamente** está ativado. Desative essa opção no aplicativo Sony Sound Connect. Alguns modelos, como o WH-1000XM6, suportam LDAC junto com multiponto.
-- Fones de alguns fabricantes só oferecem um codec depois que você o ativa no app do fabricante, ou só enquanto estão conectados a um único dispositivo. Em fones Sony, Soundcore, Nothing, EarFun e Xiaomi, **Início** mostra qual app verificar, acima dos cartões dos dispositivos.
+- Fones de alguns fabricantes só oferecem um codec depois que você o ativa no app do fabricante, ou só enquanto estão conectados a um único dispositivo. Em fones Sony, Soundcore, Nothing, EarFun, Xiaomi, Technics, Audio-Technica, Edifier, Cambridge Audio, UGREEN, Baseus, realme e FiiO, **Início** mostra qual app verificar, acima dos cartões dos dispositivos.
 - O aplicativo dos próprios fones precisa de uma conexão própria a partir do celular ou do Bluetooth integrado deste PC. Enquanto essa conexão está ativa, as trocas de codec podem demorar mais ou falhar. O [EncoDeck](works-with) usa a conexão do próprio BlueCaster no lugar.
 
 ### Taxa de amostragem

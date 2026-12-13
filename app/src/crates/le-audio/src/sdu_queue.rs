@@ -144,6 +144,7 @@ impl SendCounters {
 /// The jitter buffer
 #[derive(Debug, Clone, Default)]
 pub struct SduQueue {
+    pacing_ppm: i32,
     sets: VecDeque<SduSet>,
     silence: SduSet,
     buffering: bool,
@@ -171,6 +172,15 @@ pub struct SduQueue {
 }
 
 impl SduQueue {
+    /// Rate correction shared by the CIS sender and the PCM encoder.
+    pub fn pacing_ppm(&self) -> i32 {
+        self.pacing_ppm
+    }
+
+    pub fn set_pacing_ppm(&mut self, ppm: i32) {
+        self.pacing_ppm = ppm;
+    }
+
     pub fn new() -> SduQueue {
         SduQueue { buffering: true, ..SduQueue::default() }
     }
@@ -198,6 +208,7 @@ impl SduQueue {
     /// CIS), or for CIS the sender's lead where bt-host is told to buffer
     /// for that
     pub fn configure(&mut self, queue_depth: u8, silence: SduSet) {
+        self.pacing_ppm = 0;
         self.sets.clear();
         self.sets.reserve(CAPACITY);
         self.spares.clear();

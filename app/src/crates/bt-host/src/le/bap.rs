@@ -416,8 +416,8 @@ static CIG_OVERRIDES: std::sync::Mutex<CigOverrides> = std::sync::Mutex::new(Cig
     interleaved: false,
 });
 
-/// Developer > Debug's jitter buffer margin (sets over the controller
-/// queue at the start); u8::MAX: the default
+/// Developer > Debug's jitter buffer margin (sets over the prefill
+/// base at the start); u8::MAX: the default
 static BUFFER_MARGIN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
 
 /// Sets the jitter buffer margin of the next LE Audio stream (unicast and
@@ -491,8 +491,36 @@ pub(crate) fn game_flush_timeout() -> u8 {
     }
 }
 
+/// Game Mode's presentation delay (ms); 0: the preset's
+static GAME_PRESENTATION_MS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets the presentation delay of the next Game Mode stream in ms, kept
+/// within what the headphones take (0: the preset's)
+pub fn set_game_presentation_delay(ms: u8) {
+    GAME_PRESENTATION_MS.store(ms, std::sync::atomic::Ordering::Release);
+}
+
+/// `preset` with [`set_game_presentation_delay`]'s delay, if it is Game Mode's
+fn with_game_presentation(preset: &StreamPreset, ms: u8) -> StreamPreset {
+    let mut p = preset.clone();
+    if ms != 0 && p.vendor.is_some_and(|v| v.is_game()) {
+        p.presentation_delay_us = u32::from(ms) * 1000;
+    }
+    p
+}
+
 /// Developer > Debug: a CIS a frame behind the others is left as it is
 static REALIGN_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FAST_REALIGN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Use shorter CIS alignment windows, including during playback.
+pub fn set_fast_realign(enabled: bool) {
+    FAST_REALIGN.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn fast_realign() -> bool {
+    FAST_REALIGN.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Turns the realignment of a CIS that plays a frame behind the others off
 /// (true) or on again (the default); followed while a stream runs
@@ -503,23 +531,6 @@ pub fn set_realign_off(off: bool) {
 /// [`set_realign_off`]'s value
 pub(crate) fn realign_off() -> bool {
     REALIGN_OFF.load(std::sync::atomic::Ordering::Acquire)
-}
-
-/// Developer > Debug: the unicast jitter buffer covers the sender's lead,
-/// not the controller's queue
-static SHORT_PREFILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The next unicast stream's jitter buffer covers the CIS sender's lead
-/// (true) or the SDUs the controller queues per CIS (the default). They
-/// differ where the controller queues more than the lead: a MediaTek
-/// controller's 12 SDUs per CIS, 100 ms more audio held back
-pub fn set_short_prefill(on: bool) {
-    SHORT_PREFILL.store(on, std::sync::atomic::Ordering::Release);
-}
-
-/// [`set_short_prefill`]'s value
-pub(crate) fn short_prefill() -> bool {
-    SHORT_PREFILL.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// Developer > Debug: the SDU sets the CIS sender runs ahead of real time;
@@ -1279,7 +1290,9 @@ impl Unicast {
                 phy = PHY_1M;
             }
         }
-        let pd = sink_presentation_delay(&plan.preset, env.low_latency(), range[0], preferred_pd_min);
+        let preset =
+            with_game_presentation(&plan.preset, GAME_PRESENTATION_MS.load(std::sync::atomic::Ordering::Acquire));
+        let pd = sink_presentation_delay(&preset, env.low_latency(), range[0], preferred_pd_min);
         let mut latency = [latency[0].max(5), latency[1].max(5)];
         let mut rtn =
             [plan.preset.rtn.min(rtn_pref[0]), src.map_or(plan.preset.rtn, |s| s.preset.rtn).min(rtn_pref[1])];
@@ -2532,6 +2545,19 @@ mod tests {
         }
         let cig = env.cig.clone().unwrap();
         assert_eq!((cig.max_transport_latency_c_to_p, cig.max_transport_latency_p_to_c), (100, 60));
+    }
+
+    #[test]
+    fn game_mode_takes_the_presentation_delay_set_for_it() {
+        // True wireless earbuds that take 5.4 to 40 ms
+        let pd =
+            |p: &StreamPreset, ms| sink_presentation_delay(&with_game_presentation(p, ms), false, (5_400, 40_000), 0);
+        let game = le_audio::presets::game_tws_preset();
+        assert_eq!([0, 20, 40, 60, 3].map(|ms| pd(&game, ms)), [13_000, 20_000, 40_000, 40_000, 5_400]);
+        // No other preset follows it
+        let table = PresetTable::default();
+        let lc3 = table.find("48_4_1").unwrap();
+        assert_eq!(pd(lc3, 20), pd(lc3, 0));
     }
 
     #[test]

@@ -17,6 +17,7 @@ fn peripherals_to_share_are_found_typed_and_removed(cx: &mut TestAppContext) {
     use crate::testing::Answer;
     let mut s = snapshot();
     s["settings"]["developer_mode"] = json!(true);
+    s["settings"]["dev_features"]["peripherals"] = json!(true);
     s["adapter"]["adapters"] = json!([{
         "instance_id": "USB\\VID_8087&PID_0033\\1", "vid": 0x8087, "pid": 0x0033, "display_name": "AX210",
         "device_name": "", "vendor": "Intel", "driver": "winusb", "driver_service": "WinUSB", "firmware_files": []
@@ -71,4 +72,15 @@ fn peripherals_to_share_are_found_typed_and_removed(cx: &mut TestAppContext) {
     // Developer mode off: the section is gone, the list kept
     h.edit(cx, |s| s["settings"]["developer_mode"] = json!(false));
     assert!(h.on(cx, w, |window, _| window.try_find("shared-radio").is_none()));
+
+    // Developer mode without Features > Peripherals (the tool shown for
+    // keyboards and mice alone): the core does not share, so no switch
+    h.edit(cx, |s| {
+        s["settings"]["developer_mode"] = json!(true);
+        s["settings"]["dev_features"]["peripherals"] = json!(false);
+        s["settings"]["hid_host"] = json!(true);
+    });
+    assert!(h.on(cx, w, |window, _| window.try_find("shared-radio").is_none()));
+    h.edit(cx, |s| s["settings"]["dev_features"]["peripherals"] = json!(true));
+    assert!(h.on(cx, w, |window, _| window.try_find("shared-radio").is_some()));
 }

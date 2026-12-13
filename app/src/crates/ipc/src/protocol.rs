@@ -914,6 +914,14 @@ pub struct LeStreamInfo {
     /// older core
     #[serde(default)]
     pub codec_delay_us: u32,
+    /// The shift between the channels set for this stream
+    /// (stream.set_channel_shift), us: positive, the left one later. 0
+    /// again for the next stream
+    #[serde(default)]
+    pub channel_shift_us: i32,
+    /// Both channels play the mix of the two (stream.set_mono)
+    #[serde(default)]
+    pub mono: bool,
 }
 
 /// The audio source of a stream
@@ -1570,6 +1578,10 @@ pub struct Profile {
     /// (Hz). No longer used. The core saves 0.
     #[serde(default)]
     pub mic_rate: u32,
+    /// LE Audio earbuds: the one whose microphone is used: "left" | "right";
+    /// "" = auto
+    #[serde(default)]
+    pub le_mic_side: String,
     /// The headset microphone's processing (all off by default); a change
     /// applies to the running microphone in place
     #[serde(default)]
@@ -1929,15 +1941,11 @@ pub struct DevDebug {
     pub le_rtn_p_to_c: Option<u8>,
     /// LE Audio CIG: interleaved packing
     pub le_interleaved: bool,
-    /// LE Audio jitter buffer: frames over the controller queue at the
+    /// LE Audio jitter buffer: frames over the prefill base at the
     /// start (0..=7); None: the default (3)
     #[ts(optional = nullable)]
     #[serde(default)]
     pub le_buffer_margin: Option<u8>,
-    /// LE Audio (unicast): the jitter buffer covers the sender's lead, not
-    /// the controller's queue
-    #[serde(default)]
-    pub le_short_prefill: bool,
     /// LE Audio jitter buffer: gives back what it holds beyond its first
     /// prefill
     #[serde(default)]
@@ -1972,6 +1980,10 @@ pub struct DevDebug {
     /// default ([`LE_GAME_FLUSH_TIMEOUT_DEFAULT`])
     #[serde(default)]
     pub le_game_flush_timeout: u8,
+    /// Game Mode's presentation delay in ms, kept within what the
+    /// headphones take; 0: the preset's (10 ms, 13 for true wireless)
+    #[serde(default)]
+    pub le_game_presentation_ms: u8,
 }
 
 /// Game Mode's flush timeout when [`DevDebug::le_game_flush_timeout`] is 0,
@@ -2111,6 +2123,73 @@ pub enum Crossfeed {
     JanMeier,
 }
 
+/// What a system-wide shortcut key does (Settings > Shortcut keys). Saved
+/// by [`HotkeyAction::as_str`] in Settings.hotkeys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyAction {
+    /// Connects the device last used, or disconnects the one connected
+    ConnectToggle,
+    /// Connects the next saved device, in the tray menu's order
+    NextDevice,
+    /// Mutes or unmutes the headset microphone (Home's microphone button)
+    MicMute,
+    /// Restarts the A2DP stream (stream.resync)
+    Resync,
+    /// The earbuds' next listening mode, in the order they offer them
+    NoiseCycle,
+    NoiseOff,
+    NoiseCancellation,
+    NoiseTransparency,
+    NoiseAdaptive,
+}
+
+impl HotkeyAction {
+    /// Every action, in the order Settings lists them
+    pub const ALL: [HotkeyAction; 9] = [
+        HotkeyAction::ConnectToggle,
+        HotkeyAction::NextDevice,
+        HotkeyAction::MicMute,
+        HotkeyAction::Resync,
+        HotkeyAction::NoiseCycle,
+        HotkeyAction::NoiseOff,
+        HotkeyAction::NoiseCancellation,
+        HotkeyAction::NoiseTransparency,
+        HotkeyAction::NoiseAdaptive,
+    ];
+
+    /// The key in Settings.hotkeys
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HotkeyAction::ConnectToggle => "connect_toggle",
+            HotkeyAction::NextDevice => "next_device",
+            HotkeyAction::MicMute => "mic_mute",
+            HotkeyAction::Resync => "resync",
+            HotkeyAction::NoiseCycle => "noise_cycle",
+            HotkeyAction::NoiseOff => "noise_off",
+            HotkeyAction::NoiseCancellation => "noise_cancellation",
+            HotkeyAction::NoiseTransparency => "noise_transparency",
+            HotkeyAction::NoiseAdaptive => "noise_adaptive",
+        }
+    }
+
+    /// None for a key this version does not know (a newer one wrote it)
+    pub fn from_name(name: &str) -> Option<HotkeyAction> {
+        HotkeyAction::ALL.into_iter().find(|a| a.as_str() == name)
+    }
+
+    /// The listening mode the action sets, for the direct ones
+    pub fn noise_mode(self) -> Option<NoiseMode> {
+        match self {
+            HotkeyAction::NoiseOff => Some(NoiseMode::Off),
+            HotkeyAction::NoiseCancellation => Some(NoiseMode::NoiseCancellation),
+            HotkeyAction::NoiseTransparency => Some(NoiseMode::Transparency),
+            HotkeyAction::NoiseAdaptive => Some(NoiseMode::Adaptive),
+            _ => None,
+        }
+    }
+}
+
 /// Application settings the UI edits
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 
@@ -2139,10 +2218,11 @@ pub struct Settings {
     /// The low-battery notification: below this level (percent), 0: never
     #[serde(default = "battery_low")]
     pub battery_low_percent: u8,
-    /// The system-wide key that restarts the A2DP stream (stream.resync),
-    /// as "ctrl+alt+r"; empty: none (an older core has none)
+    /// The system-wide shortcut keys: [`HotkeyAction::as_str`] -> a key as
+    /// "ctrl+alt+r". An action without a key is left out. Keys of actions
+    /// this version does not know are kept as they are.
     #[serde(default)]
-    pub resync_hotkey: String,
+    pub hotkeys: std::collections::BTreeMap<String, String>,
     /// The first-run setup was finished or skipped: the window opens it by
     /// itself only before that (a client that sends none: true)
     #[serde(default = "yes")]
@@ -2280,6 +2360,9 @@ pub struct Settings {
     /// LE Audio stream is set up); only with le_audio_experimental
     #[serde(default)]
     pub le_audio_low_latency: bool,
+    /// Check stereo timing more often for all LC3 unicast streams.
+    #[serde(default = "yes")]
+    pub le_fast_realign: bool,
     /// Codecs > "Auto-select the codec with the highest quality", for every
     /// device (on by default): on, every A2DP profile streams as Auto; off,
     /// each with the codec chosen for it (read when the next stream starts)
@@ -2413,6 +2496,11 @@ pub struct Snapshot {
     /// app instead).
     #[serde(default)]
     pub service_mode: bool,
+    /// The shortcut keys saved that are not in force: another program holds
+    /// the same combination, or one action before it in [`HotkeyAction::ALL`]
+    /// has it. Names as in Settings.hotkeys.
+    #[serde(default)]
+    pub hotkeys_failed: Vec<String>,
 }
 
 /// A crash report (logs\crash\<process>-<stamp>.txt): a panic or a crash
@@ -2748,6 +2836,13 @@ pub struct RemoteChip {
     /// What the chip supports; None before its features were read
     #[ts(optional = nullable)]
     pub features: Option<RemoteChipFeatures>,
+    /// The maker the device's Device ID record gives ("Sony (0x012D),
+    /// product 0x0CD3", "USB 0x054C, product 0x0CD3"); None before its
+    /// services were read, or without that record. Often the chip's maker
+    /// rather than the brand.
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub device_id: Option<String>,
 }
 
 /// Packet types the remote chip supports
@@ -3077,6 +3172,8 @@ pub enum Event {
     /// PC audio link turned on or off, or its state changed; about once a
     /// second while on (state, pc_link)
     PcLink(Option<PcLinkState>),
+    /// The shortcut keys were registered again (state, hotkeys_failed)
+    HotkeysFailed(Vec<String>),
     /// The core is shutting down
     Bye,
     /// Service mode: the user chose Exit (app.close, the tray). The UI
@@ -3248,6 +3345,19 @@ pub enum Method {
     /// "stream_resync".
     #[serde(rename = "stream.resync")]
     StreamResync,
+    /// Delays one channel of the LE Audio stream to a device that plays, by
+    /// `shift_us` (positive: the left one, negative: the right one, at most
+    /// 100 ms): earbuds that play out of step, corrected by ear. Not saved:
+    /// 0 again when the stream is set up anew. -> number: the shift in
+    /// force. Error stream.not_streaming when no such stream streams.
+    #[serde(rename = "stream.set_channel_shift")]
+    StreamSetChannelShift { shift_us: i32 },
+    /// The LE Audio stream to a device that plays: both channels play the
+    /// mix of the two, so the centre is easy to hear while the shift is
+    /// set. Not saved: off again with the next connection. -> null. Error
+    /// as stream.set_channel_shift.
+    #[serde(rename = "stream.set_mono")]
+    StreamSetMono { mono: bool },
     /// -> Device[] (also as an event). `seconds` from 3 to
     /// [`MAX_SCAN_SECONDS`] (the setup looks until a device is added)
     #[serde(rename = "device.scan")]
@@ -3525,12 +3635,13 @@ pub enum Method {
     MeasureSecondOutput { device: Option<String> },
     /// -> MeasureMic: the headset microphone mixed straight into the stream
     /// to the headphones (`on`) at `level_db` (-40..12), or not. Developer
-    /// mode only.
+    /// mode with Features > Measurements only.
     #[serde(rename = "measure.mic_monitor")]
     MeasureMicMonitor { on: bool, level_db: i8 },
     /// -> MeasureMic: a WAV file of the headset microphone (its rate, after
     /// the pre-gain) in the measurements folder starts (`on`) or ends.
-    /// Error measure.mic_record_failed. Developer mode only.
+    /// Error measure.mic_record_failed. Developer mode with Features >
+    /// Measurements only.
     #[serde(rename = "measure.mic_record")]
     MeasureMicRecord { on: bool },
     /// -> AuracastReceivers: the saved LE Audio devices an assistant can
@@ -3785,7 +3896,8 @@ pub enum Method {
     /// "aptxhd", "aptxll", "faststream", "opus", "opus05", "ssc"; SBC
     /// always); absent: all but "opus". Others while on start the tool
     /// again with them.
-    /// -> SinkState. Errors developer_only, bad_params (a codec the tool
+    /// -> SinkState. Errors developer_only (also without Features > A2DP
+    /// sink), bad_params (a codec the tool
     /// does not offer); sink.failed with error.sink_adapter_unavailable or
     /// error.sink_adapter_in_use.
     #[serde(rename = "sink.start")]
@@ -5252,7 +5364,11 @@ mod tests {
             "bt_chip_fw_stem": "", "afh": "auto", "remote_sink": ""}))
         .unwrap();
         assert!(!settings.le_audio_experimental && !settings.le_audio_low_latency);
+        assert!(settings.le_fast_realign);
         assert!(settings.volume_sync);
+        let off = Settings { le_fast_realign: false, ..settings.clone() };
+        let off = serde_json::from_value::<Settings>(serde_json::to_value(&off).unwrap()).unwrap();
+        assert!(!off.le_fast_realign);
         let on = Settings { le_audio_experimental: true, le_audio_low_latency: true, volume_sync: false, ..settings };
         assert_eq!(serde_json::from_value::<Settings>(serde_json::to_value(&on).unwrap()).unwrap(), on);
 
@@ -5275,6 +5391,8 @@ mod tests {
                 summary: "LC3 48 kHz 10 ms 120 octets (96 kbps/ch), 2 ch over 2 CIS, 48_4_2".into(),
                 presentation_delay_us: 40000,
                 codec_delay_us: 12500,
+                channel_shift_us: -300,
+                mono: true,
             }),
             ..info
         };
@@ -5330,6 +5448,7 @@ mod tests {
             outputs: Vec::new(),
             pc_link: None,
             service_mode: false,
+            hotkeys_failed: Vec::new(),
         })
         .unwrap();
         snap.as_object_mut().unwrap().remove("le_scanning");

@@ -25,4 +25,11 @@ lmp_subversion?: number | null,
 /**
  * What the chip supports; None before its features were read
  */
-features?: RemoteChipFeatures | null, };
+features?: RemoteChipFeatures | null, 
+/**
+ * The maker the device's Device ID record gives ("Sony (0x012D),
+ * product 0x0CD3", "USB 0x054C, product 0x0CD3"); None before its
+ * services were read, or without that record. Often the chip's maker
+ * rather than the brand.
+ */
+device_id?: string | null, };

@@ -612,7 +612,8 @@ impl Render for Auracast {
         let set_ch = set.clone();
         let sources = {
             let names = &self.session.read(cx).names;
-            source_options(&c.source, &self.outputs, &self.inputs, names)
+            let received = ui_model::view::developer::a2dp_sink(&snap.settings);
+            source_options(&c.source, &self.outputs, &self.inputs, names, received)
                 .into_iter()
                 .map(|o| {
                     let choice = Choice::new(o.value, o.label);

@@ -607,6 +607,14 @@ impl LinkTracker {
     }
 
     /// The remote device's features on the link `handle`, once read
+    /// The Device ID record `addr` lists (None: none), read over its
+    /// classic link
+    pub fn device_id_read(&mut self, addr: [u8; 6], id: Option<crate::sdp_services::DeviceId>) {
+        for acl in self.links.values_mut().filter(|a| a.addr == addr && !a.le) {
+            acl.d.device_id = id;
+        }
+    }
+
     pub fn features(&self, handle: u16) -> Option<RemoteFeatures> {
         self.links.get(&handle).and_then(|a| a.d.remote_features)
     }
@@ -944,5 +952,23 @@ mod tests {
         assert_eq!(stats.link().central, Some(true));
         t.publish(&stats, None);
         assert_eq!(stats.link(), LinkDetails::default());
+    }
+
+    #[test]
+    fn keeps_the_device_id_of_the_classic_link() {
+        let t = &mut tracker_with(0x0B, [1; 6]);
+        let id = crate::sdp_services::DeviceId { source: 1, vendor: 0x0094, product: 0x1234 };
+        // Another device's record changes nothing
+        t.device_id_read([2; 6], Some(id));
+        let stats = LinkStats::default();
+        t.publish(&stats, Some(0x0B));
+        assert_eq!(stats.link().device_id, None);
+        t.device_id_read([1; 6], Some(id));
+        t.publish(&stats, Some(0x0B));
+        assert_eq!(stats.link().device_id, Some(id));
+        // Read again without a record
+        t.device_id_read([1; 6], None);
+        t.publish(&stats, Some(0x0B));
+        assert_eq!(stats.link().device_id, None);
     }
 }

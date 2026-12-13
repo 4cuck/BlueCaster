@@ -1209,6 +1209,11 @@ impl Inner {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).debug_mode
     }
 
+    /// The TWS mixer is in force (developer mode, its feature on)
+    pub fn tws_mixer(&self) -> bool {
+        self.settings.lock().unwrap_or_else(|e| e.into_inner()).tws_mixer()
+    }
+
     /// The running stack has LE Audio
     pub fn le_active(&self) -> bool {
         self.le_active.load(Ordering::Acquire)
@@ -1960,8 +1965,19 @@ impl Inner {
                         "services: {} listed after connecting (kept list changed: {changed})",
                         services.len()
                     );
-                    if let Some(d) = bt_host::device_id(&records) {
-                        inner.record_vendor(&addr, crate::vendor::of(d).map(|v| v.id));
+                    // Which makers' headphones give their own id here, and
+                    // which their chip's, is what the vendor table rests on
+                    match bt_host::device_id(&records) {
+                        Some(d) => {
+                            let vendor = crate::vendor::of(d);
+                            tracing::info!(
+                                "services: Device ID {} ({})",
+                                crate::vendor::device_id_text(d),
+                                vendor.map_or("no vendor of BlueCaster's", |v| v.name)
+                            );
+                            inner.record_vendor(&addr, vendor.map(|v| v.id));
+                        }
+                        None => tracing::info!("services: no Device ID record"),
                     }
                     let _ = tx.send(Some(records));
                 }
@@ -1994,6 +2010,13 @@ impl Inner {
         if let Err(e) = crate::devices::save_codecs(&self.opts.config_dir, known) {
             tracing::warn!("cannot save the devices' codecs: {e}");
         }
+    }
+
+    /// The vendor of the Device ID a device gave last
+    /// ([`stream::KnownCodecs::vendor`])
+    pub fn kept_vendor(&self, addr: &str) -> Option<String> {
+        let known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
+        known.get(&addr.to_uppercase()).and_then(|k| k.vendor.clone())
     }
 
     /// OPPO earbuds took the Hi-Res request already (issue #237)
@@ -2299,6 +2322,10 @@ fn afh_policy(settings: &Settings) -> &str {
     bt_host::afh::effective_policy(&settings.afh, settings.afh_blend())
 }
 
+/// The names of both forms of Game Mode's preset start so (le-audio's
+/// presets.rs)
+const GAME_PRESET: &str = "game_48";
+
 /// The developer overrides (and the health log's interval) count only while
 /// developer mode is on. Classic devices are asked for their LE keys always
 /// (issue #86: one pairing for both, as Windows does; it runs only with LE
@@ -2335,16 +2362,21 @@ fn apply_dev_overrides(settings: &Settings) {
         interleaved: debug.le_interleaved,
     });
     bt_host::set_buffer_margin(debug.le_buffer_margin);
-    bt_host::set_short_prefill(debug.le_short_prefill);
     bt_host::set_buffer_trim(debug.le_buffer_trim);
     bt_host::set_send_lead(debug.le_send_lead);
     bt_host::set_realign_off(debug.le_realign_off);
+    // Developer > Debug like the switch above: on outside developer mode
+    bt_host::set_fast_realign(!settings.debug_mode || settings.le_fast_realign);
     bt_host::set_mic_game_any_chip(debug.le_mic_game_any_chip);
     // Game Mode (vendor codec, experimental): only with its encoder built in
     bt_host::set_game_mode(cfg!(feature = "le-game-codec") && debug.le_game_mode);
     bt_host::set_game_flush_timeout(debug.le_game_flush_timeout);
-    // and its developer A/B file (game_codec.json), watched from then on
-    if cfg!(feature = "le-game-codec") && debug.le_game_mode {
+    bt_host::set_game_presentation_delay(debug.le_game_presentation_ms);
+    // and its developer A/B file (game_codec.json), watched from then on;
+    // the file's earbud delays count only while Game Mode is turned on here
+    let game_tuning = cfg!(feature = "le-game-codec") && debug.le_game_mode;
+    crate::game_tuning::set_in_force(game_tuning);
+    if game_tuning {
         crate::game_tuning::start();
     }
     crate::le_stream::set_debug(crate::le_stream::LeDebug {
@@ -2515,10 +2547,15 @@ impl Service {
         let media_keys = settings.media_keys;
         let afh = self.inner.opts.afh.clone().unwrap_or_else(|| afh_policy(&settings).to_owned());
         let old = std::mem::replace(&mut *self.inner.settings.lock().unwrap_or_else(|e| e.into_inner()), settings);
-        let (new_le, new_asha, sharing_changed) = {
+        let (new_le, new_asha, sharing_changed, sink_off) = {
             let s = self.inner.settings.lock().unwrap_or_else(|e| e.into_inner());
-            (s.le_audio(), s.hearing_aids(), old.shared_radio() != s.shared_radio())
+            (s.le_audio(), s.hearing_aids(), old.shared_radio() != s.shared_radio(), old.a2dp_sink() && !s.a2dp_sink())
         };
+        // The A2DP sink tool ends with developer mode or its feature
+        if sink_off && self.inner.sink.on() {
+            tracing::info!("A2DP sink turned off in the settings: the tool stops");
+            self.sink_stop();
+        }
         // The shared radio is a transport of its own: the stack starts anew
         // for the next connection
         if sharing_changed {
@@ -2561,6 +2598,27 @@ impl Service {
         }
         self.hid_setting_changed(old.hid_host());
         self.apply_pc_link();
+        self.apply_game_settings(&old);
+    }
+
+    /// Game Mode's own settings (intervals per frame, playback delay) changed
+    /// while it plays: the stream is set up again on its links, so they are
+    /// compared without another codec in between. Any other stream, or one
+    /// being set up, takes them the next time.
+    fn apply_game_settings(&self, old: &Settings) {
+        let of = |s: &Settings| {
+            s.debug_mode.then_some((s.dev_debug.le_game_flush_timeout, s.dev_debug.le_game_presentation_ms))
+        };
+        let game = |s: crate::le_stream::LeStreamDetails| s.preset.starts_with(GAME_PRESET);
+        if of(old).unwrap_or_default() == of(&self.settings()).unwrap_or_default()
+            || !self.le_stream().is_some_and(game)
+        {
+            return;
+        }
+        let le = self.last_request.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|r| r.le.clone());
+        if le.is_some_and(|le| self.change_le_codec(&le)) {
+            tracing::info!("Game Mode settings changed: the stream is set up again on the same links");
+        }
     }
 
     /// PC audio link: runs as the settings say now
@@ -2646,6 +2704,12 @@ impl Service {
         self.inner.apple.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.set_noise(mode))
     }
 
+    /// Asks the connected earbuds for their next listening mode (a shortcut
+    /// key); None: no earbuds with noise control connected
+    pub fn cycle_noise_control(&self) -> Option<ipc::NoiseMode> {
+        self.inner.apple.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.cycle_noise())
+    }
+
     /// Sets the connected Huawei earbuds' low latency; Home shows what they
     /// report after it. False: no such earbuds connected.
     pub fn set_earbuds_low_latency(&self, on: bool) -> bool {
@@ -2684,7 +2748,8 @@ impl Service {
         self.inner.ensure_host()
     }
 
-    /// Turns the A2DP sink tool on (developer mode; [`crate::sink`]), or
+    /// Turns the A2DP sink tool on (developer mode with its feature on, which
+    /// the IPC checks; [`crate::sink`]), or
     /// plays to `output` from now on. It runs beside a stream to
     /// headphones, on the same stack; a new stack ends it.
     /// `place`: on a second adapter the tool runs in a process of its own
@@ -4420,6 +4485,45 @@ mod tests {
         assert_eq!(s.inner.take_broadcast_change(), Some(b("24_2_2")));
         let now = s.last_request.lock().unwrap().as_ref().and_then(|r| r.le.clone()).and_then(|l| l.preset);
         assert_eq!(now.as_deref(), Some("24_2_2"));
+    }
+
+    #[test]
+    fn game_mode_takes_its_settings_while_it_plays() {
+        let s = service();
+        let details = |preset: &str| crate::le_stream::LeStreamDetails {
+            preset: preset.into(),
+            frame_us: 6250,
+            octets: 108,
+            cis: 2,
+            devices: 1,
+            low_latency: false,
+            summary: String::new(),
+            presentation_delay_us: 13_000,
+            codec_delay_us: 0,
+        };
+        let le = bt_host::LeRequest { preferred_preset: Some("game_48".into()), ..Default::default() };
+        *s.last_request.lock().unwrap() = Some(StreamRequest { le: Some(le.clone()), ..request() });
+        s.inner.running.store(true, Ordering::Release);
+        s.inner.notify(StreamState::Streaming, Msg::new("status.connected"));
+        s.inner.set_le_stream(Some(details("game_48_tws")));
+        let with = |ms: u8, debug_mode: bool| {
+            let mut n = s.settings();
+            n.debug_mode = debug_mode;
+            n.dev_debug.le_game_presentation_ms = ms;
+            n
+        };
+        // Only in developer mode do they count
+        s.set_settings(with(40, false));
+        assert_eq!(s.inner.take_le_codec_change(), None);
+        s.set_settings(with(40, true));
+        assert_eq!(s.inner.take_le_codec_change(), Some(le));
+        // Saved again as they are
+        s.set_settings(with(40, true));
+        assert_eq!(s.inner.take_le_codec_change(), None);
+        // LC3 plays: from the next Game Mode stream
+        s.inner.set_le_stream(Some(details("48_6_2")));
+        s.set_settings(with(20, true));
+        assert_eq!(s.inner.take_le_codec_change(), None);
     }
 
     #[test]

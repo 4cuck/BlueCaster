@@ -365,7 +365,7 @@ Certains écouteurs ne proposent un codec ou un débit qu'une fois que l'applica
 | **Huawei / Honor** | Un profil demande LDAC et les écouteurs ne l'annoncent pas. Jamais pour Auto | Active le mode « priorité à la qualité sonore » des écouteurs, puis se reconnecte. Si LDAC n'apparaît toujours pas, le module désactive de nouveau ce mode sur les écouteurs où il l'était |
 | **OPPO** | LHDC V5 diffuse (choisi ou par Auto) | Demande une fois le Hi-Res aux écouteurs et se reconnecte une fois pour lire ce qu'ils annoncent alors. Le résultat est enregistré avec les codecs de l'appareil (`device_codecs.json`) jusqu'à ce que `device.forget_codecs` l'efface |
 
-L'onglet Fabricants du mode développeur détermine quand chaque module s'exécute (Automatique, Toujours, Jamais) et propose les options propres au fabricant.
+Développeur > Flux > Fabricants détermine quand chaque module s'exécute (Automatique, Toujours, Jamais) et propose les options propres au fabricant.
 
 ### Associations (`link_keys`, `win-sys::bt_keys`)
 

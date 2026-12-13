@@ -49,15 +49,10 @@ le_rtn_c_to_p?: number | null, le_rtn_p_to_c?: number | null,
  */
 le_interleaved: boolean, 
 /**
- * LE Audio jitter buffer: frames over the controller queue at the
+ * LE Audio jitter buffer: frames over the prefill base at the
  * start (0..=7); None: the default (3)
  */
 le_buffer_margin?: number | null, 
-/**
- * LE Audio (unicast): the jitter buffer covers the sender's lead, not
- * the controller's queue
- */
-le_short_prefill: boolean, 
 /**
  * LE Audio jitter buffer: gives back what it holds beyond its first
  * prefill
@@ -104,4 +99,9 @@ le_game_mode: boolean,
  * Game Mode's flush timeout C->P in ISO intervals (1..=8); 0: the
  * default ([`LE_GAME_FLUSH_TIMEOUT_DEFAULT`])
  */
-le_game_flush_timeout: number, };
+le_game_flush_timeout: number, 
+/**
+ * Game Mode's presentation delay in ms, kept within what the
+ * headphones take; 0: the preset's (10 ms, 13 for true wireless)
+ */
+le_game_presentation_ms: number, };

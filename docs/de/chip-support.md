@@ -141,7 +141,7 @@ Bevor Sie einen Loader schreiben, probieren Sie den mitgeschnittenen Ablauf mit 
 
 ### Ein Skript ausführen
 
-1. Öffnen Sie im Entwicklermodus **Entwickler > Chip**.
+1. Öffnen Sie im Entwicklermodus **Tools > Tools auswählen** und schalten Sie **Chip-Tools und nicht unterstützte Adapter** ein. Öffnen Sie dann **Tools > Chip**.
 2. Wählen Sie den Adapter (mit WinUSB).
 3. Geben Sie das Skript ein oder öffnen Sie eine Datei.
 4. Klicken Sie auf **Ausführen**. Die Antwort auf jede Zeile erscheint darunter.

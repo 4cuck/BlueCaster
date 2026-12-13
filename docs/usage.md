@@ -299,7 +299,7 @@ Adapters shows your USB Bluetooth adapters, and sets up their driver and firmwar
 #### Adapter list {#adapter-list}
 
 - Each adapter shows its chip, address, USB ID, Bluetooth version, **Driver** and **Firmware**. The list updates when you plug an adapter in or out.
-- **Driver** is **Original driver** (the one Windows or the manufacturer installed) or **WinUSB driver** (the one BlueCaster uses).
+- **Driver** is **Original driver** (the one Windows or the manufacturer installed) or **WinUSB** (the one BlueCaster uses).
 - Most adapters show their address and Bluetooth version once Windows' Bluetooth or BlueCaster has used them. Realtek adapters show their address from the start.
 
 #### Driver and firmware {#adapter-driver-firmware}
@@ -315,7 +315,7 @@ Adapters shows your USB Bluetooth adapters, and sets up their driver and firmwar
 
 #### Adapters BlueCaster cannot use {#unsupported-adapters}
 
-An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its driver. Its WinUSB and firmware buttons are disabled. Developer mode can assign WinUSB anyway and read the chip's details for a report (see [Chip](advanced#developer-chip)).
+An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its driver. Its WinUSB and firmware buttons are disabled. With **Chip tools and unsupported adapters** on under **Tools > Choose tools**, you can assign WinUSB anyway and read the chip's details for a report (see [Chip](advanced#developer-chip)).
 
 #### Bluetooth and Wi-Fi {#adapter-bluetooth-wifi}
 
@@ -335,7 +335,7 @@ An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its d
 |:--------|:---------|
 | Appearance | Language, theme (System / Light / Dark) |
 | Startup | **Start with Windows** and **Start in the tray** (see [Start with Windows](#autostart)), **Minimize to System Tray** and **Open the tray window from** (see [Tray and Flyout](#tray)) |
-| Keyboard shortcuts | **Reset audio delay**: **None** (the default), **Ctrl+Alt+R**, **Ctrl+Alt+S**, **Ctrl+Shift+F9** or **Ctrl+Alt+F12**. The shortcut works in every app, including games (see [Delay that grows](#growing-delay)) |
+| Keyboard shortcuts | Shortcuts for **Connect or disconnect**, **Switch to the next device**, **Mute or unmute the microphone** and **Reset audio delay** (see [Delay that grows](#growing-delay)). For AirPods, **Noise control** has **Next mode** and one shortcut for each mode. To set a shortcut, select its button and press the keys: Ctrl, Alt, Shift or Win together with a letter, a digit, F1 to F24, Space, an arrow key, Insert, Delete, Home, End, Page Up or Page Down. The shortcuts work in every app, including games. When another app already uses a shortcut, the shortcut's row says so. |
 | Notifications | **Notify when a device connects** (on by default); **Notify when the battery is low**: **Below 20%** (the default), **Below 10%**, **Below 5%** or **Never**, once per connection |
 | Updates | **Check for Updates**, **Check for Updates on Startup**, **Include Pre-releases in Update Checks**, **Update now** (see [Updates](#updates)) |
 | Advanced | **Developer mode** (see [Advanced and Developer Mode](advanced#developer-mode)), **Open Settings Folder**, **Run setup**, **Back up**, **Restore**, **Reset all settings** |
@@ -661,6 +661,7 @@ aptX Adaptive is confirmed with real headphones at 48 kHz and 96 kHz ([#86](http
 - **Format**: 48 kHz stereo, 24-bit. Auto streams 48 kHz.
 - **96 kHz**: in High only, when you choose it in the codec's settings (CLI `--rate 96000`). The settings offer 96 kHz only for headphones that list it (aptX Adaptive R2).
 - **Headphones**: R1 sinks (e.g. B&W Px7 S2e) and R2 sinks.
+- **No sound**: if the headphones connect but stay silent, turn on **Source-timed** in the codec's settings (see [Source-timed](advanced#aptx-adaptive-source-timed)).
 
 | Quality (**...** / `-q`) | R1 sinks | R2 sinks | Packets |
 |:-------------------------|:---------|:---------|:--------|
@@ -711,7 +712,7 @@ A codec can be missing because the headphones are also connected to a phone or a
 
 - A PC whose built-in Bluetooth is still paired with the headphones also counts as another device.
 - Sony headphones such as the WH-1000XM4 do not offer LDAC while **Connect to 2 devices simultaneously** is on. Turn it off in the Sony Sound Connect app. Some models, such as the WH-1000XM6, support LDAC together with multipoint.
-- Some headphones offer a codec only after you turn it on in the maker's app, or only while they are connected to a single device. For Sony, Soundcore, Nothing, EarFun and Xiaomi headphones, **Home** shows which app to check above the device cards.
+- Some headphones offer a codec only after you turn it on in the maker's app, or only while they are connected to a single device. For headphones from Sony, Soundcore, Nothing, EarFun, Xiaomi, Technics, Audio-Technica, Edifier, Cambridge Audio, UGREEN, Baseus, realme and FiiO, **Home** shows which app to check above the device cards.
 - The headphones' own app needs its own link from the phone or from this PC's built-in Bluetooth. While that link is up, codec changes may take longer or fail. [EncoDeck](works-with) uses BlueCaster's own link instead.
 
 ### Sample Rate

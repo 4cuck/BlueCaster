@@ -300,7 +300,7 @@ Bağdaştırıcılar ekranı USB Bluetooth bağdaştırıcılarınızı gösteri
 #### Bağdaştırıcı listesi {#adapter-list}
 
 - Her bağdaştırıcının yongası, adresi, USB kimliği, Bluetooth sürümü, **Sürücü** ve **Üretici yazılımı** bilgileri gösterilir. Bir bağdaştırıcı takıldığında veya çıkarıldığında liste güncellenir.
-- **Sürücü**, **Orijinal sürücü** (Windows'un veya üreticinin yüklediği sürücü) ya da **WinUSB sürücüsü** (BlueCaster'ın kullandığı sürücü) olur.
+- **Sürücü**, **Orijinal sürücü** (Windows'un veya üreticinin yüklediği sürücü) ya da **WinUSB** (BlueCaster'ın kullandığı sürücü) olur.
 - Çoğu bağdaştırıcı, Windows Bluetooth'u veya BlueCaster bağdaştırıcıyı kullandıktan sonra adresini ve Bluetooth sürümünü gösterir. Realtek bağdaştırıcılar adreslerini baştan gösterir.
 
 #### Sürücü ve üretici yazılımı {#adapter-driver-firmware}
@@ -316,7 +316,7 @@ Bağdaştırıcılar ekranı USB Bluetooth bağdaştırıcılarınızı gösteri
 
 #### BlueCaster'ın kullanamadığı bağdaştırıcılar {#unsupported-adapters}
 
-BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek ve Qualcomm modelleri) kendi sürücüsünü korur. Bu bağdaştırıcının WinUSB ve üretici yazılımı düğmeleri devre dışıdır. Geliştirici modu yine de WinUSB atayabilir ve rapor için yonganın ayrıntılarını okuyabilir (bkz. [Yonga](advanced#developer-chip)).
+BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek ve Qualcomm modelleri) kendi sürücüsünü korur. Bu bağdaştırıcının WinUSB ve üretici yazılımı düğmeleri devre dışıdır. **Araçlar > Araçları seçin** altında **Yonga araçları ve desteklenmeyen bağdaştırıcılar** açıkken yine de WinUSB atayabilir ve rapor için yonganın ayrıntılarını okuyabilirsiniz (bkz. [Yonga](advanced#developer-chip)).
 
 #### Bluetooth ve Wi-Fi {#adapter-bluetooth-wifi}
 
@@ -336,7 +336,7 @@ BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek ve Qualcom
 |:------|:--------|
 | Görünüm | Dil, tema (Sistem / Açık / Koyu) |
 | Başlangıç | **Windows ile başlat** ve **Bildirim alanında başlat** (bkz. [Windows ile başlatma](#autostart)), **Bildirim alanına küçült** ve **Bildirim alanı penceresini açan yer** (bkz. [Bildirim alanı ve pencere](#tray)) |
-| Klavye kısayolları | **Ses gecikmesini sıfırla**: **Yok** (varsayılan), **Ctrl+Alt+R**, **Ctrl+Alt+S**, **Ctrl+Shift+F9** veya **Ctrl+Alt+F12**. Kısayol, oyunlar dahil her uygulamada çalışır (bkz. [Artan gecikme](#growing-delay)) |
+| Klavye kısayolları | **Bağlan veya bağlantıyı kes**, **Sonraki cihaza geç**, **Mikrofonu sessize al veya sesini aç** ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) için kısayollar. **Gürültü denetimi** altında AirPods için **Sonraki mod** ve her mod için bir kısayol bulunur. Kısayol atamak için kısayolun düğmesini seçip tuşlara basın: Ctrl, Alt, Shift veya Win ile birlikte bir harf, rakam, F1–F24, Boşluk, ok tuşu, Insert, Delete, Home, End, Page Up veya Page Down. Kısayollar oyunlar dahil her uygulamada çalışır. Başka bir uygulama bir kısayolu zaten kullanıyorsa, bu durum o kısayolun satırında belirtilir. |
 | Bildirimler | **Bir cihaz bağlandığında bildir** (varsayılan olarak açık); **Pil azaldığında bildir**: **%20 altında** (varsayılan), **%10 altında**, **%5 altında** veya **Hiçbir zaman**, her bağlantıda bir kez |
 | Güncelleştirmeler | **Güncelleştirmeleri denetle**, **Başlangıçta güncelleştirmeleri denetle**, **Güncelleştirme denetimine ön sürümleri dahil et**, **Şimdi güncelleştir** (bkz. [Güncelleştirmeler](#updates)) |
 | Gelişmiş | **Geliştirici modu** (bkz. [Gelişmiş özellikler ve geliştirici modu](advanced#developer-mode)), **Ayarlar klasörünü aç**, **Kurulumu başlat**, **Yedekle**, **Geri yükle**, **Tüm ayarları sıfırla** |
@@ -662,6 +662,7 @@ aptX Adaptive, gerçek kulaklıklarla 48 kHz ve 96 kHz'de doğrulanmıştır ([#
 - **Biçim**: 48 kHz stereo, 24 bit. Otomatik mod 48 kHz akış yapar.
 - **96 kHz**: Yalnızca Yüksek kalitede ve codec'in ayarlarında seçtiğinizde (CLI'da `--rate 96000`). Ayarlar 96 kHz'i yalnızca bu hızı listeleyen kulaklıklar (aptX Adaptive R2) için sunar.
 - **Kulaklıklar**: R1 alıcıları (örneğin B&W Px7 S2e) ve R2 alıcıları.
+- **Ses yoksa**: Kulaklık bağlanıyor ama ses vermiyorsa codec'in ayarlarında **Kaynak zamanlamalı** seçeneğini açın (bkz. [Kaynak zamanlamalı](advanced#aptx-adaptive-source-timed)).
 
 | Kalite (**...** / `-q`) | R1 alıcıları | R2 alıcıları | Paketler |
 |:------------------------|:-------------|:-------------|:---------|
@@ -712,7 +713,7 @@ Kulaklık bir telefona veya başka bir bilgisayara da bağlı olduğu için bir 
 
 - Yerleşik Bluetooth'u hâlâ kulaklıkla eşleştirilmiş olan bir bilgisayar da başka bir cihaz sayılır.
 - WH-1000XM4 gibi Sony kulaklıklar, **Aynı anda 2 cihaza bağlan** açıkken LDAC sunmaz. Bu ayarı Sony Sound Connect uygulamasında kapatın. WH-1000XM6 gibi bazı modeller LDAC'ı çoklu bağlantıyla birlikte destekler.
-- Bazı üreticilerin kulaklıkları bir codec'i ancak üreticinin uygulamasında açıldıktan sonra ya da yalnızca tek bir cihaza bağlıyken sunar. Sony, Soundcore, Nothing, EarFun ve Xiaomi kulaklıklarda **Giriş** sayfası, cihaz kartlarının üstünde kontrol etmeniz gereken uygulamayı gösterir.
+- Bazı üreticilerin kulaklıkları bir codec'i ancak üreticinin uygulamasında açıldıktan sonra ya da yalnızca tek bir cihaza bağlıyken sunar. Sony, Soundcore, Nothing, EarFun, Xiaomi, Technics, Audio-Technica, Edifier, Cambridge Audio, UGREEN, Baseus, realme ve FiiO kulaklıklarda **Giriş** sayfası, cihaz kartlarının üstünde kontrol etmeniz gereken uygulamayı gösterir.
 - Kulaklığın kendi uygulaması, telefondan veya bu bilgisayarın yerleşik Bluetooth'undan ayrı bir bağlantıya ihtiyaç duyar. Bu bağlantı açıkken codec değişiklikleri daha uzun sürebilir veya başarısız olabilir. [EncoDeck](works-with) bunun yerine BlueCaster'ın kendi bağlantısını kullanır.
 
 ### Örnekleme hızı

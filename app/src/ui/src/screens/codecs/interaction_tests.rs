@@ -349,3 +349,13 @@ fn in_both_modes_the_first_cards_side_connects_first(cx: &mut TestAppContext) {
     assert_eq!(saved["device_modes"][ADDR]["default"], "classic");
     assert!(x(&mut h, cx, &lc3) > x(&mut h, cx, &sbc));
 }
+
+#[gpui_kit::test]
+fn fast_realign_setting_is_not_in_le_codec_cards(cx: &mut TestAppContext) {
+    for card in ["lc3", "lc3_ll"] {
+        let (mut h, w, _view) = open_both(cx, "le");
+        let more = SharedString::from(format!("fixed-{ADDR}/le-main-{card}-more"));
+        h.on(cx, w, |window, cx| window.click(more, cx));
+        assert!(!shown(&mut h, cx, w, "lc3-fast-realign"), "card {card}");
+    }
+}

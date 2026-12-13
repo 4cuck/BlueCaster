@@ -154,6 +154,8 @@ pub struct LeRequest {
     /// The microphone's sampling rate chosen (Hz, `--mic-rate`); None:
     /// Auto. One the headphones do not allow falls back to Auto's.
     pub mic_rate: Option<u32>,
+    /// The earbud whose microphone is used (the profile's `le_mic_side`)
+    pub mic_side: le_audio::plan::MicSide,
 }
 
 pub use le_audio::broadcast::{BroadcastLatency, BroadcastLayout, SingleMode};
@@ -187,6 +189,25 @@ pub struct HearingAidAdvert {
     pub set: [u8; 4],
 }
 
+/// How an advertiser advertises: its latest advertising report
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LeAdvertType {
+    /// An extended advertising report (`event_type` is its 16-bit one)
+    pub extended: bool,
+    pub event_type: u16,
+    /// Extended: 1 = 1M, 2 = 2M, 3 = Coded; 0 = none
+    pub primary_phy: u8,
+    pub secondary_phy: u8,
+}
+
+impl LeScanResult {
+    /// The advertising type for the log, e.g. "legacy 0 (ADV_IND,
+    /// connectable)" or "extended 0x0001 (connectable), PHY 1M / 2M"
+    pub fn advert_kind(&self) -> String {
+        core::advert_kind(self)
+    }
+}
+
 /// One advertiser seen by [`crate::BtHost::le_scan`] /
 /// [`crate::BtHost::le_find`] (v1 ScanResult)
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -205,6 +226,8 @@ pub struct LeScanResult {
     /// advertised (a classic headset's LE side for its app often looks so)
     pub appearance_only: bool,
     pub connectable: bool,
+    /// The latest advertising report (not a scan response), for the log
+    pub advert: Option<LeAdvertType>,
     /// Service UUIDs and service data UUIDs
     pub uuids16: Vec<u16>,
     /// ASCS service data: available sink contexts
@@ -266,6 +289,8 @@ pub struct LeStreamStats {
     /// SDUs dropped unsent: their CIS had no room in the controller in
     /// time (or the send failed)
     pub late_sdus: u64,
+    /// Persistent multi-frame skew after loss and local recovery attempts.
+    pub cis_resync_needed: bool,
     /// CIS that are up but had no SDU completed for 2 s (the others play)
     pub cis_stalled: u32,
     /// The largest transport latency C->P of the stream's CIS (LE CIS
@@ -309,6 +334,10 @@ pub struct LeSduSink {
 }
 
 impl LeSduSink {
+    pub fn pacing_ppm(&self) -> i32 {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).pacing_ppm()
+    }
+
     pub(crate) fn new(queue: Arc<Mutex<SduQueue>>) -> LeSduSink {
         LeSduSink { queue }
     }

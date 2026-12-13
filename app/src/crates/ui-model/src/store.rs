@@ -62,7 +62,7 @@ pub struct Store {
     /// and the event, for the [`Store::begin_resync`] that follows
     gap: Option<(Option<u64>, u64, Event)>,
     next_token: u64,
-    /// Developer > Debug's "Show unsupported features" is on
+    /// Developer > Debug > UI's "Show unsupported features" is on
     assume_supported: bool,
     /// `snap` was rewritten for it ([`crate::view::preview`])
     assumed: bool,
@@ -94,7 +94,7 @@ impl Store {
         self.logs.clear();
     }
 
-    /// Developer > Debug's "Show unsupported features" (developer mode
+    /// Developer > Debug > UI's "Show unsupported features" (developer mode
     /// only): the state shows everything as supported from now on -> whether
     /// the snapshot is to be asked for ([`Store::begin_resync`]), to show
     /// the core's own again
@@ -269,6 +269,7 @@ impl Store {
             Event::Sink(v) => snap.sink = v,
             Event::Outputs(v) => snap.outputs = v,
             Event::PcLink(v) => snap.pc_link = v,
+            Event::HotkeysFailed(v) => snap.hotkeys_failed = v,
             _ => return false,
         }
         true

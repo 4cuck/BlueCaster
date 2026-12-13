@@ -88,7 +88,16 @@ mod tests {
     use super::*;
 
     fn report(addr_type: u8, rssi: i8, event_type: u16, data: &[u8]) -> AdvReport<'_> {
-        AdvReport { event_type, addr_type, addr: [1, 2, 3, 4, 5, 6], rssi, data, extended: false }
+        AdvReport {
+            event_type,
+            addr_type,
+            addr: [1, 2, 3, 4, 5, 6],
+            rssi,
+            data,
+            extended: false,
+            primary_phy: 0,
+            secondary_phy: 0,
+        }
     }
 
     #[test]

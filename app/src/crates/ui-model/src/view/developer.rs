@@ -15,10 +15,16 @@ pub fn feature(s: &Settings, on: impl FnOnce(&DevFeatures) -> bool) -> bool {
     s.developer_mode && on(&s.dev_features)
 }
 
-/// The codecs of developer mode (Opus 05, Samsung SSC) offered, as the core
+/// The codec of developer mode (Opus 05) offered, as the core
 /// has it
 pub fn developer_codecs(s: &Settings) -> bool {
     feature(s, |f| f.developer_codecs)
+}
+
+/// What the A2DP sink tool receives is offered as a source: developer mode
+/// with Features > A2DP sink on, as the core has it
+pub fn a2dp_sink(s: &Settings) -> bool {
+    feature(s, |f| f.a2dp_sink)
 }
 
 /// A switch of Developer > Features bound to a setting
@@ -55,10 +61,13 @@ const fn switch(
     FeatureItem::Setting(FeatureSwitch { id, label, hint, get, set })
 }
 
-/// Developer > Features: every experimental feature of developer mode by
-/// group. A switch of a feature with a setting of its own is that setting
-/// (also shown where the feature is); the others say whether the feature
-/// shows and runs at all (Settings.dev_features).
+/// Developer > Features: the experimental features of developer mode that
+/// belong to no other tab, by group. A switch of a feature with a setting of
+/// its own is that setting (also shown where the feature is); the others say
+/// whether the feature shows and runs at all (Settings.dev_features). The
+/// other tabs have their own switches: [`tool_switches`],
+/// [`adapter_switches`], [`developer_codecs_switch`], [`services_switch`] and
+/// [`pairing_keys_switch`].
 pub fn feature_groups() -> Vec<FeatureGroup> {
     vec![
         FeatureGroup {
@@ -74,16 +83,28 @@ pub fn feature_groups() -> Vec<FeatureGroup> {
                 switch(
                     "dev-all-audio-devices",
                     "ui.dev.all_audio_devices",
-                    None,
+                    Some("ui.dev.feature_all_audio_devices_hint"),
                     |s| s.all_audio_devices,
                     |s, v| s.all_audio_devices = v,
                 ),
                 switch(
                     "dev-feature-crossfeed",
                     "ui.dev.crossfeed",
-                    None,
+                    Some("ui.dev.crossfeed_hint"),
                     |s| s.dev_features.crossfeed,
                     |s, v| s.dev_features.crossfeed = v,
+                ),
+            ],
+        },
+        FeatureGroup {
+            title: "ui.dev.group_display",
+            items: vec![
+                switch(
+                    "dev-feature-tray-battery",
+                    "ui.dev.feature_tray_battery",
+                    None,
+                    |s| s.dev_features.tray_battery,
+                    |s, v| s.dev_features.tray_battery = v,
                 ),
                 switch(
                     "dev-hide-cable-warning",
@@ -98,137 +119,208 @@ pub fn feature_groups() -> Vec<FeatureGroup> {
             ],
         },
         FeatureGroup {
-            title: "ui.dev.group_bluetooth",
-            items: vec![
-                switch(
-                    "dev-feature-afh-blend",
-                    "ui.dev.feature_afh_blend",
-                    None,
-                    |s| s.dev_features.afh_blend,
-                    |s, v| s.dev_features.afh_blend = v,
-                ),
-                switch(
-                    "dev-feature-realtek-package-patch",
-                    "ui.dev.feature_realtek_package_patch",
-                    None,
-                    |s| s.dev_features.realtek_package_patch,
-                    |s, v| s.dev_features.realtek_package_patch = v,
-                ),
-                switch(
-                    "dev-adapter-filter",
-                    "ui.adapter.show_others",
-                    Some("ui.adapter.show_others_hint"),
-                    |s| !s.adapter_filter,
-                    |s, v| s.adapter_filter = !v,
-                ),
-            ],
-        },
-        FeatureGroup {
-            title: "ui.nav.codecs",
-            items: vec![switch(
-                "dev-feature-developer-codecs",
-                "ui.dev.feature_developer_codecs",
-                None,
-                |s| s.dev_features.developer_codecs,
-                |s, v| s.dev_features.developer_codecs = v,
-            )],
-        },
-        FeatureGroup {
-            title: "ui.dev.tools",
-            items: vec![
-                // Turned on through the confirmation of keyboards and mice
-                // (screens::developer)
-                switch(
-                    "dev-feature-peripherals",
-                    "ui.dev.peripherals_tab",
-                    Some("ui.dev.feature_peripherals_hint"),
-                    |s| s.dev_features.peripherals,
-                    |s, v| s.dev_features.peripherals = v,
-                ),
-                switch(
-                    "dev-feature-services",
-                    "ui.dev.feature_services",
-                    None,
-                    |s| s.dev_features.services,
-                    |s, v| s.dev_features.services = v,
-                ),
-                switch(
-                    "dev-feature-pairing-keys",
-                    "ui.dev.feature_pairing_keys",
-                    None,
-                    |s| s.dev_features.pairing_keys,
-                    |s, v| s.dev_features.pairing_keys = v,
-                ),
-                switch(
-                    "dev-feature-auracast",
-                    "ui.dev.auracast",
-                    None,
-                    |s| s.dev_features.auracast,
-                    |s, v| s.dev_features.auracast = v,
-                ),
-                switch("dev-feature-tws", "ui.dev.tws", None, |s| s.dev_features.tws, |s, v| s.dev_features.tws = v),
-                switch(
-                    "dev-feature-receiver-test",
-                    "receiver.title",
-                    None,
-                    |s| s.dev_features.receiver_test,
-                    |s, v| s.dev_features.receiver_test = v,
-                ),
-                switch(
-                    "dev-feature-chip-tools",
-                    "ui.dev.feature_chip_tools",
-                    None,
-                    |s| s.dev_features.chip_tools,
-                    |s, v| s.dev_features.chip_tools = v,
-                ),
-                switch(
-                    "dev-feature-measure",
-                    "ui.dev.measure",
-                    None,
-                    |s| s.dev_features.measure,
-                    |s, v| s.dev_features.measure = v,
-                ),
-                switch(
-                    "dev-feature-sink",
-                    "ui.dev.sink",
-                    None,
-                    |s| s.dev_features.a2dp_sink,
-                    |s, v| s.dev_features.a2dp_sink = v,
-                ),
-                switch(
-                    "dev-feature-multi",
-                    "ui.dev.multi",
-                    None,
-                    |s| s.dev_features.multi_output,
-                    |s, v| s.dev_features.multi_output = v,
-                ),
-                switch(
-                    "dev-feature-pc-link",
-                    "ui.dev.pc_link",
-                    None,
-                    |s| s.dev_features.pc_link,
-                    |s, v| s.dev_features.pc_link = v,
-                ),
-                switch(
-                    "dev-feature-tray-battery",
-                    "ui.dev.feature_tray_battery",
-                    None,
-                    |s| s.dev_features.tray_battery,
-                    |s, v| s.dev_features.tray_battery = v,
-                ),
-            ],
-        },
-        FeatureGroup {
             title: "ui.dev.group_updates",
             items: vec![switch(
                 "dev-include-alphas",
                 "ui.dev.include_alphas",
-                None,
+                Some("ui.dev.include_alphas_hint"),
                 |s| s.include_alphas,
                 |s, v| s.include_alphas = v,
             )],
         },
     ]
+}
+
+fn setting(item: FeatureItem) -> FeatureSwitch {
+    let FeatureItem::Setting(f) = item;
+    f
+}
+
+/// Tools: which tools the page offers, in [`tools`]' order
+pub fn tool_switches() -> Vec<FeatureSwitch> {
+    [
+        // Turned on through the confirmation of keyboards and mice
+        // (screens::developer)
+        switch(
+            "dev-feature-peripherals",
+            "ui.dev.peripherals_tab",
+            Some("ui.dev.feature_peripherals_hint"),
+            |s| s.dev_features.peripherals,
+            |s, v| s.dev_features.peripherals = v,
+        ),
+        switch(
+            "dev-feature-auracast",
+            "ui.dev.auracast",
+            Some("ui.dev.auracast_intro"),
+            |s| s.dev_features.auracast,
+            |s, v| s.dev_features.auracast = v,
+        ),
+        switch(
+            "dev-feature-tws",
+            "ui.dev.tws",
+            Some("ui.dev.feature_tws_hint"),
+            |s| s.dev_features.tws,
+            |s, v| s.dev_features.tws = v,
+        ),
+        switch(
+            "dev-feature-receiver-test",
+            "receiver.title",
+            Some("ui.dev.feature_receiver_test_hint"),
+            |s| s.dev_features.receiver_test,
+            |s, v| s.dev_features.receiver_test = v,
+        ),
+        switch(
+            "dev-feature-chip-tools",
+            "ui.dev.feature_chip_tools",
+            Some("ui.dev.feature_chip_tools_hint"),
+            |s| s.dev_features.chip_tools,
+            |s, v| s.dev_features.chip_tools = v,
+        ),
+        switch(
+            "dev-feature-measure",
+            "ui.dev.measure",
+            Some("ui.dev.feature_measure_hint"),
+            |s| s.dev_features.measure,
+            |s, v| s.dev_features.measure = v,
+        ),
+        switch(
+            "dev-feature-sink",
+            "ui.dev.sink",
+            Some("ui.dev.feature_sink_hint"),
+            |s| s.dev_features.a2dp_sink,
+            |s, v| s.dev_features.a2dp_sink = v,
+        ),
+        switch(
+            "dev-feature-multi",
+            "ui.dev.multi",
+            Some("ui.dev.feature_multi_hint"),
+            |s| s.dev_features.multi_output,
+            |s, v| s.dev_features.multi_output = v,
+        ),
+        switch(
+            "dev-feature-pc-link",
+            "ui.dev.pc_link",
+            Some("ui.dev.pc_link_hint"),
+            |s| s.dev_features.pc_link,
+            |s, v| s.dev_features.pc_link = v,
+        ),
+    ]
+    .into_iter()
+    .map(setting)
+    .collect()
+}
+
+/// Developer > Adapters: the adapter's firmware, its radio and which
+/// devices count as adapters
+pub fn adapter_switches() -> Vec<FeatureSwitch> {
+    [
+        switch(
+            "dev-feature-afh-blend",
+            "ui.dev.feature_afh_blend",
+            Some("ui.dev.feature_afh_blend_hint"),
+            |s| s.dev_features.afh_blend,
+            |s, v| s.dev_features.afh_blend = v,
+        ),
+        switch(
+            "dev-feature-realtek-package-patch",
+            "ui.dev.feature_realtek_package_patch",
+            Some("ui.dev.feature_realtek_package_patch_hint"),
+            |s| s.dev_features.realtek_package_patch,
+            |s, v| s.dev_features.realtek_package_patch = v,
+        ),
+        switch(
+            "dev-adapter-filter",
+            "ui.adapter.show_others",
+            Some("ui.adapter.show_others_hint"),
+            |s| !s.adapter_filter,
+            |s, v| s.adapter_filter = !v,
+        ),
+    ]
+    .into_iter()
+    .map(setting)
+    .collect()
+}
+
+/// Developer > Stream: the codec of developer mode offered on Codecs
+pub fn developer_codecs_switch() -> FeatureSwitch {
+    setting(switch(
+        "dev-feature-developer-codecs",
+        "ui.dev.feature_developer_codecs",
+        Some("ui.dev.feature_developer_codecs_hint"),
+        |s| s.dev_features.developer_codecs,
+        |s, v| s.dev_features.developer_codecs = v,
+    ))
+}
+
+/// Developer > Debug: a device's SDP services in its settings
+pub fn services_switch() -> FeatureSwitch {
+    setting(switch(
+        "dev-feature-services",
+        "ui.dev.feature_services",
+        Some("ui.dev.feature_services_hint"),
+        |s| s.dev_features.services,
+        |s, v| s.dev_features.services = v,
+    ))
+}
+
+/// Developer > Debug: a device's pairing keys in its settings
+pub fn pairing_keys_switch() -> FeatureSwitch {
+    setting(switch(
+        "dev-feature-pairing-keys",
+        "ui.dev.feature_pairing_keys",
+        Some("ui.dev.feature_pairing_keys_hint"),
+        |s| s.dev_features.pairing_keys,
+        |s, v| s.dev_features.pairing_keys = v,
+    ))
+}
+
+/// Every switch of Developer, wherever it is
+pub fn every_switch() -> Vec<FeatureSwitch> {
+    let mut all: Vec<FeatureSwitch> = feature_groups().into_iter().flat_map(|g| g.items).map(setting).collect();
+    all.extend(tool_switches());
+    all.extend(adapter_switches());
+    all.extend([developer_codecs_switch(), services_switch(), pairing_keys_switch()]);
+    all
+}
+
+/// Developer > Adapters' MediaTek experiments changed
+pub fn adapter_debug_changed(d: &DevDebug) -> bool {
+    let none = no_debug();
+    d.mtk_iso_bulk != none.mtk_iso_bulk
+        || d.mtk_iso_pad != none.mtk_iso_pad
+        || d.mtk_command != none.mtk_command
+        || d.mtk_iso_queue != none.mtk_iso_queue
+        || d.mtk_command_before_reset != none.mtk_command_before_reset
+        || d.mtk_register != none.mtk_register
+}
+
+/// Developer > Stream > LE Audio's experiments changed: Debug's but the
+/// MediaTek ones and the keys copied to Windows
+pub fn le_debug_changed(d: &DevDebug) -> bool {
+    let none = no_debug();
+    let le = DevDebug {
+        mtk_iso_bulk: none.mtk_iso_bulk,
+        mtk_iso_pad: none.mtk_iso_pad,
+        mtk_command: none.mtk_command.clone(),
+        mtk_iso_queue: none.mtk_iso_queue,
+        mtk_command_before_reset: none.mtk_command_before_reset,
+        mtk_register: none.mtk_register.clone(),
+        le_keys_to_windows: none.le_keys_to_windows,
+        ..d.clone()
+    };
+    le != none
+}
+
+/// Developer > Stream > Codec settings changed: the overrides but the first
+/// packets' dump, which is on Logging
+pub fn overrides_changed(o: &DevOverrides) -> bool {
+    DevOverrides { packet_dump: false, ..*o } != no_overrides()
+}
+
+/// Developer > Logging changed: its files, its detail and the first
+/// packets' dump
+pub fn log_changed(s: &Settings) -> bool {
+    s.dev_log != default_log() || s.dev_overrides.packet_dump
 }
 
 /// A tool of Developer > Tools
@@ -616,19 +708,16 @@ mod tests {
     }
 
     #[test]
-    fn each_feature_switch_reads_what_it_writes() {
-        let groups = feature_groups();
+    fn each_switch_reads_what_it_writes() {
+        let all = every_switch();
         let mut ids = Vec::new();
-        for g in &groups {
-            for item in &g.items {
-                let FeatureItem::Setting(f) = item;
-                let mut s = settings();
-                for v in [true, false, true] {
-                    (f.set)(&mut s, v);
-                    assert_eq!((f.get)(&s), v, "{}", f.id);
-                }
-                ids.push(f.id);
+        for f in &all {
+            let mut s = settings();
+            for v in [true, false, true] {
+                (f.set)(&mut s, v);
+                assert_eq!((f.get)(&s), v, "{}", f.id);
             }
+            ids.push(f.id);
         }
         let count = ids.len();
         ids.sort_unstable();
@@ -636,10 +725,12 @@ mod tests {
         assert_eq!(ids.len(), count, "ids are unique");
         // Every flag of DevFeatures has its switch
         let mut s = settings();
-        for g in &groups {
-            for item in &g.items {
-                let FeatureItem::Setting(f) = item;
-                (f.set)(&mut s, false);
+        s.dev_features = DevFeatures::ALL_ON;
+        for f in &all {
+            (f.set)(&mut s, false);
+            // Every label and hint has its English text
+            for key in [Some(f.label), f.hint].into_iter().flatten() {
+                assert_ne!(crate::i18n::english(key), key, "{}", f.id);
             }
         }
         let off = serde_json::to_value(s.dev_features).unwrap();
@@ -647,16 +738,37 @@ mod tests {
     }
 
     #[test]
-    fn the_pc_audio_link_has_its_switch_among_the_tools() {
-        let groups = feature_groups();
-        let group = groups.iter().find(|g| g.title == "ui.dev.tools").unwrap();
-        let FeatureItem::Setting(f) =
-            group.items.iter().find(|i| matches!(i, FeatureItem::Setting(f) if f.id == "dev-feature-pc-link")).unwrap();
-        assert_eq!(f.label, "ui.dev.pc_link");
+    fn every_tool_has_its_switch_in_the_tools_order() {
         let mut s = settings();
-        (f.set)(&mut s, true);
-        assert!(s.dev_features.pc_link && feature(&s, |f| f.pc_link));
-        assert_eq!(tools(&s), [Tool::PcLink]);
+        let mut order = Vec::new();
+        for f in tool_switches() {
+            let before = tools(&s);
+            (f.set)(&mut s, true);
+            let added: Vec<Tool> = tools(&s).into_iter().filter(|t| !before.contains(t)).collect();
+            assert_eq!(added.len(), 1, "{}", f.id);
+            order.push(added[0]);
+        }
+        assert_eq!(order, tools(&s));
+        let pc = tool_switches().into_iter().find(|f| f.id == "dev-feature-pc-link").unwrap();
+        assert_eq!(pc.label, "ui.dev.pc_link");
+    }
+
+    #[test]
+    fn each_tab_counts_only_its_own_changes() {
+        let mut d = no_debug();
+        assert!(!adapter_debug_changed(&d) && !le_debug_changed(&d));
+        d.mtk_iso_bulk = true;
+        d.le_keys_to_windows = true;
+        assert!(adapter_debug_changed(&d) && !le_debug_changed(&d));
+        d = no_debug();
+        d.le_rtn_p_to_c = Some(0);
+        assert!(!adapter_debug_changed(&d) && le_debug_changed(&d));
+        let mut s = settings();
+        assert!(!overrides_changed(&s.dev_overrides) && !log_changed(&s));
+        s.dev_overrides.packet_dump = true;
+        assert!(!overrides_changed(&s.dev_overrides) && log_changed(&s));
+        s.dev_overrides.rtp_marker = true;
+        assert!(overrides_changed(&s.dev_overrides));
     }
 
     #[test]

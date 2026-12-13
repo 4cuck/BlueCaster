@@ -1163,8 +1163,9 @@ impl<'a> LeCtx<'a> {
     /// whose RPA resolves to it, or to the identity `want` resolves to)
     /// Of several advertisers of one device, the best one: its LE Audio
     /// services advertised, then a name (Sony's WF-1000XM6 also advertises
-    /// from a nameless address whose services are its app's only)
-    pub(crate) fn find_match(&mut self, want: LeAddr) -> Option<LeScanResult> {
+    /// from a nameless address whose services are its app's only). Never
+    /// one that is not connectable, nor one of `avoid`.
+    pub(crate) fn find_match(&mut self, want: LeAddr, avoid: &[[u8; 6]]) -> Option<LeScanResult> {
         let want_identity = self.resolved_identity(&want.addr);
         let mut found: Option<LeScanResult> = None;
         for i in 0..self.core.scan_results.len() {
@@ -1177,6 +1178,7 @@ impl<'a> LeCtx<'a> {
                 || r.identity
                     .is_some_and(|id| id.addr == want.addr || want_identity.is_some_and(|w| w.addr == id.addr));
             if matches
+                && advert_usable(r, avoid)
                 && (!r.name.is_empty() || !r.scan_rsp.is_empty() || r.le_audio)
                 && found.as_ref().is_none_or(|f| advert_rank(r) >= advert_rank(f))
             {
@@ -2626,8 +2628,48 @@ fn take_report(res: &mut LeScanResult, r: &events::AdvReport<'_>) {
         res.adv_more = more;
         if !continued {
             res.connectable = connectable;
+            res.advert = Some(super::LeAdvertType {
+                extended: r.extended,
+                event_type: r.event_type,
+                primary_phy: r.primary_phy,
+                secondary_phy: r.secondary_phy,
+            });
         }
     }
+}
+
+/// The advertiser's latest advertising report for the log: legacy or
+/// extended, its event type, what a central can do with it and the PHYs.
+/// Tells why a device that is seen does not answer a connection.
+pub(crate) fn advert_kind(r: &LeScanResult) -> String {
+    let Some(a) = r.advert else { return "unknown (scan response only)".into() };
+    let phy = |p: u8| match p {
+        1 => "1M",
+        2 => "2M",
+        3 => "Coded",
+        _ => "none",
+    };
+    if a.extended {
+        let bits = [(0x01, "connectable"), (0x02, "scannable"), (0x04, "directed"), (0x10, "legacy PDU")];
+        let set: Vec<&str> = bits.iter().filter(|(bit, _)| a.event_type & bit != 0).map(|(_, name)| *name).collect();
+        let set = if set.is_empty() { "not connectable".to_string() } else { set.join(", ") };
+        format!("extended 0x{:04X} ({set}), PHY {} / {}", a.event_type, phy(a.primary_phy), phy(a.secondary_phy))
+    } else {
+        let name = match a.event_type {
+            0 => "ADV_IND, connectable",
+            1 => "ADV_DIRECT_IND, directed",
+            2 => "ADV_SCAN_IND, not connectable",
+            3 => "ADV_NONCONN_IND, not connectable",
+            _ => "unknown",
+        };
+        format!("legacy {} ({name})", a.event_type)
+    }
+}
+
+/// An advertiser a connection can go to: connectable, and not one of
+/// `avoid` (addresses that gave no answer a moment ago)
+fn advert_usable(r: &LeScanResult, avoid: &[[u8; 6]]) -> bool {
+    r.connectable && !avoid.contains(&r.addr.addr)
 }
 
 /// Fills the parsed fields of `r` from AD data (v1 parse_ad)
@@ -3401,11 +3443,14 @@ mod tests {
             rssi: -50,
             data,
             extended: true,
+            primary_phy: 1,
+            secondary_phy: 2,
         };
         let mut r = LeScanResult::default();
         // Connectable undirected, more data follows
         take_report(&mut r, &report(0x0001 | 0x20, &AD[..7]));
         assert!(r.adv_more && r.connectable);
+        assert_eq!(advert_kind(&r), "extended 0x0021 (connectable), PHY 1M / 2M");
         take_report(&mut r, &report(0x0001, &AD[7..]));
         assert!(!r.adv_more);
         assert_eq!(r.adv, AD);
@@ -3419,6 +3464,45 @@ mod tests {
         // A scan response leaves the advertising data alone
         take_report(&mut r, &report(0x0001 | 0x08, &AD[4..]));
         assert_eq!((r.adv.as_slice(), r.scan_rsp.as_slice()), (&AD[..4], &AD[4..]));
+    }
+
+    #[test]
+    fn a_connection_goes_to_a_connectable_advertiser_that_was_not_silent() {
+        let report = |event_type: u16, extended: bool| events::AdvReport {
+            event_type,
+            addr_type: 1,
+            addr: [1, 2, 3, 4, 5, 6],
+            rssi: -50,
+            data: &[],
+            extended,
+            primary_phy: u8::from(extended),
+            secondary_phy: 0,
+        };
+        let at = |addr: [u8; 6]| LeScanResult { addr: LeAddr { addr, addr_type: 1 }, ..LeScanResult::default() };
+        // Legacy: ADV_IND, then ADV_SCAN_IND from the same address
+        let mut r = at([1, 2, 3, 4, 5, 6]);
+        take_report(&mut r, &report(0, false));
+        assert!(advert_usable(&r, &[]));
+        assert_eq!(advert_kind(&r), "legacy 0 (ADV_IND, connectable)");
+        // An address that gave no answer a moment ago
+        assert!(!advert_usable(&r, &[[1, 2, 3, 4, 5, 6]]));
+        assert!(advert_usable(&r, &[[9; 6]]));
+        take_report(&mut r, &report(2, false));
+        assert!(!advert_usable(&r, &[]));
+        assert_eq!(advert_kind(&r), "legacy 2 (ADV_SCAN_IND, not connectable)");
+        // A scan response says nothing about it
+        take_report(&mut r, &report(4, false));
+        assert_eq!(advert_kind(&r), "legacy 2 (ADV_SCAN_IND, not connectable)");
+        // Extended: scannable only, then a legacy PDU that is connectable
+        take_report(&mut r, &report(0x0002, true));
+        assert!(!advert_usable(&r, &[]));
+        assert_eq!(advert_kind(&r), "extended 0x0002 (scannable), PHY 1M / none");
+        take_report(&mut r, &report(0x0013, true));
+        assert!(advert_usable(&r, &[]));
+        assert_eq!(advert_kind(&r), "extended 0x0013 (connectable, scannable, legacy PDU), PHY 1M / none");
+        take_report(&mut r, &report(0x0000, true));
+        assert_eq!(advert_kind(&r), "extended 0x0000 (not connectable), PHY 1M / none");
+        assert_eq!(advert_kind(&at([0; 6])), "unknown (scan response only)");
     }
 
     #[test]

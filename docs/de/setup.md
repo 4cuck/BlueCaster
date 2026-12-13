@@ -100,7 +100,7 @@ BlueCaster steuert den Adapter über WinUSB, den in Windows enthaltenen generisc
 
 1. Öffnen Sie die Seite **Adapter**.
 2. Klicken Sie auf **Durch WinUSB-Treiber ersetzen** und bestätigen Sie die Abfrage nach Administratorrechten.
-3. In der Treiberzeile steht jetzt **WinUSB-Treiber**.
+3. In der Treiberzeile steht jetzt **WinUSB**.
 
 Steht in der Treiberzeile **Neu einstecken oder Windows neu starten**, ziehen Sie den Adapter ab und stecken Sie ihn wieder ein (bei einem eingebauten Adapter starten Sie Windows neu). Bis dahin schlägt das Verbinden mit `failed to initialize WinUSB (error 50)` fehl.
 

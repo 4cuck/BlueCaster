@@ -119,6 +119,7 @@ fn snapshot() -> Snapshot {
         outputs: Vec::new(),
         pc_link: None,
         service_mode: false,
+        hotkeys_failed: Vec::new(),
     }
 }
 
@@ -604,16 +605,16 @@ fn aptx_adaptive_ll_is_a_card_of_its_own() {
     assert_eq!(ll.abr, None);
 }
 
-// The Bose QC Ultra drops a host-timed stream: in developer mode both aptX
-// Adaptive cards offer source timing (LL's is aptX Adaptive too), each its own
+// The Bose QC Ultra drops a host-timed stream: both aptX Adaptive cards offer
+// source timing (LL's is aptX Adaptive too), each its own
 #[test]
 fn both_aptx_adaptive_cards_offer_source_timing_each_its_own() {
     let mut snap = snapshot();
     let d = device(&snap, EARFUN);
-    // Not outside developer mode, where the core does not use it either
+    // Without developer mode too (issue #671)
     let p = props(&snap, d, None);
-    assert_eq!(settings_view(&open(&snap, EARFUN, "aptxad"), &p).source_timed, None);
-    assert_eq!(settings_view(&open(&snap, EARFUN, "aptxadll"), &p).source_timed, None);
+    assert_eq!(settings_view(&open(&snap, EARFUN, "aptxad"), &p).source_timed, Some(false));
+    assert_eq!(settings_view(&open(&snap, EARFUN, "aptxadll"), &p).source_timed, Some(false));
     snap.settings.developer_mode = true;
     let d = device(&snap, EARFUN);
     let p = props(&snap, d, None);

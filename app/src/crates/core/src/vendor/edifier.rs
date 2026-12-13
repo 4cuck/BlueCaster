@@ -1,0 +1,665 @@
+//! Edifier headphones list LDAC only while LDAC is turned on in Edifier's
+//! app; otherwise they offer AAC and SBC. The app sets it over the
+//! headphones' own RFCOMM service. A profile that asks for LDAC of such
+//! headphones sets it the same way ([`super::CodecSwitch`]); headphones that
+//! had it off get it back off when no LDAC came of it. That matters more
+//! than elsewhere: with LDAC on, the headphones may play nothing from a
+//! source that does not send LDAC.
+//!
+//! The service has a UUID of Edifier's own, which tells the headphones
+//! apart. Some models are said to answer on the Serial Port service instead,
+//! tried when that UUID is not found.
+//!
+//! The protocol comes in two framings with the same commands:
+//!
+//! - older models: `AA | length | command | data | sum (2 bytes, big
+//!   endian)`, where the length counts the command and the data, and the sum
+//!   is 0x2019 plus every byte before it, kept to 16 bits;
+//! - newer models: `AA | EC | command | length (2 bytes, big endian) | data
+//!   | sum`, where the length counts the data only and the sum is the low
+//!   byte of the sum of every byte before it. Some of them XOR every data
+//!   byte with 0xA5, in both directions (the header and the sum are not
+//!   XORed; the sum is taken over the bytes as sent).
+//!
+//! The headphones answer with `BB` (a value) or `CC` (a bare acknowledgement)
+//! in place of `AA`, under the command of the request. A command they do not
+//! know gets no answer at all. Nothing on the RFCOMM channel tells the
+//! framing, so the LDAC read is sent in the newer framing first and, without
+//! an answer, in the older one on a new channel (a request the headphones did
+//! not take as a frame could hold up their reading of the next one). Which
+//! newer framing is in use, plain or XORed, shows in the answer's value.
+//!
+//! The LDAC setting is read with 0x48 and written with 0x49 plus a byte: 0
+//! off, 1 on up to 48 kHz, 2 on up to 96 kHz. 2 is written: it covers 48 kHz
+//! as well, so the stream keeps its own sample rate choice. 1 counts as on
+//! already. The headphones store the value; they may restart for it, or drop
+//! the connection, sometimes without an answer. A new connection tells what
+//! they offer.
+//!
+//! Their LHDC setting is not written: its values are not known. Neither are
+//! the combined hi-res codec setting of some models and their dual
+//! connection switch.
+//!
+//! Not tried with real headphones yet: used only in developer mode
+//! ([`super::Vendor::untested`]).
+
+use std::time::{Duration, Instant};
+
+use bt_host::BtHost;
+use codec::CodecKind;
+
+use super::channel::{Channel, Place, Received};
+use super::{Asked, CodecSwitch};
+
+/// The control service (RFCOMM) ([`super::Vendor::services`])
+pub const SERVICE: &str = "edf00000-edfe-dfed-fedf-edfedfedfedf";
+/// The Serial Port service, for models without their own
+const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
+const PLACES: [Place; 2] = [Place::Service(SERVICE), Place::Service(SERIAL_PORT)];
+
+/// What the generic codec switch calls ([`super::Vendor::switch`])
+pub const SWITCH: CodecSwitch = CodecSwitch { codecs: &[CodecKind::Ldac], ask, set_back };
+
+const REQUEST: u8 = 0xAA;
+const VALUE: u8 = 0xBB;
+const ACK: u8 = 0xCC;
+/// The second byte of the newer framing
+const APP: u8 = 0xEC;
+/// Where the older framing's sum starts
+const OLD_SUM_BASE: u16 = 0x2019;
+/// The data mask of the newer framing's XOR variant
+const MASK: u8 = 0xA5;
+
+const LDAC_READ: u8 = 0x48;
+const LDAC_WRITE: u8 = 0x49;
+
+const LDAC_OFF: u8 = 0x00;
+const LDAC_48K: u8 = 0x01;
+const LDAC_96K: u8 = 0x02;
+/// Written for LDAC: on up to 96 kHz, 48 kHz included
+const LDAC_ON: u8 = LDAC_96K;
+
+/// How long the answer to a read is waited for, in each framing
+const ANSWER_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long the headphones are given to answer a write, or to restart for it
+const WRITE_WAIT: Duration = Duration::from_secs(4);
+/// Longest data accepted in the newer framing (more: not a frame)
+const MAX_DATA: usize = 512;
+/// Bytes kept while no frame fits
+const MAX_BUFFER: usize = 2048;
+
+/// How the frames are laid out
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Framing {
+    Old,
+    New,
+    /// The newer framing, its data XORed with [`MASK`]
+    NewMasked,
+}
+
+impl Framing {
+    fn name(self) -> &'static str {
+        match self {
+            Framing::Old => "older framing",
+            Framing::New => "newer framing",
+            Framing::NewMasked => "newer framing, masked",
+        }
+    }
+
+    fn old(self) -> bool {
+        self == Framing::Old
+    }
+
+    fn mask(self) -> u8 {
+        if self == Framing::NewMasked { MASK } else { 0 }
+    }
+
+    /// For [`Asked::Written`]: the framing goes with the value
+    fn code(self) -> u32 {
+        match self {
+            Framing::Old => 1,
+            Framing::New => 2,
+            Framing::NewMasked => 3,
+        }
+    }
+
+    fn of_code(code: u32) -> Option<Framing> {
+        match code {
+            1 => Some(Framing::Old),
+            2 => Some(Framing::New),
+            3 => Some(Framing::NewMasked),
+            _ => None,
+        }
+    }
+}
+
+/// The value [`Asked::Written`] carries: the setting read and its framing
+fn pack(framing: Framing, value: u8) -> u32 {
+    (framing.code() << 8) | u32::from(value)
+}
+
+fn unpack(before: u32) -> Option<(Framing, u8)> {
+    let value = u8::try_from(before & 0xFF).ok().filter(|&v| value_name(v).is_some())?;
+    Some((Framing::of_code(before >> 8)?, value))
+}
+
+fn old_sum(bytes: &[u8]) -> u16 {
+    bytes.iter().fold(OLD_SUM_BASE, |sum, &b| sum.wrapping_add(u16::from(b)))
+}
+
+fn new_sum(bytes: &[u8]) -> u8 {
+    bytes.iter().fold(0u8, |sum, &b| sum.wrapping_add(b))
+}
+
+/// A request to the headphones
+fn frame(framing: Framing, command: u8, data: &[u8]) -> Vec<u8> {
+    if framing.old() {
+        let mut f = vec![REQUEST, (data.len() + 1) as u8, command];
+        f.extend(data);
+        f.extend(old_sum(&f).to_be_bytes());
+        f
+    } else {
+        let mut f = vec![REQUEST, APP, command];
+        f.extend((data.len() as u16).to_be_bytes());
+        f.extend(data.iter().map(|&b| b ^ framing.mask()));
+        f.push(new_sum(&f));
+        f
+    }
+}
+
+/// A frame from the headphones; its data as received (still masked)
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Frame {
+    /// [`VALUE`] or [`ACK`]
+    kind: u8,
+    command: u8,
+    data: Vec<u8>,
+}
+
+/// What the bytes at the start of a buffer are
+enum Parse {
+    /// A frame, and its length
+    Frame(Frame, usize),
+    /// Maybe a frame, not all of it here yet
+    Short,
+    /// No frame starts here
+    Invalid,
+}
+
+/// The frame at the start of `b`, in the older framing or the newer one
+fn parse(b: &[u8], old: bool) -> Parse {
+    if !matches!(b.first(), Some(&(VALUE | ACK))) {
+        return Parse::Invalid;
+    }
+    if old {
+        let Some(&length) = b.get(1) else { return Parse::Short };
+        let length = usize::from(length);
+        if length == 0 {
+            return Parse::Invalid;
+        }
+        let total = length + 4;
+        if b.len() < total {
+            return Parse::Short;
+        }
+        if old_sum(&b[..total - 2]) != u16::from_be_bytes([b[total - 2], b[total - 1]]) {
+            return Parse::Invalid;
+        }
+        Parse::Frame(Frame { kind: b[0], command: b[2], data: b[3..total - 2].to_vec() }, total)
+    } else {
+        if b.len() < 5 {
+            return if b.get(1).is_some_and(|&x| x != APP) { Parse::Invalid } else { Parse::Short };
+        }
+        let length = usize::from(u16::from_be_bytes([b[3], b[4]]));
+        if b[1] != APP || length > MAX_DATA {
+            return Parse::Invalid;
+        }
+        let total = length + 6;
+        if b.len() < total {
+            return Parse::Short;
+        }
+        if new_sum(&b[..total - 1]) != b[total - 1] {
+            return Parse::Invalid;
+        }
+        Parse::Frame(Frame { kind: b[0], command: b[2], data: b[5..total - 1].to_vec() }, total)
+    }
+}
+
+/// Cuts the bytes received into frames: one may come in pieces, one piece
+/// may hold several. A frame's data may hold a start byte: a start that
+/// waits for more bytes gives way to a whole valid frame further on.
+struct Frames {
+    old: bool,
+    buf: Vec<u8>,
+}
+
+impl Frames {
+    fn new(framing: Framing) -> Frames {
+        Frames { old: framing.old(), buf: Vec::new() }
+    }
+
+    fn feed(&mut self, data: &[u8]) -> Vec<Frame> {
+        self.buf.extend_from_slice(data);
+        let mut out = Vec::new();
+        loop {
+            let Some(start) = self.buf.iter().position(|&b| b == VALUE || b == ACK) else {
+                self.buf.clear();
+                return out;
+            };
+            self.buf.drain(..start);
+            match parse(&self.buf, self.old) {
+                Parse::Frame(f, total) => {
+                    out.push(f);
+                    self.buf.drain(..total);
+                }
+                Parse::Invalid => {
+                    self.buf.remove(0);
+                }
+                Parse::Short => {
+                    // A whole frame further on: the start here was none
+                    let later =
+                        (1..self.buf.len()).find(|&i| matches!(parse(&self.buf[i..], self.old), Parse::Frame(..)));
+                    match later {
+                        Some(i) => drop(self.buf.drain(..i)),
+                        None => break,
+                    }
+                }
+            }
+        }
+        if self.buf.len() > MAX_BUFFER {
+            self.buf.clear();
+        }
+        out
+    }
+}
+
+/// What an answer to `command` says
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    /// The first data byte, unmasked
+    Value(u8),
+    /// A bare acknowledgement
+    Ack,
+    /// A value frame without data
+    Empty,
+}
+
+/// The frame as an answer to `command`
+fn reply(f: &Frame, command: u8, framing: Framing) -> Option<Reply> {
+    if f.command != command {
+        return None;
+    }
+    Some(match (f.kind, f.data.first()) {
+        (ACK, _) => Reply::Ack,
+        (_, Some(&b)) => Reply::Value(b ^ framing.mask()),
+        (_, None) => Reply::Empty,
+    })
+}
+
+/// The LDAC setting in the first data byte of a read's answer, as received,
+/// and the framing it shows: in the newer framing, a masked value tells the
+/// masked variant
+fn ldac_value(raw: u8, framing: Framing) -> Option<(u8, Framing)> {
+    if value_name(raw).is_some() {
+        let framing = if framing.old() { Framing::Old } else { Framing::New };
+        Some((raw, framing))
+    } else if !framing.old() && value_name(raw ^ MASK).is_some() {
+        Some((raw ^ MASK, Framing::NewMasked))
+    } else {
+        None
+    }
+}
+
+/// The values known; others are not written over (or back)
+fn value_name(value: u8) -> Option<&'static str> {
+    match value {
+        LDAC_OFF => Some("off"),
+        LDAC_48K => Some("on up to 48 kHz"),
+        LDAC_96K => Some("on up to 96 kHz"),
+        _ => None,
+    }
+}
+
+/// The value to write for LDAC, read `value` before: none when LDAC is on
+/// already
+fn to_write(value: u8) -> Option<u8> {
+    (value == LDAC_OFF).then_some(LDAC_ON)
+}
+
+/// The value to write back, `value` read now: none when it is `before`
+/// already
+fn to_set_back(value: u8, before: u8) -> Option<u8> {
+    (value != before).then_some(before)
+}
+
+/// What an answer to a write of `written` says
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Yes,
+    /// The headphones answered with another value: they kept it
+    Kept(u8),
+}
+
+fn taken(r: Reply, written: u8) -> Taken {
+    match r {
+        Reply::Value(v) if v != written => Taken::Kept(v),
+        _ => Taken::Yes,
+    }
+}
+
+/// What came of a read
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// The setting (the link's framing is the one it tells)
+    Value(u8),
+    /// No answer: maybe the other framing
+    NoAnswer,
+    /// The channel closed, or the answer was not one to use
+    Failed,
+}
+
+/// Why a wait ended
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    Timeout,
+    /// The channel closed: the headphones went away, or restart
+    Closed,
+}
+
+/// The control channel to the headphones; closed when dropped
+struct Link<'a> {
+    channel: Channel<'a>,
+    framing: Framing,
+    frames: Frames,
+}
+
+impl<'a> Link<'a> {
+    fn open(host: &'a BtHost, addr: [u8; 6], framing: Framing) -> Option<Link<'a>> {
+        let channel = Channel::open(host, addr, "Edifier", &PLACES)?;
+        Some(Link { channel, framing, frames: Frames::new(framing) })
+    }
+
+    fn send(&mut self, command: u8, data: &[u8]) -> Result<(), Wait> {
+        if self.channel.send(frame(self.framing, command, data)) { Ok(()) } else { Err(Wait::Closed) }
+    }
+
+    /// The first answer to `command` until `deadline`; other frames are
+    /// passed over
+    fn answer(&mut self, command: u8, deadline: Instant) -> Result<Reply, Wait> {
+        loop {
+            let data = match self.channel.receive(deadline) {
+                Received::Data(d) => d,
+                Received::Timeout => return Err(Wait::Timeout),
+                Received::Closed => return Err(Wait::Closed),
+            };
+            let mut others = 0;
+            for f in self.frames.feed(&data) {
+                if let Some(r) = reply(&f, command, self.framing) {
+                    return Ok(r);
+                }
+                others += 1;
+            }
+            if others > 0 {
+                tracing::debug!("Edifier: {others} other frames passed over");
+            }
+        }
+    }
+
+    /// The LDAC setting. A masked value read in the newer framing turns the
+    /// link to the masked variant.
+    fn read_ldac(&mut self) -> Read {
+        // Read as received: the value tells the mask
+        if !self.framing.old() {
+            self.framing = Framing::New;
+        }
+        if self.send(LDAC_READ, &[]).is_err() {
+            return Read::Failed;
+        }
+        match self.answer(LDAC_READ, Instant::now() + ANSWER_TIMEOUT) {
+            Ok(Reply::Value(raw)) => match ldac_value(raw, self.framing) {
+                Some((value, framing)) => {
+                    self.framing = framing;
+                    Read::Value(value)
+                }
+                None => {
+                    tracing::info!("Edifier: LDAC setting {raw:#04X} is not one known, left as it is");
+                    Read::Failed
+                }
+            },
+            Ok(r) => {
+                tracing::info!("Edifier: the LDAC setting was not read ({r:?})");
+                Read::Failed
+            }
+            Err(Wait::Timeout) => Read::NoAnswer,
+            Err(Wait::Closed) => Read::Failed,
+        }
+    }
+
+    /// Writes the LDAC setting. True unless the headphones kept another
+    /// value: they may restart for it (the channel closes), answer it, or
+    /// store it without an answer, and a new connection tells what they
+    /// offer.
+    fn write_ldac(&mut self, value: u8) -> bool {
+        let name = value_name(value).unwrap_or("not known");
+        if self.send(LDAC_WRITE, &[value]).is_err() {
+            tracing::info!("Edifier: the control channel closed at the write");
+            return true;
+        }
+        let deadline = Instant::now() + WRITE_WAIT;
+        let mut answered = false;
+        loop {
+            match self.answer(LDAC_WRITE, deadline) {
+                Ok(r) => match taken(r, value) {
+                    // Answered: they may still restart
+                    Taken::Yes => answered = true,
+                    Taken::Kept(v) => {
+                        let kept = value_name(v).unwrap_or("not known");
+                        tracing::warn!("Edifier: the headphones kept LDAC {kept}, not {name}");
+                        return false;
+                    }
+                },
+                Err(Wait::Closed) => {
+                    tracing::info!("Edifier: LDAC {name} written, the headphones restart");
+                    return true;
+                }
+                Err(Wait::Timeout) => {
+                    tracing::info!(
+                        "Edifier: LDAC {name} written ({})",
+                        if answered { "answered" } else { "no answer" }
+                    );
+                    return true;
+                }
+            }
+        }
+    }
+}
+
+/// Reads the LDAC setting in the newer framing, then, without an answer, in
+/// the older one; each on a channel of its own
+fn probe(host: &BtHost, addr: [u8; 6]) -> Option<(Link<'_>, u8)> {
+    for framing in [Framing::New, Framing::Old] {
+        let mut link = Link::open(host, addr, framing)?;
+        match link.read_ldac() {
+            Read::Value(value) => return Some((link, value)),
+            Read::NoAnswer => tracing::info!("Edifier: no answer to the LDAC read in the {}", framing.name()),
+            Read::Failed => return None,
+        }
+    }
+    None
+}
+
+/// Turns LDAC on unless it is ([`CodecSwitch::ask`])
+fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+    if codec != CodecKind::Ldac {
+        return Asked::Nothing;
+    }
+    let Some((mut link, value)) = probe(host, addr) else { return Asked::Nothing };
+    tracing::info!("Edifier: LDAC is {} ({})", value_name(value).unwrap_or("not known"), link.framing.name());
+    let Some(wanted) = to_write(value) else { return Asked::AlreadySet };
+    if link.write_ldac(wanted) { Asked::Written(pack(link.framing, value)) } else { Asked::Nothing }
+}
+
+/// Sets the value read before back, in the framing it was read in
+/// ([`CodecSwitch::set_back`])
+fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+    let Some((framing, before)) = unpack(before) else { return false };
+    let Some(mut link) = Link::open(host, addr, framing) else { return false };
+    let Read::Value(value) = link.read_ldac() else {
+        tracing::info!("Edifier: the LDAC setting was not read again, left as it is");
+        return false;
+    };
+    match to_set_back(value, before) {
+        Some(v) => link.write_ldac(v),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(s: &str) -> Vec<u8> {
+        s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+    }
+
+    fn one(bytes: &[u8], framing: Framing) -> Frame {
+        let got = Frames::new(framing).feed(bytes);
+        assert_eq!(got.len(), 1, "{bytes:02X?}");
+        got.into_iter().next().unwrap()
+    }
+
+    fn answers(bytes: &[u8], framing: Framing, command: u8) -> Vec<Reply> {
+        Frames::new(framing).feed(bytes).iter().filter_map(|f| reply(f, command, framing)).collect()
+    }
+
+    #[test]
+    fn requests_in_the_older_framing() {
+        assert_eq!(frame(Framing::Old, LDAC_READ, &[]), hex("AA 01 48 21 0C"));
+        assert_eq!(frame(Framing::Old, LDAC_WRITE, &[LDAC_OFF]), hex("AA 02 49 00 21 0E"));
+        assert_eq!(frame(Framing::Old, LDAC_WRITE, &[LDAC_48K]), hex("AA 02 49 01 21 0F"));
+        assert_eq!(frame(Framing::Old, LDAC_WRITE, &[LDAC_96K]), hex("AA 02 49 02 21 10"));
+        // The sum with and without a carry into its high byte
+        assert_eq!(frame(Framing::Old, 0x08, &[]), hex("AA 01 08 20 CC"));
+        assert_eq!(frame(Framing::Old, 0xD8, &[]), hex("AA 01 D8 21 9C"));
+    }
+
+    #[test]
+    fn requests_in_the_newer_framing() {
+        assert_eq!(frame(Framing::New, LDAC_READ, &[]), hex("AA EC 48 00 00 DE"));
+        assert_eq!(frame(Framing::New, LDAC_WRITE, &[LDAC_OFF]), hex("AA EC 49 00 01 00 E0"));
+        assert_eq!(frame(Framing::New, LDAC_WRITE, &[LDAC_48K]), hex("AA EC 49 00 01 01 E1"));
+        assert_eq!(frame(Framing::New, LDAC_WRITE, &[LDAC_96K]), hex("AA EC 49 00 01 02 E2"));
+        assert_eq!(frame(Framing::New, 0xD8, &[]), hex("AA EC D8 00 00 6E"));
+        // Masked: a read without data is the same, the data byte and the
+        // sum differ
+        assert_eq!(frame(Framing::NewMasked, LDAC_READ, &[]), hex("AA EC 48 00 00 DE"));
+        assert_eq!(frame(Framing::NewMasked, LDAC_WRITE, &[LDAC_OFF]), hex("AA EC 49 00 01 A5 85"));
+        assert_eq!(frame(Framing::NewMasked, LDAC_WRITE, &[LDAC_48K]), hex("AA EC 49 00 01 A4 84"));
+        assert_eq!(frame(Framing::NewMasked, LDAC_WRITE, &[LDAC_96K]), hex("AA EC 49 00 01 A7 87"));
+    }
+
+    #[test]
+    fn answers_in_the_older_framing() {
+        let f = one(&hex("BB 02 48 01 21 1F"), Framing::Old);
+        assert_eq!(reply(&f, LDAC_READ, Framing::Old), Some(Reply::Value(LDAC_48K)));
+        assert_eq!(ldac_value(LDAC_48K, Framing::Old), Some((LDAC_48K, Framing::Old)));
+        for (bytes, value) in [("BB 02 49 00 21 1F", 0), ("BB 02 49 01 21 20", 1), ("BB 02 49 02 21 21", 2)] {
+            assert_eq!(answers(&hex(bytes), Framing::Old, LDAC_WRITE), [Reply::Value(value)], "{bytes}");
+        }
+        // Other commands are frames too, not answers to the LDAC read
+        let f = one(&hex("BB 02 D0 4D 21 F3"), Framing::Old);
+        assert_eq!(reply(&f, LDAC_READ, Framing::Old), None);
+        assert_eq!(one(&hex("BB 04 C6 03 00 02 21 A3"), Framing::Old).data, [3, 0, 2]);
+        assert_eq!(one(&hex("BB 02 08 00 20 DE"), Framing::Old).command, 0x08);
+        // A bare acknowledgement, a value frame without data
+        let mut ack = vec![ACK, 0x01, LDAC_WRITE];
+        ack.extend(old_sum(&ack).to_be_bytes());
+        assert_eq!(answers(&ack, Framing::Old, LDAC_WRITE), [Reply::Ack]);
+        assert_eq!(answers(&hex("BB 01 48 21 1D"), Framing::Old, LDAC_READ), [Reply::Empty]);
+    }
+
+    #[test]
+    fn answers_in_the_newer_framing() {
+        assert_eq!(answers(&hex("BB EC 48 00 01 01 F1"), Framing::New, LDAC_READ), [Reply::Value(LDAC_48K)]);
+        assert_eq!(ldac_value(LDAC_48K, Framing::New), Some((LDAC_48K, Framing::New)));
+        // Masked: the value tells the variant
+        let masked = hex("BB EC 48 00 01 A4 94");
+        assert_eq!(answers(&masked, Framing::New, LDAC_READ), [Reply::Value(0xA4)]);
+        assert_eq!(ldac_value(0xA4, Framing::New), Some((LDAC_48K, Framing::NewMasked)));
+        assert_eq!(ldac_value(0xA5, Framing::New), Some((LDAC_OFF, Framing::NewMasked)));
+        assert_eq!(ldac_value(0xA7, Framing::New), Some((LDAC_96K, Framing::NewMasked)));
+        // Once masked, answers are read unmasked
+        assert_eq!(answers(&masked, Framing::NewMasked, LDAC_READ), [Reply::Value(LDAC_48K)]);
+        // Neither, or a masked value in the older framing: not known
+        assert_eq!(ldac_value(0x03, Framing::New), None);
+        assert_eq!(ldac_value(0x10, Framing::New), None);
+        assert_eq!(ldac_value(0xA4, Framing::Old), None);
+        // Another command
+        assert!(answers(&hex("BB EC 68 00 01 00 10"), Framing::New, LDAC_READ).is_empty());
+        assert_eq!(one(&hex("BB EC 68 00 01 00 10"), Framing::New).command, 0x68);
+    }
+
+    #[test]
+    fn frames_in_pieces_together_and_among_noise() {
+        let mut stream = hex("BB EC 68 00 01 00 10");
+        stream.extend(hex("BB EC 48 00 01 01 F1"));
+        let mut frames = Frames::new(Framing::New);
+        let mut got = Vec::new();
+        for piece in stream.chunks(3) {
+            got.extend(frames.feed(piece));
+        }
+        assert_eq!(got.len(), 2);
+        assert_eq!(reply(&got[1], LDAC_READ, Framing::New), Some(Reply::Value(LDAC_48K)));
+        // A wrong sum, a stray start byte, another app code
+        let mut noisy = hex("BB EC 48 00 01 01 F2 BB 00 CC ED 48 00 00 01");
+        noisy.extend(hex("BB EC 48 00 01 02 F2"));
+        assert_eq!(answers(&noisy, Framing::New, LDAC_READ), [Reply::Value(LDAC_96K)]);
+        // A start byte that seems to begin a long frame does not hold up a
+        // whole one behind it
+        let mut held = hex("BB 30 48");
+        held.extend(hex("BB 02 48 00 21 1E"));
+        assert_eq!(answers(&held, Framing::Old, LDAC_READ), [Reply::Value(LDAC_OFF)]);
+        // An older frame read as a newer one, and the other way: no frame
+        assert!(Frames::new(Framing::New).feed(&hex("BB 02 48 01 21 1F")).is_empty());
+        assert!(Frames::new(Framing::Old).feed(&hex("BB EC 48 00 01 01 F1")).is_empty());
+        // Bytes that never make a frame are not kept
+        let mut f = Frames::new(Framing::New);
+        assert!(f.feed(&[b'x'; 3000]).is_empty());
+        assert!(f.buf.is_empty());
+    }
+
+    #[test]
+    fn read_first_and_written_only_when_off() {
+        assert_eq!(to_write(LDAC_OFF), Some(LDAC_96K));
+        // On already, at either rate: nothing written
+        assert_eq!(to_write(LDAC_48K), None);
+        assert_eq!(to_write(LDAC_96K), None);
+        // Set back only when it differs
+        assert_eq!(to_set_back(LDAC_96K, LDAC_OFF), Some(LDAC_OFF));
+        assert_eq!(to_set_back(LDAC_OFF, LDAC_OFF), None);
+        assert_eq!(SWITCH.codecs, [CodecKind::Ldac]);
+    }
+
+    #[test]
+    fn refusals() {
+        // The echo of the value written, or an acknowledgement: taken
+        assert_eq!(taken(Reply::Value(LDAC_96K), LDAC_96K), Taken::Yes);
+        assert_eq!(taken(Reply::Ack, LDAC_96K), Taken::Yes);
+        assert_eq!(taken(Reply::Empty, LDAC_96K), Taken::Yes);
+        // Another value: kept
+        assert_eq!(taken(Reply::Value(LDAC_OFF), LDAC_96K), Taken::Kept(LDAC_OFF));
+    }
+
+    #[test]
+    fn the_value_before_goes_with_its_framing() {
+        for framing in [Framing::Old, Framing::New, Framing::NewMasked] {
+            for value in [LDAC_OFF, LDAC_48K, LDAC_96K] {
+                assert_eq!(unpack(pack(framing, value)), Some((framing, value)));
+            }
+        }
+        // No framing, an unknown one, a value not known
+        assert_eq!(unpack(0), None);
+        assert_eq!(unpack(4 << 8), None);
+        assert_eq!(unpack((1 << 8) | 0x07), None);
+        assert_eq!(unpack(u32::MAX), None);
+    }
+}

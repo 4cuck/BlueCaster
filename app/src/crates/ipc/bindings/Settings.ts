@@ -40,10 +40,11 @@ notify_connected: boolean,
  */
 battery_low_percent: number, 
 /**
- * The system-wide key that restarts the A2DP stream (stream.resync),
- * as "ctrl+alt+r"; empty: none (an older core has none)
+ * The system-wide shortcut keys: [`HotkeyAction::as_str`] -> a key as
+ * "ctrl+alt+r". An action without a key is left out. Keys of actions
+ * this version does not know are kept as they are.
  */
-resync_hotkey: string, 
+hotkeys: { [key in string]: string }, 
 /**
  * The first-run setup was finished or skipped: the window opens it by
  * itself only before that (a client that sends none: true)
@@ -214,6 +215,10 @@ hearing_aids: boolean,
  * LE Audio stream is set up); only with le_audio_experimental
  */
 le_audio_low_latency: boolean, 
+/**
+ * Check stereo timing more often for all LC3 unicast streams.
+ */
+le_fast_realign: boolean, 
 /**
  * Codecs > "Auto-select the codec with the highest quality", for every
  * device (on by default): on, every A2DP profile streams as Auto; off,

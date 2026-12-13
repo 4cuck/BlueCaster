@@ -58,6 +58,10 @@ pub struct AdvReport<'a> {
     pub rssi: i8,
     pub data: &'a [u8],
     pub extended: bool,
+    /// Extended reports: the PHYs of the primary and the secondary
+    /// advertising channel (1 = 1M, 2 = 2M, 3 = Coded; 0 = none, legacy)
+    pub primary_phy: u8,
+    pub secondary_phy: u8,
 }
 
 pub fn adv_report(packet: &[u8]) -> Option<AdvReport<'_>> {
@@ -71,6 +75,8 @@ pub fn adv_report(packet: &[u8]) -> Option<AdvReport<'_>> {
                 rssi: *packet.get(10)? as i8,
                 data: packet.get(12..12 + len)?,
                 extended: false,
+                primary_phy: 0,
+                secondary_phy: 0,
             })
         }
         GAP_EVENT_EXTENDED_ADVERTISING_REPORT => {
@@ -82,6 +88,8 @@ pub fn adv_report(packet: &[u8]) -> Option<AdvReport<'_>> {
                 rssi: *packet.get(15)? as i8,
                 data: packet.get(26..26 + len)?,
                 extended: true,
+                primary_phy: *packet.get(11)?,
+                secondary_phy: *packet.get(12)?,
             })
         }
         _ => None,
@@ -732,6 +740,7 @@ mod tests {
         p[1] = (p.len() - 2) as u8;
         let r = adv_report(&p).unwrap();
         assert_eq!(r.event_type, 0x0013);
+        assert_eq!((r.primary_phy, r.secondary_phy), (1, 0));
         assert_eq!(r.addr, [1, 2, 3, 4, 5, 6]);
         assert_eq!(r.rssi, -80);
         assert_eq!(r.data, &[1, 6]);

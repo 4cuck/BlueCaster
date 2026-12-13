@@ -114,7 +114,7 @@ fn leaves_the_16_channel_cable_and_the_microphones_cable_out_unless_chosen_or_al
 // ---- DeviceSettings: the one list ----
 
 #[test]
-fn the_received_audio_is_offered_in_developer_mode_and_while_chosen() {
+fn the_received_audio_is_offered_with_the_a2dp_sink_feature_and_while_chosen() {
     let list = devices();
     let lists = |received| AudioLists {
         devices: Some(&list),

@@ -408,7 +408,6 @@ mod tests {
             (
                 "LE buffer switches",
                 settings_call(|x| {
-                    x.dev_debug.le_short_prefill = true;
                     x.dev_debug.le_buffer_trim = true;
                     x.dev_debug.le_send_lead = 1;
                 }),

@@ -303,7 +303,7 @@ classic devices, the media configuration on LE Audio devices.
   - It applies the hysteresis below and wakes the session on each change.
   - On hardware (XM4, 5 cycles), Auto detected a recording 52-76 ms after it
     started (150-190 ms with the tick).
-- **The poll** (Developer > Codec settings > Microphone "Auto: look for
+- **The poll** (Developer > Stream > Codec settings > Microphone "Auto: look for
   recording apps only every 200 ms", `DevOverrides::auto_mic_tick_poll`):
   checks on every session tick (200 ms; `AUTO_POLL`, a full look-up each
   time), as BlueCaster did before the watcher.

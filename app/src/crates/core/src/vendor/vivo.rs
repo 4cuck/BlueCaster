@@ -20,7 +20,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_host::{BtHost, LeAddr, LeScanResult};
 
 use super::channel::{Channel, Place, Received};
 
@@ -42,8 +42,11 @@ const GAME_READ: u16 = 0x0251;
 
 /// How long an answer is waited for
 const ANSWER_TIMEOUT: Duration = Duration::from_millis(2500);
-/// How long the earbuds are looked for over LE after game mode changed
-const FIND_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long the earbuds' adverts are gathered after game mode changed: the
+/// whole time, as their usual advert comes at once and LE Audio may follow
+/// (3.1.5-beta.3 stopped at the first advert, 0.2 s after the change,
+/// issue #814)
+const LOOK_WINDOW: Duration = Duration::from_secs(10);
 /// How long the LE link and its service discovery may take
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -308,18 +311,23 @@ pub fn set_game_off(host: &BtHost, addr: [u8; 6]) -> Option<bool> {
 /// Whether the earbuds advertise LE Audio, else whether their GATT services
 /// list it
 fn look_over_le(host: &BtHost, addr: [u8; 6]) -> Option<Found> {
-    let Some(seen) = host.le_find(addr, FIND_TIMEOUT) else {
+    let seen: Vec<LeScanResult> = host.le_scan(LOOK_WINDOW).into_iter().filter(|r| is_theirs(r, addr)).collect();
+    if seen.is_empty() {
+        // Nothing to connect to either
         tracing::info!("vivo: the earbuds were not seen over LE");
         return None;
-    };
-    if seen.le_audio && !seen.appearance_only {
+    } else if seen.iter().any(|r| r.le_audio && !r.appearance_only) {
         return Some(Found::Advertised);
+    } else {
+        let mut uuids: Vec<u16> = seen.iter().flat_map(|r| r.uuids16.iter().copied()).collect();
+        uuids.sort_unstable();
+        uuids.dedup();
+        tracing::info!("vivo: no LE Audio advertised in {} s (UUIDs {uuids:04X?})", LOOK_WINDOW.as_secs());
     }
-    tracing::info!("vivo: no LE Audio advertised (UUIDs {:04X?})", seen.uuids16);
-    if !seen.connectable {
-        return None;
-    }
-    let device = match host.le_connect_bare(seen.addr, "", CONNECT_TIMEOUT) {
+    // Their adverts take turns between connectable and not: a connection
+    // to the address their pairing gave is tried whatever the last one was
+    let at = seen.iter().find(|r| r.connectable).map_or(LeAddr { addr, addr_type: LeAddr::PUBLIC }, |r| r.addr);
+    let device = match host.le_connect_bare(at, "", CONNECT_TIMEOUT) {
         Ok(d) => d,
         Err(e) => {
             tracing::info!("vivo: no LE link to look at the services ({e})");
@@ -330,6 +338,12 @@ fn look_over_le(host: &BtHost, addr: [u8; 6]) -> Option<Found> {
     host.le_disconnect(device);
     tracing::info!("vivo: GATT services {services:04X?}");
     services.iter().any(|u| [PACS, ASCS, CAS].contains(u)).then_some(Found::Services)
+}
+
+/// An advertiser that is these earbuds: their address, or a private one
+/// that resolves to it
+fn is_theirs(r: &LeScanResult, addr: [u8; 6]) -> bool {
+    r.addr.addr == addr || r.identity.is_some_and(|i| i.addr == addr)
 }
 
 #[cfg(test)]
@@ -385,5 +399,18 @@ mod tests {
         let a = time_answer();
         assert_eq!(&a[..8], &hex("FF030007001B0509")[..]);
         assert_eq!(a.len(), 15);
+    }
+
+    #[test]
+    fn their_adverts_by_address_or_resolved_identity() {
+        let addr = [0x20, 0xA3, 0x66, 0x00, 0x00, 0x0F];
+        let at = |a: [u8; 6]| LeAddr { addr: a, addr_type: LeAddr::PUBLIC };
+        let public = LeScanResult { addr: at(addr), ..LeScanResult::default() };
+        assert!(is_theirs(&public, addr));
+        let rpa = LeAddr { addr: [0x4A, 1, 2, 3, 4, 5], addr_type: LeAddr::RANDOM };
+        let resolved = LeScanResult { addr: rpa, identity: Some(at(addr)), ..LeScanResult::default() };
+        assert!(is_theirs(&resolved, addr));
+        let other = LeScanResult { addr: at([1, 2, 3, 4, 5, 6]), ..LeScanResult::default() };
+        assert!(!is_theirs(&other, addr));
     }
 }

@@ -1,4 +1,4 @@
-//! Developer > Debug's "Show unsupported features": the state as if the
+//! Developer > Debug > UI's "Show unsupported features": the state as if the
 //! adapter and the devices supported everything, so that the parts of the
 //! screens that only show with support can be looked at without the
 //! hardware. What the adapter or a device is asked about changes, and a

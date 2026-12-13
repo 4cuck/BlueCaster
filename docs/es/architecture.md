@@ -365,7 +365,7 @@ Algunos auriculares solo ofrecen un códec o una tasa de bits después de que la
 | **Huawei / Honor** | Un perfil pide LDAC y los auriculares no lo anuncian. Nunca con Automático | Activa el modo «prioridad a la calidad de sonido» de los auriculares y vuelve a conectar. Si LDAC sigue sin aparecer, el módulo vuelve a desactivar el modo en los auriculares que lo tenían desactivado |
 | **OPPO** | LHDC V5 transmite (elegido o por Automático) | Pide Hi-Res a los auriculares una vez y se reconecta una vez para leer lo que anuncian entonces. El resultado se registra con los códecs del dispositivo (`device_codecs.json`) hasta que `device.forget_codecs` lo borra |
 
-La pestaña Fabricantes del modo de desarrollador fija cuándo se ejecuta cada módulo (Automático, Siempre, Nunca) y ofrece las opciones propias del fabricante.
+Desarrollador > Transmisión > Fabricantes fija cuándo se ejecuta cada módulo (Automático, Siempre, Nunca) y ofrece las opciones propias del fabricante.
 
 ### Emparejamientos (`link_keys`, `win-sys::bt_keys`) {#pairings-link_keys-win-sysbt_keys}
 

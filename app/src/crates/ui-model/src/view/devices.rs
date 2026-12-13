@@ -437,7 +437,8 @@ pub struct AudioLists<'a> {
     pub apps: Option<&'a [AudioApp]>,
     /// This Windows may capture one app (not known to be too old)
     pub apps_ok: bool,
-    /// What the A2DP sink tool receives is offered (developer mode)
+    /// What the A2DP sink tool receives is offered (developer mode with
+    /// its feature on, view::developer::a2dp_sink)
     pub received: bool,
     /// What other PCs send over the PC audio link is offered (developer
     /// mode, view::pc_link::as_source)
@@ -484,8 +485,8 @@ pub fn device_sources(p: &Profile, lists: AudioLists<'_>, all: bool, mic_id: &st
     out.extend(outputs);
     out.extend(virtual_devices);
     out.extend(apps);
-    // Developer mode: what the A2DP sink tool receives (kept in the list
-    // while chosen)
+    // Developer mode with Features > A2DP sink: what the tool receives
+    // (kept in the list while chosen)
     if lists.received || p.capture_mode == "bluetooth" {
         out.push(ListOption::new("bluetooth", t("capture.bluetooth")));
     }

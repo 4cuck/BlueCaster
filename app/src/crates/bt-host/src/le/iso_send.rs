@@ -45,7 +45,7 @@
 //! after an underrun) reach the controller just after its event while the
 //! others' make theirs, that CIS plays a frame later than the others for
 //! the rest of the stream: the sound of a set of earbuds moves to the other
-//! side. Every [`ALIGN_WINDOW_MS`] the low completion delay (the
+//! side. Every 2 s (500 ms with fast realignment) the low completion delay (the
 //! [`ALIGN_PERCENTILE`]th percentile: SDUs through at the first try, so
 //! retransmissions, which move the median by up to an interval, do not
 //! count) of each CIS is compared. In line, a CIS completes later than
@@ -60,11 +60,9 @@
 //! it back in line. Completions less than the rest of a frame apart are
 //! left alone whatever the places say: a controller that reports all CIS
 //! together shows no gap while in line. Developer > Debug turns the
-//! realignment off. A skew only comes from a start, an underrun or a
-//! sender held up past its lead (the controllers ran dry all the same), so
-//! only those arm the check: the first window after one is
-//! left out (the stream settling), and a realignment disarms it until the
-//! next. At most [`ALIGN_MAX`] times a stream.
+//! realignment off. Until three consecutive in-line windows, only correct a
+//! confirmed residual or a larger lag on the same CIS. This avoids
+//! repeated skips for a fixed difference in controller reporting delays.
 //!
 //! Standing queue: a controller that starts sending late finds the queue
 //! full and, completing one SDU per interval as we send one, keeps it full
@@ -74,8 +72,8 @@
 //! lead, one ISO event's SDUs and one more); [`TRIM_MARGIN`] or more above
 //! it on every CIS in [`TRIM_CONFIRM`] windows in a row, every CIS leaves
 //! out the excess from the next SDU on, by sequence number (the same SDUs,
-//! so they stay in line): waiting ones first, then ones not made yet. At
-//! most [`TRIM_MAX`] times a stream.
+//! so they stay in line): waiting ones first, then ones not made yet.
+//! A drained queue or sustained saturation after loss renews the trim budget.
 //!
 //! Health: counters are published about once a second
 //! ([`BtHost::le_stream_stats`](crate::BtHost)); every 10 s an "LE stream
@@ -206,8 +204,13 @@ const DELAY_SAMPLES_MAX: usize = 4096;
 
 /// The window over which the CIS's completion delays are compared
 const ALIGN_WINDOW_MS: u32 = 2000;
+const FAST_ALIGN_WINDOW_MS: u32 = 500;
+/// Keep backlog trimming on its own cadence regardless of alignment speed.
+const TRIM_WINDOW_MS: u32 = 2000;
 /// Completions a CIS needs in a window to be compared
 const ALIGN_MIN_SAMPLES: usize = 50;
+/// Half a window of completions at 10 ms per SDU.
+const FAST_ALIGN_MIN_SAMPLES: usize = 25;
 /// The percentile of a window's completion delays compared
 const ALIGN_PERCENTILE: usize = 10;
 /// A CIS whose low completion delay is this share of a frame (%) later
@@ -215,8 +218,6 @@ const ALIGN_PERCENTILE: usize = 10;
 const ALIGN_THRESHOLD_PCT: u32 = 80;
 /// Windows in a row a CIS must be behind in
 const ALIGN_CONFIRM: u8 = 3;
-/// Realignments a stream gets at most
-const ALIGN_MAX: u32 = 4;
 /// SDUs one realignment leaves out at most (frames a CIS is behind)
 const ALIGN_FRAMES_MAX: u8 = 3;
 
@@ -225,8 +226,13 @@ const ALIGN_FRAMES_MAX: u8 = 3;
 const TRIM_MARGIN: usize = 3;
 /// Windows in a row a standing queue must be seen in
 const TRIM_CONFIRM: u8 = 2;
-/// Trims a stream gets at most
+/// Trims per backlog episode
 const TRIM_MAX: u32 = 3;
+/// Full windows after loss before spending another trim budget.
+const SATURATED_WINDOWS: u8 = 3;
+/// Require substantial loss across both CIS before interrupting playback.
+const RESYNC_MIN_LOSS: u64 = 50;
+const RESYNC_GAP_FRAMES: u16 = 3;
 
 /// BIG rounds are counted over windows this long
 const RATE_WINDOW_MS: u32 = 1000;
@@ -290,6 +296,19 @@ fn depth_limit_for(mediatek: bool, debug: u8) -> u8 {
 /// again); 0: not even one per stream
 pub(crate) fn queue_depth(iso_packets: u8, cis: usize) -> u8 {
     queue_depth_within(iso_packets, cis, depth_limit())
+}
+
+/// The unicast jitter buffer's prefill base: the SDU sets the CIS sender
+/// hands over ahead of real time ([`lead_sets`]), fewer when the controller
+/// queues fewer per CIS; 1 at least
+pub(crate) fn cis_prefill_base(iso_packets: u8, cis: usize) -> u8 {
+    prefill_base(queue_depth(iso_packets, cis), lead_sets())
+}
+
+/// [`cis_prefill_base`] of a controller queue of `depth` SDUs per CIS and a
+/// sender `lead` sets ahead
+fn prefill_base(depth: u8, lead: u64) -> u8 {
+    depth.max(1).min(u8::try_from(lead).unwrap_or(u8::MAX))
 }
 
 /// The most SDUs one of `cis` CIS may have queued in the controller: its
@@ -494,8 +513,9 @@ struct CisOut {
     pending: VecDeque<Pending>,
     /// SDU buffers to reuse
     free: Vec<Vec<u8>>,
-    /// Run loop time of each SDU in the controller (oldest first)
-    in_flight: VecDeque<u32>,
+    /// Submission time and audio sequence of each SDU, oldest first.
+    in_flight: VecDeque<(u32, u16)>,
+    completed_seq: Option<u16>,
     /// Last completion, or the send that found the controller queue empty
     progress_ms: u32,
     stalled: bool,
@@ -508,8 +528,11 @@ struct CisOut {
     window_late: u64,
     window_peak: usize,
     delays_ms: Vec<u32>,
+    pacing_median_ms: Option<u32>,
     /// Completion delays of the alignment window
     align_ms: Vec<u32>,
+    /// Drops during a window make its completion delays unreliable.
+    align_late: u64,
     /// The controller's ISO link counters at the last read
     quality: Option<IsoQuality>,
     /// The next SDUs left out to bring the CIS back in line (or to trim a
@@ -528,6 +551,7 @@ impl CisOut {
             pending: VecDeque::with_capacity(16),
             free: Vec::with_capacity(16),
             in_flight: VecDeque::with_capacity(usize::from(MAX_CIS_QUEUE_DEPTH)),
+            completed_seq: None,
             progress_ms: now,
             stalled: false,
             sent: 0,
@@ -537,7 +561,9 @@ impl CisOut {
             window_late: 0,
             window_peak: 0,
             delays_ms: Vec::with_capacity(256),
+            pacing_median_ms: None,
             align_ms: Vec::with_capacity(512),
+            align_late: 0,
             quality: None,
             skip: 0,
             low: None,
@@ -591,7 +617,8 @@ impl CisOut {
     /// Number Of Completed Packets: `n` of its SDUs left the controller
     fn on_completed(&mut self, n: u16, now: u32) {
         for _ in 0..n {
-            let Some(at) = self.in_flight.pop_front() else { break };
+            let Some((at, seq)) = self.in_flight.pop_front() else { break };
+            self.completed_seq = Some(seq);
             let delay = now.wrapping_sub(at);
             if self.delays_ms.len() < DELAY_SAMPLES_MAX {
                 self.delays_ms.push(delay);
@@ -621,11 +648,13 @@ impl CisOut {
 
     /// The low completion delay of the alignment window (None with too few
     /// completions); starts the next window
-    fn take_align_low(&mut self) -> Option<u32> {
+    fn take_align_delays(&mut self, min_samples: usize) -> Option<(u32, u32)> {
+        let late = self.late != self.align_late;
+        self.align_late = self.late;
         let mut d = std::mem::take(&mut self.align_ms);
-        let low = (d.len() >= ALIGN_MIN_SAMPLES).then(|| {
+        let low = (!late && d.len() >= min_samples).then(|| {
             d.sort_unstable();
-            d[d.len() * ALIGN_PERCENTILE / 100]
+            (d[d.len() * ALIGN_PERCENTILE / 100], d[d.len() / 2])
         });
         d.clear();
         self.align_ms = d;
@@ -639,6 +668,7 @@ impl CisOut {
         self.low = None;
         self.align_ms.clear();
         self.in_flight.clear();
+        self.completed_seq = None;
         while let Some(p) = self.pending.pop_front() {
             self.free.push(p.sdu);
         }
@@ -647,11 +677,15 @@ impl CisOut {
     /// "CIS 0x0060: 100.0 SDUs/s, 0 late, completion p50 12 ms p90 20 ms,
     /// queue peak 3 of 10"; starts the next window
     fn health(&mut self, secs: f64, depth: u8) -> String {
+        self.pacing_median_ms = None;
         let delays = if self.delays_ms.is_empty() {
             "no completion".to_string()
         } else {
             self.delays_ms.sort_unstable();
             let at = |pct: usize| self.delays_ms[(self.delays_ms.len() * pct / 100).min(self.delays_ms.len() - 1)];
+            if self.alive && !self.stalled && self.window_late == 0 && self.delays_ms.len() >= ALIGN_MIN_SAMPLES {
+                self.pacing_median_ms = Some(at(50));
+            }
             format!("completion p50 {} ms p90 {} ms", at(50), at(90))
         };
         let line = format!(
@@ -676,6 +710,93 @@ impl CisOut {
     }
 }
 
+/// At full depth both CIS can report the same delay while completing
+/// different audio frames. Compare fresh completions at the same instant.
+#[derive(Default)]
+struct Saturation {
+    late: u64,
+    direction: i16,
+    windows: u8,
+}
+
+impl Saturation {
+    fn observe(&mut self, late: u64, sequences: &[Option<u16>], full_after_loss: bool) {
+        let clean = self.late == late;
+        self.late = late;
+        let delta = match sequences {
+            [Some(a), Some(b)] if full_after_loss && clean => a.wrapping_sub(*b) as i16,
+            _ => 0,
+        };
+        // One completion can fall on either side of the sampling instant.
+        if delta.unsigned_abs() < RESYNC_GAP_FRAMES || delta.signum() != self.direction {
+            self.windows = 0;
+        }
+        self.direction = delta.signum();
+        if delta.unsigned_abs() >= RESYNC_GAP_FRAMES {
+            self.windows = self.windows.saturating_add(1);
+            tracing::info!(
+                "LE Audio: saturated CIS completion sequences {sequences:?}, gap {delta}, window {}",
+                self.windows
+            );
+        }
+    }
+}
+
+/// Keep a small reserve as the host and controller clocks drift apart.
+/// One ppm accumulated over one millisecond is one nanosecond.
+///
+/// The delay held is the stream's own: the first median after a start (or
+/// after an underrun, a realignment or a trim, which change it on purpose).
+/// How long a completion takes differs by controller and follows the send
+/// lead, so no fixed delay is right for all. Only a delay shorter than
+/// `floor_frames` frames (the lead, one ISO event's SDUs) is not taken as
+/// it is: the controller holds less than the stream needs.
+#[derive(Default)]
+struct Pacing {
+    last_ms: Option<u32>,
+    phase_ns: i64,
+    ppm: i32,
+    target_us: Option<i64>,
+    /// Reports left out before the delay to hold is taken
+    settle: u8,
+}
+
+impl Pacing {
+    /// The delay to hold is taken again, from the report after the next
+    /// one (the next one has both the old and the new delay in it)
+    fn rebase(&mut self) {
+        self.target_us = None;
+        self.settle = 1;
+    }
+
+    fn update(&mut self, median_ms: Option<u32>, frame_us: u32, floor_frames: u32) -> i32 {
+        if self.settle > 0 {
+            self.settle -= 1;
+            self.ppm = 0;
+            return 0;
+        }
+        self.ppm = median_ms.map_or(0, |ms| {
+            let frame = i64::from(frame_us);
+            let delay = i64::from(ms) * 1000;
+            let target = *self.target_us.get_or_insert(delay.max(frame * i64::from(floor_frames)));
+            let error = target - delay;
+            // Ignore sub-frame jitter. At most 2 ms of phase change per
+            // ten-second report, shared by every CIS and the encoder.
+            let excess = error - error.clamp(-frame / 2, frame / 2);
+            (excess * 30 / 1000).clamp(-200, 200) as i32
+        });
+        self.ppm
+    }
+
+    fn advance(&mut self, now: u32) -> i32 {
+        let Some(last) = self.last_ms.replace(now) else { return 0 };
+        self.phase_ns += i64::from(now.wrapping_sub(last)) * i64::from(self.ppm);
+        let ms = self.phase_ns / 1_000_000;
+        self.phase_ns %= 1_000_000;
+        ms as i32
+    }
+}
+
 /// The sender of the running stream
 #[derive(Default)]
 pub struct IsoSender {
@@ -690,6 +811,7 @@ pub struct IsoSender {
     frame_us: u32,
     /// Run loop time of the first interval (CIS: once the CIG is active)
     t0_ms: Option<u32>,
+    pacing: Pacing,
     /// sets_sent, sdus_sent, send_errors (the rest is the queue's)
     counters: SendCounters,
     /// Bytes of the SDUs sent
@@ -735,11 +857,20 @@ pub struct IsoSender {
     stall: Option<String>,
     stall_reported: bool,
     /// Alignment: the last window's end, the CIS behind and in how many
-    /// windows in a row, whether a start or an underrun armed the check,
+    /// windows in a row, whether another correction is allowed,
     /// the windows still left out, the realignments of this stream
     last_align_ms: u32,
+    fast_realign: bool,
     align_suspect: Option<(u16, u8)>,
+    align_min_frames: u32,
+    /// CIS and minimum confirmed lag before the last correction.
+    align_previous: Option<(u16, u32)>,
     align_armed: bool,
+    align_in_line: u8,
+    /// Losses since the last confirmed in-line run, and clean windows
+    /// still showing a multi-frame lag after a correction.
+    align_late_base: u64,
+    unresolved_windows: u8,
     align_settle: u8,
     realigns: u32,
     /// The newest sequence number any CIS sent (expired SDUs are dropped
@@ -747,9 +878,14 @@ pub struct IsoSender {
     sent_through: Option<u16>,
     /// Standing queue: the windows in a row it was seen in, the windows
     /// still left out, the trims of this stream
+    last_trim_ms: u32,
     trim_windows: u8,
     trim_settle: u8,
     trims: u32,
+    trim_burst: u32,
+    drained_windows: u8,
+    trim_late_base: u64,
+    saturation: Saturation,
     /// A trim: the last sequence number left out on every CIS (those not
     /// made yet are left out as they come)
     trim_through: Option<u16>,
@@ -904,10 +1040,15 @@ impl IsoSender {
     }
 
     fn reset(&mut self, queue: SharedSduQueue, frame_us: u32) {
-        self.prefill = queue.lock().unwrap_or_else(|e| e.into_inner()).prefill();
+        self.prefill = {
+            let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.set_pacing_ppm(0);
+            q.prefill()
+        };
         self.queue = Some(queue);
         self.frame_us = frame_us.max(1);
         self.t0_ms = None;
+        self.pacing = Pacing::default();
         self.counters = SendCounters::default();
         self.bytes_sent = 0;
         self.queue_stats = QueueStats::default();
@@ -921,6 +1062,10 @@ impl IsoSender {
         self.stall_reported = false;
         self.align_suspect = None;
         self.align_armed = false;
+        self.align_in_line = 0;
+        self.align_late_base = 0;
+        self.unresolved_windows = 0;
+        self.align_previous = None;
         self.align_settle = 0;
         self.realigns = 0;
         self.sent_through = None;
@@ -928,6 +1073,10 @@ impl IsoSender {
         // The first window is the stream settling
         self.trim_settle = 1;
         self.trims = 0;
+        self.trim_burst = 0;
+        self.drained_windows = 0;
+        self.trim_late_base = 0;
+        self.saturation = Saturation::default();
         self.trim_through = None;
         self.quality_todo.clear();
         self.quality_reading = None;
@@ -939,9 +1088,13 @@ impl IsoSender {
     /// A start, an underrun or a sender held up past its lead: a CIS may
     /// have fallen a frame behind
     fn arm_alignment(&mut self) {
+        self.unresolved_windows = 0;
         self.align_armed = true;
+        self.align_in_line = 0;
+        self.align_previous = None;
         self.align_settle = 1;
         self.align_suspect = None;
+        self.pacing.rebase();
     }
 
     /// Broadcast stop, first step: a round that only some BIS got goes on
@@ -1469,6 +1622,8 @@ impl IsoSender {
         self.last_stats_ms = now;
         self.last_health_ms = now;
         self.last_align_ms = now;
+        self.last_trim_ms = now;
+        self.fast_realign = super::bap::fast_realign();
         self.arm_alignment();
         for c in &mut self.cis {
             c.progress_ms = now;
@@ -1480,6 +1635,10 @@ impl IsoSender {
     /// CIS, sending, the health checks, the timer for the next one
     fn tick(&mut self, out: &dyn IsoOut) {
         let now = out.time_ms();
+        let advance = self.pacing.advance(now);
+        if let Some(t0) = &mut self.t0_ms {
+            *t0 = t0.wrapping_sub_signed(advance);
+        }
         let t0 = *self.t0_ms.get_or_insert(now);
         let elapsed_ms = u64::from(now.wrapping_sub(t0));
         let frame = u64::from(self.frame_us);
@@ -1597,7 +1756,7 @@ impl IsoSender {
                     if c.in_flight.is_empty() {
                         c.progress_ms = now;
                     }
-                    c.in_flight.push_back(now);
+                    c.in_flight.push_back((now, p.seq));
                     c.window_peak = c.window_peak.max(c.in_flight.len());
                     c.sent += 1;
                     c.window_sent += 1;
@@ -1661,11 +1820,7 @@ impl IsoSender {
         } else if stalled > 0 && stalled < up && self.stall.is_none() {
             tracing::trace!("LE Audio: {stalled} of {up} CIS stalled, the others play on");
         }
-        if now.wrapping_sub(self.last_align_ms) >= ALIGN_WINDOW_MS {
-            self.last_align_ms = now;
-            self.check_alignment();
-            self.check_backlog();
-        }
+        self.check_windows(now, super::bap::fast_realign());
         if now.wrapping_sub(self.last_stats_ms) >= STATS_MS {
             self.last_stats_ms = now;
             self.refresh_queue_stats();
@@ -1677,6 +1832,7 @@ impl IsoSender {
             let secs = f64::from(since) / 1000.0;
             let depth = self.depth;
             let per_cis: Vec<String> = self.cis.iter_mut().map(|c| c.health(secs, depth)).collect();
+            self.update_pacing();
             let s = self.stats();
             tracing::info!(
                 "LE stream health: {} | {} silence set(s), {} underrun(s), {} jitter buffer overflow(s), {} send \
@@ -1700,17 +1856,74 @@ impl IsoSender {
         }
     }
 
+    fn update_pacing(&mut self) {
+        let mut low = u32::MAX;
+        let mut high = 0;
+        let mut count = 0;
+        for cis in self.cis.iter().filter(|c| c.alive) {
+            let Some(ms) = cis.pacing_median_ms else {
+                count = 0;
+                break;
+            };
+            low = low.min(ms);
+            high = high.max(ms);
+            count += 1;
+        }
+        // A one-sided delay belongs to the alignment check. Do not steer
+        // the common clock from a stalled or asymmetric pair.
+        let median = (count >= 2 && (high - low).saturating_mul(1000) < self.frame_us).then_some(low);
+        let floor = self.burst_number().max(lead_sets() as usize);
+        let old = self.pacing.ppm;
+        let ppm = self.pacing.update(median, self.frame_us, floor as u32);
+        if old != ppm {
+            if let Some(queue) = &self.queue {
+                queue.lock().unwrap_or_else(|e| e.into_inner()).set_pacing_ppm(ppm);
+            }
+            tracing::info!(
+                "LE Audio: CIS pacing {ppm} ppm (median {median:?} ms, held at {:?} ms)",
+                self.pacing.target_us.map(|us| us / 1000)
+            );
+        }
+    }
+
+    fn check_windows(&mut self, now: u32, fast: bool) {
+        if self.fast_realign != fast {
+            self.fast_realign = fast;
+            self.unresolved_windows = 0;
+            self.align_in_line = 0;
+            self.last_align_ms = now;
+            self.align_suspect = None;
+            for cis in &mut self.cis {
+                cis.align_ms.clear();
+                cis.align_late = cis.late;
+            }
+        }
+        let interval = if fast { FAST_ALIGN_WINDOW_MS } else { ALIGN_WINDOW_MS };
+        if now.wrapping_sub(self.last_align_ms) >= interval {
+            self.last_align_ms = now;
+            self.check_alignment();
+        }
+        if now.wrapping_sub(self.last_trim_ms) >= TRIM_WINDOW_MS {
+            self.last_trim_ms = now;
+            self.check_backlog();
+        }
+    }
+
     /// Alignment window over: a CIS a frame behind the earliest one in
     /// [`ALIGN_CONFIRM`] windows in a row gets one SDU left out
     fn check_alignment(&mut self) {
-        let lows: Vec<(usize, u32)> = self
+        // Every missing, lossy or out-of-line window breaks the run.
+        let in_line = std::mem::take(&mut self.align_in_line);
+        let unresolved = std::mem::take(&mut self.unresolved_windows);
+        let min_samples = if self.fast_realign { FAST_ALIGN_MIN_SAMPLES } else { ALIGN_MIN_SAMPLES };
+        let delays: Vec<_> = self
             .cis
             .iter_mut()
             .enumerate()
             .filter(|(_, c)| c.alive)
-            .filter_map(|(i, c)| c.take_align_low().map(|m| (i, m)))
+            .filter_map(|(i, c)| c.take_align_delays(min_samples).map(|(low, median)| (i, low, median)))
             .collect();
-        if lows.len() < 2 || !self.align_armed || self.realigns >= ALIGN_MAX || super::bap::realign_off() {
+        if delays.len() < 2 || super::bap::realign_off() {
             self.align_suspect = None;
             return;
         }
@@ -1721,28 +1934,84 @@ impl IsoSender {
         // In line, a CIS completes later than another by the difference of
         // their places in the CIG event: each low is taken from its place
         let frame_us = i64::from(self.frame_us);
-        let in_line: Vec<(usize, u32, i64)> = lows
-            .iter()
-            .map(|&(i, ms)| (i, ms, i64::from(ms) * 1000 - i64::from(self.anchor_offset_us(self.cis[i].handle))))
-            .collect();
-        let Some(&(_, earliest, first)) = in_line.iter().min_by_key(|&&(_, _, us)| us) else { return };
-        let Some(&(late, latest, last)) = in_line.iter().max_by_key(|&&(_, _, us)| us) else { return };
+        let adjusted = |i: usize, ms: u32| i64::from(ms) * 1000 - i64::from(self.anchor_offset_us(self.cis[i].handle));
+        let ordered = delays.iter().copied();
+        let Some((first, earliest, first_median)) = ordered.clone().min_by_key(|&(i, low, _)| adjusted(i, low)) else {
+            return;
+        };
+        let Some((late, latest, last_median)) = ordered.max_by_key(|&(i, low, _)| adjusted(i, low)) else {
+            return;
+        };
         let threshold_us = (frame_us * i64::from(ALIGN_THRESHOLD_PCT) / 100).max(1000);
         let handle = self.cis[late].handle;
-        let skew_us = last - first;
+        let skew_us = adjusted(late, latest) - adjusted(first, earliest);
+        let median_skew = adjusted(late, last_median) - adjusted(first, first_median);
         // A controller that reports the completions of all CIS together
         // shows no gap while in line, whatever their places: completions
         // that close together are left alone
         let together = i64::from(latest.abs_diff(earliest)) * 1000 < frame_us - threshold_us;
-        if skew_us < threshold_us || together {
+        if skew_us < frame_us / 2 || together {
+            if !self.fast_realign || median_skew.abs() < frame_us / 2 || together {
+                self.align_in_line = in_line.saturating_add(1);
+                if self.align_in_line >= ALIGN_CONFIRM {
+                    self.align_late_base = self.cis.iter().map(|c| c.late).sum();
+                    self.align_armed = true;
+                    self.align_previous = None;
+                }
+            }
+            self.align_suspect = None;
+            return;
+        }
+        let frames_behind = |us: i64| ((us + frame_us / 2) / frame_us) as u32;
+        let mut measured = frames_behind(skew_us);
+        if !self.align_armed {
+            let Some((_, confirmed)) = self.align_previous.filter(|&(previous, _)| previous == handle) else {
+                self.align_suspect = None;
+                return;
+            };
+            let remaining = confirmed.saturating_sub(u32::from(ALIGN_FRAMES_MAX));
+            if measured > remaining {
+                // The queue can grow during confirmation. Only skip as
+                // many additional frames as both percentiles support.
+                let common = skew_us.min(median_skew);
+                if common < i64::from(confirmed) * frame_us + threshold_us {
+                    // A partial correction can leave a stable offset even
+                    // when only one controller queue is full. Rebuild once
+                    // delivery is clean instead of repeatedly skipping audio.
+                    let losses = self.cis.iter().map(|c| c.late).sum::<u64>();
+                    if delays.len() == 2
+                        && common >= 0
+                        && frames_behind(common) >= u32::from(RESYNC_GAP_FRAMES)
+                        && losses.saturating_sub(self.align_late_base) >= RESYNC_MIN_LOSS
+                        && self.cis[late].skip == 0
+                    {
+                        self.unresolved_windows = unresolved.saturating_add(1);
+                        if self.unresolved_windows == ALIGN_CONFIRM {
+                            tracing::warn!("LE Audio: CIS 0x{handle:04X} still lags after correction ({common} us)");
+                        }
+                    }
+                    self.align_suspect = None;
+                    return;
+                }
+                measured = frames_behind(common);
+            }
+        }
+        // In a short window a few early completions can move p10 by a
+        // full frame. Require the middle of the distribution to agree.
+        if skew_us < threshold_us || (self.fast_realign && median_skew < frame_us / 2) {
             self.align_suspect = None;
             return;
         }
         // Whole frames behind (a CIS may hold more than one SDU too many)
-        let frames = ((skew_us + frame_us / 2) / frame_us).clamp(1, i64::from(ALIGN_FRAMES_MAX)) as u8;
         let windows = match self.align_suspect {
-            Some((h, n)) if h == handle => n + 1,
-            _ => 1,
+            Some((h, n)) if h == handle => {
+                self.align_min_frames = self.align_min_frames.min(measured);
+                n + 1
+            }
+            _ => {
+                self.align_min_frames = measured;
+                1
+            }
         };
         if windows < ALIGN_CONFIRM {
             tracing::debug!(
@@ -1755,18 +2024,18 @@ impl IsoSender {
         }
         self.align_suspect = None;
         self.align_armed = false;
+        let frames = self.align_min_frames.min(u32::from(ALIGN_FRAMES_MAX)) as u8;
+        self.align_previous = Some((handle, self.align_min_frames));
+        self.pacing.rebase();
         self.realigns += 1;
         self.cis[late].skip = frames;
         tracing::info!(
             "LE Audio: CIS 0x{handle:04X} plays {frames} frame(s) behind the others (completion {latest} vs \
              {earliest} ms, p{ALIGN_PERCENTILE}, {:.1} ms later than in line): {frames} SDU(s) left out to bring it \
-             in line ({} of {ALIGN_MAX})",
+             in line (correction #{})",
             skew_us as f64 / 1000.0,
             self.realigns
         );
-        if self.realigns == ALIGN_MAX {
-            tracing::warn!("LE Audio: CIS realigned {ALIGN_MAX} times: no further realignment in this stream");
-        }
     }
 
     /// Trim window over: when every CIS kept at least [`TRIM_MARGIN`] SDUs
@@ -1778,7 +2047,22 @@ impl IsoSender {
     fn check_backlog(&mut self) {
         let lows: Vec<Option<usize>> = self.cis.iter_mut().filter(|c| c.alive).map(|c| c.low.take()).collect();
         let busy = self.trim_through.is_some() || self.cis.iter().any(|c| c.alive && c.skip > 0);
-        let Some(low) = lows.iter().copied().min().flatten().filter(|_| !busy && self.trims < TRIM_MAX) else {
+        let sequences: Vec<_> = self.cis.iter_mut().filter(|c| c.alive).map(|c| c.completed_seq.take()).collect();
+        let late = self.cis.iter().map(|c| c.late).sum::<u64>();
+        let low = lows.iter().copied().min().flatten().filter(|_| !busy);
+        let keep = self.backlog_keep();
+        let saturated =
+            low.is_some_and(|n| n >= usize::from(self.depth.saturating_sub(1)) && backlog_trim(n, keep) > 0);
+        let exhausted = self.trim_burst >= TRIM_MAX;
+        let losses = late.saturating_sub(self.trim_late_base);
+        let new_loss = late != self.saturation.late;
+        self.saturation.observe(
+            late,
+            &sequences,
+            saturated && exhausted && self.trim_settle == 0 && losses >= RESYNC_MIN_LOSS && !super::bap::realign_off(),
+        );
+        let Some(low) = low else {
+            self.drained_windows = 0;
             self.trim_windows = 0;
             return;
         };
@@ -1786,36 +2070,61 @@ impl IsoSender {
             self.trim_settle -= 1;
             return;
         }
-        let keep = self.backlog_keep();
         let frames = backlog_trim(low, keep);
         if frames == 0 {
+            self.trim_windows = 0;
+            if lows.iter().flatten().any(|&n| backlog_trim(n, keep) != 0) {
+                self.drained_windows = 0;
+                return;
+            }
+            self.drained_windows = self.drained_windows.saturating_add(1);
+            if self.drained_windows >= TRIM_CONFIRM {
+                self.trim_burst = 0;
+                self.trim_late_base = late;
+            }
+            return;
+        }
+        self.drained_windows = 0;
+        if exhausted && (!saturated || losses == 0 || new_loss) {
             self.trim_windows = 0;
             return;
         }
         self.trim_windows += 1;
-        if self.trim_windows < TRIM_CONFIRM {
+        let required = if exhausted { SATURATED_WINDOWS } else { TRIM_CONFIRM };
+        if self.trim_windows < required {
             return;
+        }
+        // Give the session a full reporting interval to rebuild before
+        // falling back to a trim when automatic reconnect is unavailable.
+        if self.saturation.windows == SATURATED_WINDOWS {
+            return;
+        }
+        if exhausted {
+            self.trim_burst = 0;
+            self.trim_late_base = late;
         }
         self.trim_windows = 0;
         // The next window still sees the queue as it was
         self.trim_settle = 1;
         self.trims += 1;
-        // From the next SDU to go on any CIS: those waiting first, then the
-        // ones not made yet, by sequence number (the same SDUs everywhere)
+        self.trim_burst += 1;
+        self.pacing.rebase();
+        // Start at the newest queue head. Earlier SDUs may already have
+        // gone to a faster CIS and must still go to the slower one.
         let made = self.produced as u16;
         let next = self
             .cis
             .iter()
             .filter(|c| c.alive)
             .map(|c| c.pending.front().map_or(made, |p| p.seq))
-            .max_by_key(|&seq| made.wrapping_sub(seq))
+            .min_by_key(|&seq| made.wrapping_sub(seq))
             .unwrap_or(made);
         let through = next.wrapping_add(u16::from(frames) - 1);
         for c in self.cis.iter_mut().filter(|c| c.alive) {
-            while c.pending.front().is_some_and(|p| seq_not_after(p.seq, through)) {
-                if let Some(p) = c.pending.pop_front() {
-                    c.free.push(p.sdu);
-                }
+            let start = c.pending.partition_point(|p| !seq_not_after(next, p.seq));
+            let end = c.pending.partition_point(|p| seq_not_after(p.seq, through));
+            for p in c.pending.drain(start..end) {
+                c.free.push(p.sdu);
             }
         }
         self.trim_through = (!seq_not_after(through, made.wrapping_sub(1))).then_some(through);
@@ -1823,22 +2132,24 @@ impl IsoSender {
             "LE Audio: at least {low} SDUs stood in the controller or waited per CIS (the stream needs {keep}): \
              {frames} SDU(s) left out on every CIS, {} ms less delay ({} of {TRIM_MAX})",
             u32::from(frames) * self.frame_us / 1000,
-            self.trims
+            self.trim_burst
         );
     }
 
     /// SDUs a CIS needs in the controller: the lead, one ISO event's SDUs
     /// (its burst number) and one more
     fn backlog_keep(&self) -> usize {
-        let bn = self
-            .cis
+        lead_sets() as usize + self.burst_number() + 1
+    }
+
+    fn burst_number(&self) -> usize {
+        self.cis
             .iter()
             .filter_map(|c| self.links.iter().find(|l| l.cis_handle == c.handle))
             .map(|l| usize::from(l.bn_c_to_p))
             .max()
             .unwrap_or(1)
-            .max(1);
-        lead_sets() as usize + bn + 1
+            .max(1)
     }
 
     /// How long after the CIG event's start the events of the CIS `handle`
@@ -1871,6 +2182,7 @@ impl IsoSender {
             send_errors: c.send_errors,
             prefill: self.prefill as u32,
             late_sdus: self.cis.iter().map(|c| c.late).sum(),
+            cis_resync_needed: self.saturation.windows >= SATURATED_WINDOWS || self.unresolved_windows >= ALIGN_CONFIRM,
             cis_stalled: self.cis_stalled(),
             transport_latency_us: self
                 .cis_handles
@@ -2445,6 +2757,34 @@ mod tests {
     }
 
     #[test]
+    fn trimming_across_sequence_wrap_keeps_an_sdu_already_sent_elsewhere() {
+        let mut s = started_iso_sender();
+        for cis in &mut s.cis {
+            cis.pending.clear();
+        }
+        s.sent_through = Some(u16::MAX);
+        s.produced = 65_543;
+        let lockstep = s.lockstep();
+        let max = s.pending_max;
+        for seq in 0..=6 {
+            s.cis[0].give(seq, &[0xEE], 1000, 0, max, lockstep);
+        }
+        s.cis[1].give(u16::MAX, &[0xEE], 1000, 0, max, lockstep);
+        for seq in 0..=6 {
+            s.cis[1].give(seq, &[0xEE], 1000, 0, max, lockstep);
+        }
+        let keep = s.backlog_keep();
+        for cis in &mut s.cis {
+            cis.low = Some(keep + 3);
+        }
+        s.trim_settle = 0;
+        s.trim_windows = TRIM_CONFIRM - 1;
+        s.check_backlog();
+        let pending: Vec<Vec<u16>> = s.cis.iter().map(|cis| cis.pending.iter().map(|p| p.seq).collect()).collect();
+        assert_eq!(pending, [vec![3, 4, 5, 6], vec![u16::MAX, 3, 4, 5, 6]]);
+    }
+
+    #[test]
     fn a_short_queue_is_not_trimmed() {
         let (s, left_out) = run_placed([0, 0], [1, 1], false);
         assert_eq!((s.trims, left_out), (0, [0, 0]));
@@ -2460,6 +2800,75 @@ mod tests {
         assert_eq!(backlog_trim(10, 6), 4);
     }
 
+    fn backlog_test_window(s: &mut IsoSender, now: &mut u32, saturated: bool) {
+        let timestamp = *now;
+        let first_seq = timestamp as u16;
+        let low = if saturated { usize::from(s.depth - 1) } else { s.backlog_keep() };
+        for (cis, seq) in s.cis.iter_mut().zip([first_seq.wrapping_add(1), first_seq]) {
+            cis.in_flight.clear();
+            cis.in_flight.push_back((timestamp.wrapping_sub(1), seq));
+            cis.on_completed(1, timestamp);
+            cis.low = Some(low);
+        }
+        s.check_backlog();
+        if let Some(through) = s.trim_through.take() {
+            s.produced = u64::from(through.wrapping_add(1));
+        }
+        *now = (*now).wrapping_add(10);
+    }
+
+    fn backlog_trim_once(s: &mut IsoSender, now: &mut u32) {
+        let before = s.trims;
+        for _ in 0..=TRIM_CONFIRM {
+            backlog_test_window(s, now, true);
+            if s.trims > before {
+                break;
+            }
+        }
+        assert_eq!(s.trims, before + 1);
+    }
+
+    #[test]
+    fn backlog_trim_burst_rearms_after_drain_and_loss_gated_saturation() {
+        let mut s = started_iso_sender();
+        s.trim_settle = 0;
+        let mut now = 10;
+
+        for _ in 0..TRIM_MAX {
+            backlog_trim_once(&mut s, &mut now);
+        }
+        assert_eq!((s.trims, s.trim_burst), (TRIM_MAX, TRIM_MAX));
+
+        s.cis[0].late += RESYNC_MIN_LOSS;
+        let before = s.trims;
+        backlog_test_window(&mut s, &mut now, true);
+        assert_eq!(s.trims, before, "the loss window must not spend another trim");
+        for windows in 1..SATURATED_WINDOWS {
+            backlog_test_window(&mut s, &mut now, true);
+            assert_eq!(s.trims, before, "only {windows} clean saturated windows seen");
+        }
+        backlog_test_window(&mut s, &mut now, true);
+        assert_eq!((s.trims, s.trim_burst), (before + 1, 1));
+
+        for _ in 0..TRIM_MAX - 1 {
+            backlog_trim_once(&mut s, &mut now);
+        }
+        assert_eq!((s.trims, s.trim_burst), (TRIM_MAX * 2, TRIM_MAX));
+        for _ in 0..SATURATED_WINDOWS + 1 {
+            backlog_test_window(&mut s, &mut now, true);
+        }
+        assert_eq!(s.trims, TRIM_MAX * 2, "no further loss means no repeated trims");
+
+        for _ in 0..=TRIM_CONFIRM {
+            backlog_test_window(&mut s, &mut now, false);
+        }
+        assert_eq!(s.trim_burst, 0, "a drained backlog starts a new trim burst");
+        for _ in 0..TRIM_MAX {
+            backlog_trim_once(&mut s, &mut now);
+        }
+        assert_eq!((s.trims, s.trim_burst), (TRIM_MAX * 3, TRIM_MAX));
+    }
+
     #[test]
     fn a_cis_a_frame_behind_is_brought_in_line_once() {
         let (s, _, right) = run_skewed(10_000);
@@ -2468,7 +2877,8 @@ mod tests {
         assert_eq!(s.realigns, 1);
         let gaps: Vec<u16> = right.windows(2).filter(|w| w[1] != w[0] + 1).map(|w| w[1]).collect();
         assert_eq!(gaps.len(), 1, "{gaps:?}");
-        assert!((790..=810).contains(&gaps[0]), "{gaps:?}");
+        let correction = if super::super::bap::fast_realign() { 190..=210 } else { 790..=810 };
+        assert!(correction.contains(&gaps[0]), "{gaps:?}");
     }
 
     #[test]
@@ -2532,19 +2942,383 @@ mod tests {
     }
 
     #[test]
-    fn a_realignment_waits_for_the_next_underrun() {
-        let (mut s, _, _) = run_skewed(10_000);
-        assert_eq!(s.realigns, 1);
-        assert!(!s.align_armed);
-        s.arm_alignment();
-        assert!(s.align_armed && s.align_settle == 1);
+    fn recurring_skew_is_corrected_without_an_encoder_underrun() {
+        for frame_us in [7_500, 10_000] {
+            let out = Fake::default();
+            let mut s = IsoSender::new(Arc::default());
+            s.start(&out, &[0x60, 0x61], queue(2), frame_us, 8, 100);
+            let window = |s: &mut IsoSender, delays: [u32; 2]| {
+                for (cis, delay) in s.cis.iter_mut().zip(delays) {
+                    cis.align_ms.resize(ALIGN_MIN_SAMPLES, delay);
+                }
+                s.check_alignment();
+            };
+            window(&mut s, [10, 10]);
+            for n in 1..=6 {
+                let late = n % 2;
+                let mut delays = [10, 10];
+                delays[late] += frame_us.div_ceil(1000);
+                for _ in 0..ALIGN_CONFIRM {
+                    window(&mut s, delays);
+                }
+                assert_eq!(s.realigns, n as u32);
+                assert_eq!(s.cis[late].skip, 1);
+                assert_eq!(s.cis[1 - late].skip, 0);
+                s.cis[late].skip = 0;
+                // A single dip just below the trigger isn't a recovery.
+                let mut jitter = delays;
+                jitter[late] = 10 + frame_us * ALIGN_THRESHOLD_PCT / 100_000 - 1;
+                window(&mut s, jitter);
+                for _ in 0..ALIGN_CONFIRM {
+                    window(&mut s, delays);
+                }
+                assert_eq!(s.realigns, n as u32);
+                for _ in 0..ALIGN_CONFIRM {
+                    window(&mut s, [10, 10]);
+                }
+            }
+        }
+    }
+
+    fn started_iso_sender() -> IsoSender {
+        let out = Fake::default();
+        let mut s = IsoSender::new(Arc::default());
+        s.start(&out, &[0x60, 0x61], queue(2), 10_000, 8, 100);
+        s
+    }
+
+    fn fill_align_samples(s: &mut IsoSender, delays: [u32; 2], count: usize) {
+        for (cis, delay) in s.cis.iter_mut().zip(delays) {
+            cis.align_ms.resize(count, delay);
+        }
+    }
+
+    #[test]
+    fn fast_alignment_uses_short_windows_and_keeps_backlog_checks_on_their_own_cadence() {
+        let mut s = started_iso_sender();
+        s.check_windows(0, true);
+        for (now, confirmations) in [(499, 0), (500, 0), (1000, 1), (1500, 2)] {
+            if now != 500 {
+                fill_align_samples(&mut s, [10, 20], FAST_ALIGN_MIN_SAMPLES);
+            }
+            s.check_windows(now, true);
+            let expected = (confirmations > 0).then_some((0x61, confirmations));
+            assert_eq!(s.align_suspect, expected);
+            if now == 500 {
+                assert_eq!(s.align_settle, 0);
+            }
+        }
+        assert_eq!((s.last_align_ms, s.last_trim_ms), (1500, 0));
+        fill_align_samples(&mut s, [10, 20], FAST_ALIGN_MIN_SAMPLES);
+        s.check_windows(2000, true);
+        assert_eq!((s.realigns, s.cis[1].skip, s.last_trim_ms), (1, 1, 2000));
+    }
+
+    #[test]
+    fn switching_alignment_mode_clears_partial_confirmation_and_samples() {
+        let mut s = started_iso_sender();
+        s.check_windows(0, true);
+        fill_align_samples(&mut s, [10, 20], FAST_ALIGN_MIN_SAMPLES);
+        s.check_windows(500, true);
+        fill_align_samples(&mut s, [10, 20], FAST_ALIGN_MIN_SAMPLES);
+        s.check_windows(1000, true);
+        assert_eq!(s.align_suspect, Some((0x61, 1)));
+        s.cis[0].align_ms.push(11);
+        s.cis[1].align_ms.push(21);
+        s.check_windows(1100, false);
+        assert_eq!((s.last_align_ms, s.align_suspect), (1100, None));
+        assert!(s.cis.iter().all(|cis| cis.align_ms.is_empty()));
+
+        fill_align_samples(&mut s, [10, 20], ALIGN_MIN_SAMPLES - 1);
+        s.check_windows(3099, false);
+        assert_eq!(s.last_align_ms, 1100);
+        s.check_windows(3100, false);
+        assert_eq!((s.last_align_ms, s.align_suspect), (3100, None));
+        for (now, confirmations) in [(5100, 1), (7100, 2), (9100, 3)] {
+            fill_align_samples(&mut s, [10, 20], ALIGN_MIN_SAMPLES);
+            s.check_windows(now, false);
+            if confirmations < 3 {
+                assert_eq!(s.align_suspect, Some((0x61, confirmations)));
+                assert_eq!(s.realigns, 0);
+            }
+        }
+        assert_eq!((s.realigns, s.cis[1].skip), (1, 1));
+    }
+
+    #[test]
+    fn a_late_sdu_clears_alignment_confirmation() {
+        let mut s = started_iso_sender();
+        let window = |s: &mut IsoSender, delays| {
+            fill_align_samples(s, delays, ALIGN_MIN_SAMPLES);
+            s.check_alignment();
+        };
+        window(&mut s, [10, 10]);
+        window(&mut s, [10, 10]);
+        for confirmations in 1..=2 {
+            window(&mut s, [10, 20]);
+            assert_eq!(s.align_suspect, Some((0x61, confirmations)));
+        }
+        s.cis[1].late += 1;
+        window(&mut s, [10, 20]);
+        assert_eq!(s.align_suspect, None);
+        for confirmations in 1..=2 {
+            window(&mut s, [10, 20]);
+            assert_eq!(s.align_suspect, Some((0x61, confirmations)));
+            assert_eq!(s.realigns, 0);
+        }
+        window(&mut s, [10, 20]);
+        assert_eq!((s.realigns, s.cis[1].skip), (1, 1));
+    }
+
+    #[test]
+    fn fast_alignment_ignores_a_p10_skew_without_median_skew() {
+        let mut s = started_iso_sender();
+        s.check_windows(0, true);
+        s.align_settle = 0;
+        for _ in 0..ALIGN_CONFIRM {
+            fill_align_samples(&mut s, [20, 20], FAST_ALIGN_MIN_SAMPLES);
+            s.cis[1].align_ms[..3].fill(10);
+            s.check_alignment();
+        }
+        assert_eq!((s.realigns, s.cis[0].skip, s.cis[1].skip), (0, 0, 0));
+    }
+
+    #[test]
+    fn fast_alignment_uses_the_minimum_confirmed_skew() {
+        let mut s = started_iso_sender();
+        s.check_windows(0, true);
+        s.align_settle = 0;
+        for delays in [[20, 10], [20, 10], [50, 10]] {
+            fill_align_samples(&mut s, delays, FAST_ALIGN_MIN_SAMPLES);
+            s.check_alignment();
+        }
+        assert_eq!((s.realigns, s.cis[0].skip, s.cis[1].skip), (1, 1, 0));
+    }
+
+    #[test]
+    fn alignment_tracks_a_larger_skew_once_in_fast_and_normal_modes() {
+        for fast in [true, false] {
+            let mut s = started_iso_sender();
+            s.check_windows(0, fast);
+            s.align_settle = 0;
+            let samples = if fast { FAST_ALIGN_MIN_SAMPLES } else { ALIGN_MIN_SAMPLES };
+            let window = |s: &mut IsoSender, delays| {
+                fill_align_samples(s, delays, samples);
+                s.check_alignment();
+            };
+            // Relative skew: 10, 10, then 33 ms; confirm the minimum.
+            for late_ms in [20, 20, 43] {
+                window(&mut s, [10, late_ms]);
+            }
+            assert_eq!((s.cis[1].skip, s.realigns), (1, 1));
+
+            s.cis[1].skip = 0;
+            // The same CIS is now 28 ms behind, so the next correction is 3 frames.
+            for _ in 0..ALIGN_CONFIRM {
+                window(&mut s, [10, 38]);
+            }
+            assert_eq!((s.cis[1].skip, s.realigns), (3, 2));
+            for _ in 0..9 {
+                s.cis[1].skip = 0;
+                window(&mut s, [10, 38]);
+                assert_eq!(s.cis[1].skip, 0);
+            }
+            assert_eq!(s.realigns, 2);
+        }
+    }
+
+    #[test]
+    fn alignment_reenables_only_after_three_consecutive_in_line_windows() {
+        for fast in [true, false] {
+            let mut s = started_iso_sender();
+            s.check_windows(0, fast);
+            s.align_settle = 0;
+            let samples = if fast { FAST_ALIGN_MIN_SAMPLES } else { ALIGN_MIN_SAMPLES };
+            let skewed = |s: &mut IsoSender| {
+                fill_align_samples(s, [10, 20], samples);
+                s.check_alignment();
+            };
+            let in_line = |s: &mut IsoSender| {
+                fill_align_samples(s, [10, 10], samples);
+                s.check_alignment();
+            };
+            for _ in 0..ALIGN_CONFIRM {
+                skewed(&mut s);
+            }
+            assert_eq!((s.cis[1].skip, s.realigns), (1, 1));
+            for _ in 0..9 {
+                s.cis[1].skip = 0;
+                skewed(&mut s);
+                assert_eq!(s.cis[1].skip, 0);
+            }
+            s.cis[1].skip = 0;
+            for count in 1..=2 {
+                in_line(&mut s);
+                assert!(!s.align_armed);
+                assert_eq!(s.align_in_line, count);
+            }
+            for _ in 0..ALIGN_CONFIRM {
+                skewed(&mut s);
+                assert_eq!(s.cis[1].skip, 0);
+                assert_eq!(s.realigns, 1);
+            }
+            for count in 1..=ALIGN_CONFIRM {
+                in_line(&mut s);
+                assert_eq!(s.align_armed, count == ALIGN_CONFIRM);
+            }
+            for _ in 0..ALIGN_CONFIRM {
+                skewed(&mut s);
+            }
+            assert_eq!((s.cis[1].skip, s.realigns), (1, 2));
+        }
+    }
+
+    #[test]
+    fn a_loss_window_interrupts_alignment_reenable_confirmation() {
+        for fast in [true, false] {
+            let mut s = started_iso_sender();
+            s.check_windows(0, fast);
+            s.align_settle = 0;
+            let samples = if fast { FAST_ALIGN_MIN_SAMPLES } else { ALIGN_MIN_SAMPLES };
+            let window = |s: &mut IsoSender, delays| {
+                fill_align_samples(s, delays, samples);
+                s.check_alignment();
+            };
+            for _ in 0..ALIGN_CONFIRM {
+                window(&mut s, [10, 20]);
+            }
+            assert_eq!((s.cis[1].skip, s.realigns), (1, 1));
+            s.cis[1].skip = 0;
+
+            for _ in 0..2 {
+                window(&mut s, [10, 10]);
+            }
+            assert_eq!((s.align_in_line, s.align_armed), (2, false));
+            s.cis[1].late += 1;
+            window(&mut s, [10, 10]);
+            assert_eq!((s.align_in_line, s.align_armed), (0, false));
+            for count in 1..=2 {
+                window(&mut s, [10, 10]);
+                assert_eq!(s.align_in_line, count);
+                assert!(!s.align_armed);
+            }
+            window(&mut s, [10, 10]);
+            assert!(s.align_armed);
+            for _ in 0..ALIGN_CONFIRM {
+                window(&mut s, [10, 20]);
+            }
+            assert_eq!((s.cis[1].skip, s.realigns), (1, 2));
+        }
+    }
+
+    #[test]
+    fn alignment_follow_up_requires_three_good_windows_and_both_percentiles() {
+        for fast in [true, false] {
+            let mut s = started_iso_sender();
+            s.check_windows(0, fast);
+            s.align_settle = 0;
+            let samples = if fast { FAST_ALIGN_MIN_SAMPLES } else { ALIGN_MIN_SAMPLES };
+            let window = |s: &mut IsoSender, p10: [u32; 2], p50: [u32; 2]| {
+                fill_align_samples(s, p50, samples);
+                let lows = samples * ALIGN_PERCENTILE / 100 + 1;
+                for (cis, low) in s.cis.iter_mut().zip(p10) {
+                    cis.align_ms[..lows].fill(low);
+                }
+                s.check_alignment();
+            };
+
+            for _ in 0..ALIGN_CONFIRM {
+                window(&mut s, [10, 20], [30, 40]);
+            }
+            assert_eq!((s.cis[1].skip, s.realigns), (1, 1));
+            s.cis[1].skip = 0;
+
+            // The p10 skew is 28 ms, but the medians differ by only 10 ms.
+            window(&mut s, [10, 38], [30, 40]);
+            assert_eq!((s.cis[1].skip, s.align_suspect), (0, None));
+            for confirmations in 1..=2 {
+                window(&mut s, [10, 38], [30, 50]);
+                assert_eq!(s.align_suspect, Some((0x61, confirmations)));
+            }
+            window(&mut s, [10, 38], [30, 40]);
+            assert_eq!(s.align_suspect, None);
+
+            for confirmations in 1..=2 {
+                window(&mut s, [10, 38], [30, 50]);
+                assert_eq!(s.align_suspect, Some((0x61, confirmations)));
+                assert_eq!(s.realigns, 1);
+            }
+            window(&mut s, [10, 38], [30, 50]);
+            assert_eq!((s.cis[1].skip, s.realigns), (2, 2));
+        }
+    }
+
+    #[test]
+    fn fast_alignment_finishes_a_capped_correction_from_the_residual_skew() {
+        let mut s = started_iso_sender();
+        s.check_windows(0, true);
+        s.align_settle = 0;
+        for _ in 0..ALIGN_CONFIRM {
+            fill_align_samples(&mut s, [50, 10], FAST_ALIGN_MIN_SAMPLES);
+            s.check_alignment();
+        }
+        assert_eq!(s.cis[0].skip, 3);
+        s.cis[0].skip = 0;
+        for _ in 0..ALIGN_CONFIRM {
+            fill_align_samples(&mut s, [20, 10], FAST_ALIGN_MIN_SAMPLES);
+            s.check_alignment();
+        }
+        assert_eq!(s.cis[0].skip, 1);
+    }
+
+    #[test]
+    fn fast_alignment_reports_resync_after_three_clean_multiframe_lag_windows() {
+        let mut s = started_iso_sender();
+        s.check_windows(0, true);
+        s.align_settle = 0;
+        s.cis[0].late = 56;
+        s.cis[1].late = 49;
+
+        fill_align_samples(&mut s, [10, 48], FAST_ALIGN_MIN_SAMPLES);
+        s.check_alignment();
+        assert!(!s.stats().cis_resync_needed);
+        for _ in 0..ALIGN_CONFIRM {
+            fill_align_samples(&mut s, [10, 48], FAST_ALIGN_MIN_SAMPLES);
+            s.check_alignment();
+        }
+        assert_eq!((s.realigns, s.cis[1].skip), (1, 3));
+        s.cis[1].skip = 0;
+
+        for window in 1..=ALIGN_CONFIRM {
+            fill_align_samples(&mut s, [10, 40], FAST_ALIGN_MIN_SAMPLES);
+            s.check_alignment();
+            assert_eq!(s.stats().cis_resync_needed, window == ALIGN_CONFIRM);
+            assert_eq!(s.cis[1].skip, 0);
+        }
+
+        let mut one_frame = started_iso_sender();
+        one_frame.check_windows(0, true);
+        one_frame.align_settle = 0;
+        for _ in 0..ALIGN_CONFIRM {
+            fill_align_samples(&mut one_frame, [10, 20], FAST_ALIGN_MIN_SAMPLES);
+            one_frame.check_alignment();
+        }
+        assert_eq!(one_frame.cis[1].skip, 1);
+        one_frame.cis[1].skip = 0;
+        for _ in 0..ALIGN_CONFIRM {
+            fill_align_samples(&mut one_frame, [10, 20], FAST_ALIGN_MIN_SAMPLES);
+            one_frame.check_alignment();
+            assert!(!one_frame.stats().cis_resync_needed);
+            assert_eq!(one_frame.cis[1].skip, 0);
+        }
     }
 
     #[test]
     fn a_sender_held_up_past_its_lead_checks_the_alignment_again() {
         // Issue #841: realigned once, then the run loop is held up
         let (mut s, out, _) = run_skewed(10_000);
-        assert!(!s.align_armed);
+        assert_eq!(s.realigns, 1);
+        s.align_armed = false;
         // A timer a few ms late: the lead covers it
         at(&mut s, &out, 10_015);
         assert!(!s.align_armed);
@@ -2644,7 +3418,7 @@ mod tests {
             out.now.set(t);
             let held = t >= stall_from && stall.is_none_or(|d| t < stall_from + d);
             if !held {
-                let n = s.cis[0].in_flight.iter().filter(|&&at| t.wrapping_sub(at) >= 15).count();
+                let n = s.cis[0].in_flight.iter().filter(|&&(at, _)| t.wrapping_sub(at) >= 15).count();
                 if n > 0 {
                     s.on_hci_event(&out, &completed(0x60, n as u16));
                 }
@@ -2830,11 +3604,55 @@ mod tests {
         assert_eq!(s.stats().cis_stalled, 0);
     }
 
+    fn pacing_ppm_for(reports: &[[Option<u32>; 2]]) -> i32 {
+        let out = Fake::default();
+        let q = queue(2);
+        let mut s = IsoSender::new(Arc::default());
+        s.start(&out, &[0x60, 0x61], q.clone(), 10_000, 8, 100);
+        assert!(s.active);
+        // The report with the start in it is left out
+        assert_eq!(s.pacing.settle, 1);
+        s.update_pacing();
+        for medians in reports {
+            for (cis, median) in s.cis.iter_mut().zip(medians) {
+                cis.pacing_median_ms = *median;
+            }
+            s.update_pacing();
+        }
+        q.lock().unwrap().pacing_ppm()
+    }
+
+    #[test]
+    fn pacing_is_shared_only_when_active_cis_delays_agree() {
+        // Less than the lead in the controller: filled up
+        assert!(pacing_ppm_for(&[[Some(10), Some(10)]]) > 0);
+        // The stream's own delay is held, whatever it is
+        assert_eq!(pacing_ppm_for(&[[Some(40), Some(40)]]), 0);
+        assert!(pacing_ppm_for(&[[Some(40), Some(40)], [Some(50), Some(50)]]) < 0);
+        assert!(pacing_ppm_for(&[[Some(40), Some(40)], [Some(30), Some(30)]]) > 0);
+        assert_eq!(pacing_ppm_for(&[[Some(10), Some(30)]]), 0);
+        assert_eq!(pacing_ppm_for(&[[Some(10), None]]), 0);
+    }
+
+    #[test]
+    fn pacing_takes_the_delay_to_hold_again_after_a_trim_or_a_realignment() {
+        let mut pacing = Pacing::default();
+        assert_eq!(pacing.update(Some(60), 10_000, 2), 0);
+        assert!(pacing.update(Some(50), 10_000, 2) > 0);
+        // 30 ms trimmed: the report with the trim in it is left out, the
+        // next one's delay is the one held from then on
+        pacing.rebase();
+        assert_eq!(pacing.update(Some(45), 10_000, 2), 0);
+        assert_eq!(pacing.update(Some(30), 10_000, 2), 0);
+        assert_eq!(pacing.update(Some(31), 10_000, 2), 0);
+        assert!(pacing.update(Some(40), 10_000, 2) < 0);
+    }
+
     #[test]
     fn health_line_and_completion_delays() {
         let mut c = CisOut::new(0x60, 0);
         for t in 0..10 {
-            c.in_flight.push_back(t * 10);
+            c.in_flight.push_back((t * 10, t as u16));
             c.window_sent += 1;
         }
         c.window_peak = 10;
@@ -2853,6 +3671,20 @@ mod tests {
         assert_eq!(depth_limit_for(false, 6), QUEUE_DEPTH);
         assert_eq!(depth_limit_for(true, 0), MEDIATEK_QUEUE_DEPTH);
         assert_eq!(depth_limit_for(true, 2), 2);
+    }
+
+    /// Issue #828: a MediaTek controller queues 12 SDUs per CIS, the sender
+    /// hands over 2 ahead; the prefill held 100 ms more than it needed
+    #[test]
+    fn cis_prefill_follows_the_lead_not_the_controller_queue() {
+        assert_eq!(prefill_base(MEDIATEK_QUEUE_DEPTH, LEAD_SETS), 2);
+        assert_eq!(prefill_base(QUEUE_DEPTH, LEAD_SETS), QUEUE_DEPTH.min(2));
+        // Developer > Debug's "Frames sent ahead"
+        assert_eq!(prefill_base(MEDIATEK_QUEUE_DEPTH, 4), 4);
+        assert_eq!(prefill_base(MEDIATEK_QUEUE_DEPTH, 1), 1);
+        // Fewer ISO buffers than the lead, or none
+        assert_eq!(prefill_base(1, LEAD_SETS), 1);
+        assert_eq!(prefill_base(0, LEAD_SETS), 1);
     }
 
     #[test]
@@ -2975,6 +3807,66 @@ mod tests {
     }
 
     #[test]
+    fn pacing_tracks_small_clock_drift_without_losing_the_target_buffer() {
+        for drift in [-58.0, 58.0] {
+            let mut pacing = Pacing::default();
+            let mut delay_ms: f64 = 30.0;
+            let mut minimum = delay_ms;
+            for step in 1..=360 {
+                let ppm = pacing.update(Some(delay_ms.round() as u32), 10_000, 3);
+                delay_ms += (f64::from(ppm) - drift) * 0.01;
+                minimum = minimum.min(delay_ms);
+                assert!(ppm.abs() <= 200, "{drift} ppm drift, command {ppm}");
+                assert!((delay_ms - 30.0).abs() <= 10.0, "{drift} ppm drift, step {step}, delay {delay_ms}");
+            }
+            assert!(minimum >= 15.0, "{drift} ppm drift, minimum delay {minimum}");
+        }
+    }
+
+    #[test]
+    fn pacing_keeps_a_short_controller_delay_from_drifting_into_a_slip() {
+        // Issue #841 (Intel AX211, WF-1000XM6): both CIS completed 5-7 ms
+        // after the send, and that fell by about 1 ms a minute (14 ppm).
+        // Near 3 ms one CIS slipped a frame and the other only a minute
+        // or two later: the earbuds were a frame apart in between.
+        let mut pacing = Pacing::default();
+        let mut delay_ms: f64 = 6.0;
+        let mut minimum = delay_ms;
+        // Six hours of ten-second reports, the lead and BN 1 as floor
+        for step in 1..=2160 {
+            let ppm = pacing.update(Some(delay_ms.round() as u32), 10_000, 2);
+            delay_ms += (f64::from(ppm) - 14.0) * 0.01;
+            minimum = minimum.min(delay_ms);
+            if step > 12 {
+                assert!(delay_ms >= 14.0, "step {step}, delay {delay_ms}");
+            }
+        }
+        assert!(minimum >= 5.5, "minimum delay {minimum}");
+    }
+
+    #[test]
+    fn pacing_invalid_sample_resets_the_adjustment() {
+        let mut pacing = Pacing::default();
+        assert_ne!(pacing.update(Some(10), 10_000, 3), 0);
+        assert_eq!(pacing.update(None, 10_000, 3), 0);
+    }
+
+    #[test]
+    fn pacing_phase_advance_accumulates_across_clock_wrap() {
+        let mut pacing = Pacing::default();
+        let ppm = pacing.update(Some(10), 10_000, 3);
+        let start = u32::MAX - 5_000;
+        let mut now = start;
+        let mut total = pacing.advance(now);
+        for _ in 0..1000 {
+            now = now.wrapping_add(10);
+            total += pacing.advance(now);
+        }
+        assert!(now < start, "the run should cross u32 clock wrap");
+        assert_eq!(total, ppm / 100);
+    }
+
+    #[test]
     fn a_few_slow_seconds_between_full_rate_ones_are_not_reported() {
         let out = Fake::default();
         let mut s = IsoSender::new(Arc::default());
@@ -2992,5 +3884,74 @@ mod tests {
             }
         }
         s.stop(&out);
+    }
+
+    fn saturated_backlog_window(s: &mut IsoSender, sequences: Option<[u16; 2]>, now: u32) {
+        if let Some(sequences) = sequences {
+            for (cis, seq) in s.cis.iter_mut().zip(sequences) {
+                cis.in_flight.push_back((now.wrapping_sub(1), seq));
+                cis.on_completed(1, now);
+                assert_eq!(cis.completed_seq, Some(seq));
+            }
+        }
+        for cis in &mut s.cis {
+            cis.low = Some(20);
+        }
+        s.check_backlog();
+        assert!(s.cis.iter().all(|cis| cis.completed_seq.is_none()));
+    }
+
+    fn saturated_sender(late: u64) -> IsoSender {
+        let mut s = started_iso_sender();
+        s.trim_burst = TRIM_MAX;
+        s.trim_settle = 0;
+        for cis in &mut s.cis {
+            cis.in_flight.clear();
+            cis.completed_seq = None;
+        }
+        s.cis[0].late = late;
+        saturated_backlog_window(&mut s, None, 1);
+        assert_eq!(s.saturation.late, late);
+        s
+    }
+
+    #[test]
+    fn saturated_backlog_resync_needs_three_fresh_same_direction_windows_across_wrap() {
+        let mut s = saturated_sender(60);
+        for (now, sequences) in [(10, [u16::MAX, u16::MAX - 3]), (20, [0, u16::MAX - 2]), (30, [1, u16::MAX - 1])] {
+            saturated_backlog_window(&mut s, Some(sequences), now);
+            assert_eq!(s.stats().cis_resync_needed, now == 30);
+        }
+    }
+
+    #[test]
+    fn saturated_backlog_resync_resets_on_direction_change_or_missing_completions() {
+        let mut changed = saturated_sender(60);
+        saturated_backlog_window(&mut changed, Some([103, 100]), 10);
+        saturated_backlog_window(&mut changed, Some([104, 101]), 20);
+        saturated_backlog_window(&mut changed, Some([100, 103]), 30);
+        assert!(!changed.stats().cis_resync_needed);
+
+        let mut missing = saturated_sender(60);
+        saturated_backlog_window(&mut missing, Some([103, 100]), 10);
+        saturated_backlog_window(&mut missing, Some([104, 101]), 20);
+        saturated_backlog_window(&mut missing, None, 30);
+        saturated_backlog_window(&mut missing, Some([106, 103]), 40);
+        assert!(!missing.stats().cis_resync_needed);
+    }
+
+    #[test]
+    fn saturated_backlog_resync_requires_a_multiframe_gap_and_prior_loss() {
+        let mut one_frame = saturated_sender(60);
+        for now in [10, 20, 30] {
+            saturated_backlog_window(&mut one_frame, Some([now as u16 + 1, now as u16]), now);
+        }
+        assert!(!one_frame.stats().cis_resync_needed);
+
+        let mut no_loss = saturated_sender(0);
+        for (now, sequences) in [(10, [103, 100]), (20, [104, 101]), (30, [105, 102])] {
+            saturated_backlog_window(&mut no_loss, Some(sequences), now);
+        }
+        assert!(!no_loss.stats().cis_resync_needed);
     }
 }

@@ -22,7 +22,7 @@ use le_audio::sdu_queue::{SduQueue, SduSet};
 use super::core::{ConnectOptions, ConnectResult, LeCtx, LeDone, LeLinkParams};
 use super::gatt_client::GattService;
 use super::iso_recv::{LeRxHandle, LeRxStats, LeRxStream, RX_RING_SDUS};
-use super::iso_send::queue_depth;
+use super::iso_send::{cis_prefill_base, queue_depth};
 use super::{
     HearingAidAdvert, LeAddr, LeDeviceId, LeDeviceInfo, LeReconfigureError, LeScanResult, LeSduSink, LeStreamRequest,
     LeStreamStarted, LeStreamStats, LeStreamStatus,
@@ -46,6 +46,8 @@ pub const LE_NO_ANSWER: u8 = 0xFF;
 /// Waits look at the cancel this often
 const POLL: Duration = Duration::from_millis(50);
 const FIND_POLL: Duration = Duration::from_millis(100);
+/// [`BtHost::le_find_any_avoiding`]: how long another address is waited for
+const AVOID_FOR: Duration = Duration::from_secs(2);
 /// [`BtHost::le_scan_start`]: 30 ms of every 60 ms (0.625 ms units)
 const SHARED_SCAN_INTERVAL: u16 = 0x0060;
 const SHARED_SCAN_WINDOW: u16 = 0x0030;
@@ -158,7 +160,20 @@ impl BtHost {
     /// its index in `addrs` and what was found. None on timeout / cancel or
     /// when `addrs` is empty.
     pub fn le_find_any(&self, addrs: &[[u8; 6]], timeout: Duration) -> Option<(usize, LeScanResult)> {
-        self.find_any(addrs, timeout, false, None)
+        self.find_any(addrs, timeout, false, None, &[])
+    }
+
+    /// [`BtHost::le_find_any`] after a connection got no answer: for the
+    /// first [`AVOID_FOR`], only an advertiser at another address than
+    /// `avoid` counts (another advertising set of the device, or the other
+    /// earbud). After that the addresses of `avoid` count again.
+    pub fn le_find_any_avoiding(
+        &self,
+        addrs: &[[u8; 6]],
+        avoid: &[[u8; 6]],
+        timeout: Duration,
+    ) -> Option<(usize, LeScanResult)> {
+        self.find_any(addrs, timeout, false, None, avoid)
     }
 
     /// [`BtHost::le_find`] for a hearing aid: also found by what it
@@ -170,7 +185,7 @@ impl BtHost {
         advert: Option<HearingAidAdvert>,
         timeout: Duration,
     ) -> Option<LeScanResult> {
-        self.find_any(&[addr], timeout, false, advert).map(|(_, r)| r)
+        self.find_any(&[addr], timeout, false, advert, &[]).map(|(_, r)| r)
     }
 
     /// [`BtHost::le_find_any`] with a scan that leaves the radio to a
@@ -178,7 +193,7 @@ impl BtHost {
     /// 200 ms, [`QUIET_SCAN_INTERVAL`](super::core::QUIET_SCAN_INTERVAL)): the other earbud of a set looked for while
     /// one plays
     pub fn le_find_any_quietly(&self, addrs: &[[u8; 6]], timeout: Duration) -> Option<(usize, LeScanResult)> {
-        self.find_any(addrs, timeout, true, None)
+        self.find_any(addrs, timeout, true, None, &[])
     }
 
     fn find_any(
@@ -187,6 +202,7 @@ impl BtHost {
         timeout: Duration,
         quiet: bool,
         advert: Option<HearingAidAdvert>,
+        avoid: &[[u8; 6]],
     ) -> Option<(usize, LeScanResult)> {
         if !self.le_links_ready() || addrs.is_empty() {
             return None;
@@ -195,25 +211,32 @@ impl BtHost {
         let wants: Vec<LeAddr> = addrs.iter().map(|&addr| LeAddr { addr, addr_type: LeAddr::RANDOM }).collect();
         let w = wants.clone();
         self.le_run(RUN_TIMEOUT, move |ctx| ctx.start_find(&w, quiet));
-        let end = Instant::now() + timeout;
+        let start = Instant::now();
+        let end = start + timeout;
         let mut found = None;
         let shown = wants.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
         tracing::debug!("LE Audio: find {shown} for {} ms", timeout.as_millis());
         while found.is_none() && Instant::now() < end && !self.le_cancelled() {
             std::thread::sleep(FIND_POLL);
             let w = wants.clone();
+            let avoid = if start.elapsed() < AVOID_FOR { avoid.to_vec() } else { Vec::new() };
             found = self
                 .le_run(RUN_TIMEOUT, move |ctx| {
                     w.iter()
                         .enumerate()
-                        .find_map(|(i, &want)| Some((i, ctx.find_match(want)?)))
+                        .find_map(|(i, &want)| Some((i, ctx.find_match(want, &avoid)?)))
                         .or_else(|| Some((0, ctx.find_hearing_aid(advert?)?)))
                 })
                 .flatten();
         }
         tracing::debug!(
             "LE Audio: find {shown}: {}",
-            found.as_ref().map_or("not found".to_string(), |(_, r)| format!("{} (type {})", r.addr, r.addr.addr_type))
+            found.as_ref().map_or("not found".to_string(), |(_, r)| format!(
+                "{} (type {}), advert {}",
+                r.addr,
+                r.addr.addr_type,
+                r.advert_kind()
+            ))
         );
         self.le_run(RUN_TIMEOUT, |ctx| {
             ctx.stop_scan();
@@ -452,13 +475,11 @@ impl BtHost {
         // with a sink direction)
         let queue = Arc::new(Mutex::new(SduQueue::new()));
         let sending = plan.sink_cis().count();
-        // The prefill covers the SDUs the controller queues per CIS. The CIS
-        // sender takes one set per interval, its lead ahead of real time,
-        // however many the controller may hold: with Developer > Debug's
-        // switch the prefill covers that lead instead (a MediaTek
-        // controller's 12 SDUs per CIS make it 150 ms of audio, not 50)
-        let depth = queue_depth(iso_count, sending).max(1);
-        let ahead = if super::bap::short_prefill() { depth.min(super::iso_send::lead_sets() as u8) } else { depth };
+        // The prefill covers the CIS sender's lead: the sender takes one
+        // set per interval, that lead ahead of real time, however many the
+        // controller may hold (a MediaTek controller's 12 SDUs per CIS
+        // would make it 150 ms of audio, not 50; issue #828)
+        let ahead = cis_prefill_base(iso_count, sending);
         tracing::debug!("LE Audio: jitter buffer for {sending} CIS, {ahead} set(s) taken at once");
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());

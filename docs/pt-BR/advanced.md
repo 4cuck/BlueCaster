@@ -25,18 +25,25 @@ Ferramentas para testar dispositivos, ajustar a conexão e verificar o que o Blu
 
 **Configurações > Modo de desenvolvedor** entra em vigor sem reiniciar. O modo de desenvolvedor adiciona:
 
-- a tela [Desenvolvedor](#developer)
+- as telas [Desenvolvedor](#developer) e **Ferramentas**
 - a **Configuração de quadros** do SBC nas configurações do codec (consulte [Opções de codec](#developer-codec-options))
-- o codec **Opus (PipeWire)**
-- as chaves de pareamento na etiqueta **Serviços** em **Dispositivos de áudio** (consulte [Serviços e chaves de pareamento](#shared-pairing))
-- **Ler informações do chip** em **Adaptadores** (consulte [Chip](#developer-chip))
 - mais detalhes no registro
+
+Estes itens também precisam da opção correspondente ativada:
+
+- o codec **Opus (PipeWire)**: **Codec Opus (PipeWire)** em **Desenvolvedor > Transmissão > Configurações de codecs**
+- a etiqueta **Serviços** em **Dispositivos de áudio** e as chaves de pareamento da etiqueta: **Mostrar serviços** e **Mostrar chaves de pareamento** em **Desenvolvedor > Depuração** (consulte [Serviços e chaves de pareamento](#shared-pairing))
+- **Ler informações do chip** em **Adaptadores**: **Ferramentas do chip e adaptadores incompatíveis** em **Ferramentas > Escolher ferramentas** (consulte [Chip](#developer-chip))
 
 ## Desenvolvedor {#developer}
 
-A tela **Desenvolvedor** serve para testar dispositivos e solucionar problemas. Algumas configurações da tela funcionam apenas com determinados dispositivos. A tela tem sete guias.
+A tela **Desenvolvedor** serve para testar dispositivos e solucionar problemas. Algumas configurações da tela funcionam apenas com determinados dispositivos. A tela tem cinco guias: **Recursos**, **Transmissão**, **Adaptadores**, **Registro de eventos** e **Depuração**.
 
-### Configurações do aplicativo {#developer-app-settings}
+No modo de desenvolvedor, o menu também mostra a tela **Ferramentas**. Escolha as ferramentas que ela oferece em **Ferramentas > Escolher ferramentas**.
+
+### Recursos {#developer-app-settings}
+
+A guia **Recursos** agrupa as opções em **Áudio**, **Exibição** e **Atualizações**. Um recurso desativado fica oculto e não é usado.
 
 | Configuração | O que faz | Padrão |
 |:-------------|:----------|:-------|
@@ -45,9 +52,14 @@ A tela **Desenvolvedor** serve para testar dispositivos e solucionar problemas. 
 | **Ocultar o aviso sobre dispositivos de áudio virtuais** | Remove o aviso de que falta um cabo da VB-Audio (consulte [Cabos virtuais](usage#virtual-cables)) | Desativado |
 | **Incluir versões alfa na busca por atualizações** | Oferece também as versões alfa: compilações entre duas versões beta, por exemplo com suporte a novos chips, lançadas com mais frequência e menos testadas | Ativado nas versões alfa |
 
+A guia também tem **Crossfeed** (consulte [Crossfeed](#crossfeed)) e **Mostrar o nível de bateria no ícone da área de notificação** (consulte [Ícone e janela da área de notificação](usage#tray)).
+
 ### Configurações de codecs {#developer-codec-settings}
 
-- Opções para descobrir por que um dispositivo fica sem som: bit marcador RTP, registro dos primeiros pacotes de mídia, configuração do AAC e opções do codificador.
+Na guia **Transmissão**, em **Configurações de codecs**:
+
+- **Codec Opus (PipeWire)**: adiciona o cartão **Opus (PipeWire)** à tela **Codecs** (consulte [Opus (PipeWire)](#opus-pipewire)).
+- Opções para descobrir por que um dispositivo fica sem som: bit marcador RTP, configuração do AAC e opções do codificador.
 - O **Tamanho máximo do pacote de mídia** de cada dispositivo salvo (consulte [Tamanho máximo do pacote de mídia](#max-packet)).
 - **Usar as configurações de cada codec quando ele for selecionado automaticamente**: com a seleção automática ativada, o **…** de um cartão de codec abre sem desativar a seleção automática. O codec escolhido automaticamente então usa essas configurações ao conectar, e não as do modo Automático.
 - **Igualar a taxa de amostragem e a profundidade de bits à saída do PC**: uma taxa de amostragem ou profundidade de bits definida como Automático segue o formato do dispositivo de saída nas configurações de som do Windows, em vez de usar 48 kHz.
@@ -70,7 +82,7 @@ Todas essas opções vêm desativadas por padrão e entram em vigor quando a pr�
 
 ### Fabricantes {#developer-vendors}
 
-Em Fabricantes, você define se o BlueCaster usa os protocolos próprios dos fones: Huawei para LDAC e baixa latência, OPPO para Hi-Res, vivo para LE Audio e AirPods para bateria e controle de ruído (consulte [Codecs](usage#codecs)).
+Na guia **Transmissão**, em **Fabricantes**, você define se o BlueCaster usa os protocolos próprios dos fones: Huawei para LDAC e baixa latência, OPPO para Hi-Res, vivo para LE Audio e AirPods para bateria e controle de ruído (consulte [Codecs](usage#codecs)).
 
 - Cada fabricante tem **Protocolo do fabricante**:
   - **Automático** (o padrão): fones que se identificam como desse fabricante, seja qual for o nome deles
@@ -82,8 +94,18 @@ Em Fabricantes, você define se o BlueCaster usa os protocolos próprios dos fon
 - Nothing (e CMF): ao escolher LDAC ou LHDC V5, o BlueCaster ajusta a configuração de codec de alta resolução dos fones para esse codec. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
 - Soundcore: ao escolher LDAC, o BlueCaster ativa a opção LDAC dos fones. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
 - EarFun: ao escolher LDAC ou um codec aptX, o BlueCaster ajusta a configuração de codec dos fones de acordo. Para fones que não se identificam como da EarFun, escolha **Sempre**. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
+- Technics, Edifier, Audio-Technica, UGREEN e Cambridge Audio: ao escolher LDAC, o BlueCaster ativa a opção LDAC dos fones. Da Audio-Technica, só alguns modelos são compatíveis. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
+- Receptores FiiO (série BTR): ao escolher LDAC, aptX, aptX HD ou AAC, se o receptor não oferecer esse codec, o BlueCaster ativa o codec no receptor. O FiiO Control desativa todos os codecs que não estão marcados. O BlueCaster nunca desativa um codec. Se o codec continuar sem aparecer, o BlueCaster restaura a lista de codecs anterior. Só os modelos que o BlueCaster conhece são alterados. Isso ainda não foi testado com receptores reais, por isso só funciona no modo de desenvolvedor.
+- SoundPEATS, QCY e Moondrop: ao escolher LDAC, o BlueCaster ativa a opção LDAC dos fones. O BlueCaster não consegue reconhecer esses fones pelo fabricante, então o **Automático** nunca aplica essa opção. Em vez disso, escolha **Sempre** para esse fabricante. Assim, o BlueCaster só altera fones que respondem como os desse fabricante e não mexe nos outros dispositivos. Nos fones SoundPEATS, nada é alterado enquanto o multipoint estiver ativado. Para QCY, o LE Audio ou os aparelhos auditivos precisam estar ativados, porque o BlueCaster encontra os fones QCY pelo Bluetooth LE. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
 - As alterações entram em vigor quando a próxima transmissão começa. Enquanto alguma configuração estiver alterada, a tela mostra um aviso, e **Desativar tudo** redefine todas.
 - Essas configurações não são usadas enquanto o modo de desenvolvedor estiver desativado.
+
+### Adaptadores {#developer-adapters}
+
+- **Modo combinado para evitar canais Wi-Fi** (consulte [Combinado](#afh-blend)).
+- **Usar o firmware do driver do adaptador em chips Realtek, exceto o RTL8761B**.
+- **Mostrar dispositivos que não são adaptadores Bluetooth**: para um adaptador que não aparece na lista **Adaptadores**.
+- **MediaTek LE Audio**: experimentos para adaptadores MediaTek.
 
 ### Registro de eventos {#developer-logging}
 
@@ -91,30 +113,37 @@ Em Fabricantes, você define se o BlueCaster usa os protocolos próprios dos fon
 - O limite de tamanho diário (padrão: 100 MB).
 - Registro detalhado permanente: sem o limite de 24 horas ou de 1 hora, e ativo desde o momento em que o núcleo inicia.
 - A linha de estado da transmissão, a cada 10 segundos.
+- **Registrar os primeiros pacotes**: grava no registro o tamanho, o timestamp e os primeiros bytes de cada pacote.
 - **Adicionar marcador**: grava uma linha numerada no registro, para você encontrar esse momento depois.
 
 Desativar o modo de desenvolvedor restaura os padrões.
 
 ### Teste com receptor remoto {#developer-receiver}
 
-Transmite para o receptor de medição em outro PC e compara o que foi enviado com o que chegou (consulte [Teste com receptor remoto](#receiver)).
+Para usar esta ferramenta, ative **Teste com receptor remoto** em **Ferramentas > Escolher ferramentas**. A ferramenta transmite para o receptor de medição em outro PC e compara o que foi enviado com o que chegou (consulte [Teste com receptor remoto](#receiver)).
 
 ### Chip {#developer-chip}
 
+- Para usar esta ferramenta, ative **Ferramentas do chip e adaptadores incompatíveis** em **Ferramentas > Escolher ferramentas**.
 - Executa um script do chip em um adaptador com WinUSB: solicitações ao chip, digitadas ou carregadas de um arquivo.
-- A guia é para quem está adicionando suporte a um chip (consulte [Adicionar suporte a chips](chip-support#chip-scripts)).
+- A ferramenta é para quem está adicionando suporte a um chip (consulte [Adicionar suporte a chips](chip-support#chip-scripts)).
 - As linhas que podem alterar o chip só são executadas depois que você clica em **Executá-las**.
 - Para isso, o Bluetooth para e reinicia na próxima vez que for necessário.
 
-Em **Adaptadores**, o modo de desenvolvedor também adiciona:
+Com a mesma opção ativada, **Adaptadores** também oferece:
 
 - **Ler informações do chip**, em um adaptador com WinUSB: salva em `logs\probe\` as respostas do chip a alguns comandos de leitura, para quem está adicionando suporte ao chip. Para isso, o Bluetooth para e reinicia na próxima vez que for necessário. Em seguida, **Relatar no GitHub** abre uma issue com essas informações já preenchidas.
 - WinUSB para um adaptador que o BlueCaster não consegue usar (consulte [Adaptadores que o BlueCaster não consegue usar](usage#unsupported-adapters)).
 
 ### Depuração {#developer-debug}
 
-Experimentos, todos desativados por padrão. Em **Chaves de pareamento e Windows**:
+Experimentos, todos desativados por padrão.
 
+- **Mostrar serviços** (consulte [Serviços e chaves de pareamento](#shared-pairing)).
+
+Em **Chaves de pareamento e Windows**:
+
+- **Mostrar chaves de pareamento** (consulte [Chaves de pareamento](#pairing-keys)).
 - **Copiar também as chaves LE para o Windows ao restaurar o driver original**: ao clicar em **Restaurar driver original**, grava no Windows as chaves LE do BlueCaster (chave de longo prazo, EDIV, Rand, tamanho da chave, chave de resolução de identidade).
   - Apenas para dispositivos cujas chaves LE o Windows já guarda para esse adaptador.
   - As chaves antigas do Windows são salvas em `pairing\replaced_windows_keys.json`, que só a sua conta do Windows pode ler.
@@ -136,17 +165,16 @@ Experimentos, todos desativados por padrão. Em **Chaves de pareamento e Windows
 
 ### aptX Adaptive: Sincronizado pela fonte {#aptx-adaptive-source-timed}
 
-A opção **Sincronizado pela fonte**, nas configurações do aptX Adaptive e do aptX Adaptive LL, exige o modo de desenvolvedor.
+A opção **Sincronizado pela fonte** fica nas configurações do aptX Adaptive e do aptX Adaptive LL. Ela não exige o modo de desenvolvedor.
 
 - A opção é para fones que ficam sem som com aptX Adaptive, como o Bose QC Ultra Headphones.
 - O BlueCaster marca cada pacote com o momento em que ele deve ser reproduzido, de acordo com o relógio do adaptador Bluetooth.
 - O adaptador precisa conseguir informar esse relógio. Se não conseguir, a transmissão não começa e o registro informa o motivo.
-- Sua escolha fica salva, mas não é usada enquanto o modo de desenvolvedor estiver desativado.
 
 ### Opus (PipeWire) {#opus-pipewire}
 
-- O cartão **Opus (PipeWire)** é o codec Opus 05 do PipeWire, para receptores PipeWire. O cartão aparece apenas no modo de desenvolvedor.
-- O BlueCaster usa o Opus 05 apenas quando você o escolhe, seja qual for a posição do cartão. Sem o modo de desenvolvedor, o Opus 05 não é usado, mesmo quando escolhido.
+- O cartão **Opus (PipeWire)** é o codec Opus 05 do PipeWire, para receptores PipeWire. O cartão aparece apenas com **Desenvolvedor > Transmissão > Configurações de codecs > Codec Opus (PipeWire)** ativado.
+- O BlueCaster usa o Opus 05 apenas quando você o escolhe, seja qual for a posição do cartão. Com essa opção desativada, o Opus 05 não é usado, mesmo quando escolhido.
 
 #### Detalhes do Opus 05 {#opus-05}
 
@@ -155,7 +183,7 @@ O Opus 05 é o codec de fabricante Opus A2DP próprio do PipeWire (ID de fabrica
 - O BlueCaster envia apenas música estéreo (sem 5.1 / 7.1 e sem canal de retorno).
 - 48 kHz, quadros de 10 ms (20 ms se o receptor só aceitar esse valor).
 - O mesmo codificador libopus e as mesmas taxas de bits do Opus, limitadas ao máximo do receptor.
-- A seleção automática nunca escolhe esse codec. Escolha-o em **Codecs** (modo de desenvolvedor) ou com `-c opus05`.
+- A seleção automática nunca escolhe esse codec. Escolha-o em **Codecs** (com a opção ativada) ou com `-c opus05`.
 - O Opus 05 passa no teste de ponta a ponta com um receptor virtual que oferece os recursos do PipeWire, mas ainda não foi testado com um receptor PipeWire real.
 
 | Ubuntu | PipeWire | Decodifica |
@@ -194,7 +222,7 @@ Como receptor A2DP, o PipeWire decodifica o Opus 05 desde a versão 0.3.57 e o O
 
 ### Crossfeed {#crossfeed}
 
-No modo de desenvolvedor, cada dispositivo em **Dispositivos de áudio** tem a configuração **Crossfeed** abaixo de **Equalizador**. Com ela, os fones soam mais como alto-falantes: abaixo da frequência da predefinição, cada ouvido também recebe um pouco do outro canal.
+Com **Desenvolvedor > Recursos > Crossfeed** ativado, cada dispositivo em **Dispositivos de áudio** tem a configuração **Crossfeed** abaixo de **Equalizador**. Com ela, os fones soam mais como alto-falantes: abaixo da frequência da predefinição, cada ouvido também recebe um pouco do outro canal.
 
 - As predefinições vêm do bs2b: **Padrão** (700 Hz, 4,5 dB), **Chu Moy** (700 Hz, 6 dB) e **Jan Meier** (650 Hz, 9,5 dB).
 - **Muito forte** (1000 Hz, 2 dB) e **Forte** (700 Hz, 3 dB) misturam mais do outro canal do que qualquer predefinição do bs2b.
@@ -212,7 +240,7 @@ O modo **Ativado** do microfone mantém o microfone aberto. Assim, um aplicativo
 
 ### Todos os dispositivos de áudio nas listas de fontes {#every-audio-device}
 
-Com **Desenvolvedor > Configurações do aplicativo > Mostrar todos os dispositivos de áudio nas listas de fontes** ativado, as listas **Fonte de saída** e **Fonte de entrada** oferecem todos os dispositivos:
+Com **Desenvolvedor > Recursos > Mostrar todos os dispositivos de áudio nas listas de fontes** ativado, as listas **Fonte de saída** e **Fonte de entrada** oferecem todos os dispositivos:
 
 - As saídas sem lado de gravação (alto-falantes etc.) aparecem em **Monitoramento**, já que só reproduzem o microfone.
 - O cabo de 16 canais do VB-CABLE aparece como *CABLE Output · CABLE In 16ch*: primeiro o lado de gravação compartilhado, depois o nome do próprio cabo.
@@ -220,7 +248,7 @@ Com **Desenvolvedor > Configurações do aplicativo > Mostrar todos os dispositi
 
 ### Mixer de volume e silenciamento da saída {#volume-mixer}
 
-Com **Desenvolvedor > Configurações do aplicativo > Usar o mixer de volume** ativado, o BlueCaster pode silenciar a saída do PC e ajustar o volume de cada aplicativo.
+Com **Desenvolvedor > Recursos > Usar o mixer de volume** ativado, o BlueCaster pode silenciar a saída do PC e ajustar o volume de cada aplicativo.
 
 - **Silenciar a saída padrão do Windows enquanto conectado** (na tela **Mixer de volume**; desativado por padrão) silencia esse dispositivo durante a transmissão e reativa o som quando a transmissão termina.
   - O silenciamento vale para todas as fontes de captura, exceto o tom de teste.
@@ -240,9 +268,10 @@ Se o BlueCaster for encerrado inesperadamente, o dispositivo continua silenciado
 
 **Tamanho máximo do pacote de mídia** define o limite de dados de áudio em cada pacote Bluetooth, de 679 a 1679 bytes. Cada dispositivo de áudio que precise de outro valor pode ter o seu.
 
-- Defina o valor em **Desenvolvedor > Configurações de codecs**, com um campo por dispositivo salvo, ou com `--max-packet <bytes>` no modo CLI.
+- Defina o valor em **Desenvolvedor > Transmissão > Configurações de codecs**, com um campo por dispositivo salvo, ou com `--max-packet <bytes>` no modo CLI.
 - O limite do próprio dispositivo de áudio (MTU) também vale sempre, e o BlueCaster usa o menor dos dois.
 - As alterações entram em vigor a partir da próxima conexão.
+- O valor fica salvo, mas não é usado enquanto o modo de desenvolvedor estiver desativado. Nesse caso, vale o padrão.
 
 **Recomendamos 1005 (padrão).**
 
@@ -252,7 +281,7 @@ Se o BlueCaster for encerrado inesperadamente, o dispositivo continua silenciado
 
 ## Limite da fila de envio {#send-queue-limit}
 
-**Desenvolvedor > Configurações de codecs > Limite da fila de envio** define por quanto tempo um pacote de mídia pode esperar na fila de envio antes de ser descartado: de 50 a 2000 ms (vazio = 100 ms).
+**Desenvolvedor > Transmissão > Configurações de codecs > Limite da fila de envio** define por quanto tempo um pacote de mídia pode esperar na fila de envio antes de ser descartado: de 50 a 2000 ms (vazio = 100 ms).
 
 - O limite em si não adiciona atraso, e em uma boa conexão nenhum pacote chega perto dele. O limite também não reduz o atraso em uma boa conexão (consulte [Latência](usage#latency)).
 - O limite só importa quando o rádio trava. Nesse caso, um limite menor troca uma falha no som por menos atraso depois.
@@ -323,9 +352,11 @@ No modo de desenvolvedor, **Buscar** pede ao Windows uma nova busca de redes Wi-
 - No Windows 11 24H2 e posterior, a lista conta como dados de localização. O Windows pode pedir acesso à localização e, com **Permitir que aplicativos da área de trabalho acessem sua localização** desativado, o Windows não retorna nenhuma lista.
 - A busca não altera o AFH: o modo Automático continua evitando apenas o canal do próprio PC (consulte [Evitar canais Wi-Fi](usage#avoid-wifi) para entender o motivo).
 
+No modo de desenvolvedor, o cartão do dispositivo também mostra **Fabricante informado**: o fabricante que os fones informam. Muitas vezes é o fabricante do chip Bluetooth, e não a marca. O registro anota esse fabricante a cada conexão. Se você nos enviar esse fabricante, o BlueCaster poderá reconhecer mais fones.
+
 ### Combinado {#afh-blend}
 
-No modo de desenvolvedor, **Evitar canais Wi-Fi** também oferece **Combinado**, com **Leve**, **Médio** ou **Forte**. O modo Combinado evita os mesmos canais que o Automático e também os canais Bluetooth em que dois indícios apontam interferência:
+Com **Desenvolvedor > Adaptadores > Modo combinado para evitar canais Wi-Fi** ativado, **Evitar canais Wi-Fi** também oferece **Combinado**, com **Leve**, **Médio** ou **Forte**. O modo Combinado evita os mesmos canais que o Automático e também os canais Bluetooth em que dois indícios apontam interferência:
 
 - Redes Wi-Fi detectadas a até 11 MHz, contadas a partir de -90 dBm e com peso total a -50 dBm.
 - Quantas vezes o próprio adaptador deixou o canal de fora nos mapas de canais recentes.
@@ -339,7 +370,7 @@ No modo de desenvolvedor, **Evitar canais Wi-Fi** também oferece **Combinado**,
 - Quanto mais rigorosa a configuração, mais facilmente um canal é evitado e menos canais continuam sempre em uso.
 - Em Leve ou Médio, uma rede forte sozinha não basta se o adaptador continuar usando o canal sem problemas.
 - Enquanto o modo Combinado está ativo, o BlueCaster busca redes Wi-Fi a cada 2 minutos. A busca exige acesso à localização, assim como **Buscar**. Sem esse acesso, só o mapa do adaptador decide.
-- Sem o modo de desenvolvedor, o modo Combinado funciona como Automático.
+- Com essa opção ou o modo de desenvolvedor desativado, o modo Combinado funciona como Automático.
 - No `settings.json` e com `--afh`, os valores são `blend-mild`, `blend-medium` e `blend-strong`.
 
 {: .warning }
@@ -384,7 +415,7 @@ A visualização de qualidade da conexão mostra o que o BlueCaster envia. Para 
 
 Não é preciso fechar nada antes: a janela usa o BlueCaster que já está em execução.
 
-1. Com **Configurações > Modo de desenvolvedor** ativado, abra **Desenvolvedor > Teste com receptor remoto**.
+1. Abra **Ferramentas > Escolher ferramentas** e ative **Teste com receptor remoto**. Em seguida, abra **Ferramentas > Teste com receptor remoto**.
 2. Deixe **Receptor** vazio para encontrar o receptor na rede local ou digite o endereço dele. **Conectar** se conecta às estatísticas do receptor.
 3. Escolha o codec, as configurações dele e a fonte (**Tom de teste** ou **Áudio do sistema**). Se necessário, defina o MTU do L2CAP e o buffer de reprodução que o receptor oferece.
 4. Clique em **Iniciar**. O teste verifica cada etapa e mostra o que este PC enviou ao lado do que o receptor contou.
@@ -405,14 +436,14 @@ Observações:
 
 ## Serviços e chaves de pareamento {#shared-pairing}
 
-Um dispositivo salvo tem uma etiqueta **Serviços** em **Dispositivos de áudio**.
+Com **Desenvolvedor > Depuração > Mostrar serviços** ativado, um dispositivo salvo tem uma etiqueta **Serviços** em **Dispositivos de áudio**.
 
 - Em uma entrada de LE Audio, a etiqueta lista os serviços GATT que o dispositivo tinha na última conexão, sem chaves.
-- Em um dispositivo clássico, a etiqueta abre as chaves de pareamento (apenas no modo de desenvolvedor) e a lista de serviços.
+- Em um dispositivo clássico, a etiqueta abre as chaves de pareamento (com **Mostrar chaves de pareamento** ativado) e a lista de serviços.
 
 ### Chaves de pareamento {#pairing-keys}
 
-No modo de desenvolvedor, a seção **Chaves de pareamento** aparece primeiro, recolhida até você clicar nela. A seção é uma tabela de **Nome** / **Valor**, como a dos serviços:
+Com **Desenvolvedor > Depuração > Mostrar chaves de pareamento** ativado, a seção **Chaves de pareamento** aparece primeiro, recolhida até você clicar nela. A seção é uma tabela de **Nome** / **Valor**, como a dos serviços:
 
 | Nome | Valor |
 |:-----|:------|
@@ -439,7 +470,7 @@ Qualquer pessoa com essas chaves pode se passar pelo dispositivo. Não compartil
 
 ### Serviços {#services}
 
-- Abaixo das chaves (ou sozinha, fora do modo de desenvolvedor), a etiqueta lista os serviços que o dispositivo oferece, em uma tabela de **Nome** / **GUID**.
+- Abaixo das chaves (ou sem elas, com **Mostrar chaves de pareamento** desativado), a etiqueta lista os serviços que o dispositivo oferece, em uma tabela de **Nome** / **GUID**.
 - **Nome** é o nome Bluetooth. Se não houver, é o nome dado pelo próprio dispositivo e, por último, o nome de um fabricante conhecido, como Qualcomm GAIA ou Google Fast Pair. Se não houver nenhum, aparece **Serviço desconhecido**.
 - O BlueCaster solicita a lista enquanto o dispositivo está conectado. Caso contrário, a etiqueta mostra a lista da última conexão do dispositivo.
 

@@ -174,6 +174,11 @@ voice_codec: string,
  */
 mic_rate: number, 
 /**
+ * LE Audio earbuds: the one whose microphone is used: "left" | "right";
+ * "" = auto
+ */
+le_mic_side: string, 
+/**
  * The headset microphone's processing (all off by default); a change
  * applies to the running microphone in place
  */

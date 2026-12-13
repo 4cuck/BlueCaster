@@ -17,7 +17,8 @@ use ui_model::t;
 use ui_model::view::shared_radio::{
     SHARED_RADIO_MAX_PEERS, SHARED_SCAN_SECONDS, adapter_choices, adapter_ok, can_add_found, can_add_typed, found_line,
     found_title, is_listed, link_for, listed_nearby, peer_line, peer_title, peers_full, peers_heading,
-    selected_adapter, shared_radio_banner, shared_radio_shown, unique_choices, with_peer, without_peer,
+    selected_adapter, shared_radio_banner, shared_radio_offered, shared_radio_shown, unique_choices, with_peer,
+    without_peer,
 };
 
 use crate::app;
@@ -104,14 +105,19 @@ impl SharedRadio {
         }
     }
 
-    /// Share with Windows (experimental), in developer mode on a WinUSB
-    /// adapter: on or off, the adapter, the BLE peripherals Windows may use
+    /// Share with Windows (experimental), in developer mode with Features >
+    /// Peripherals, on a WinUSB adapter: on or off, the adapter, the BLE peripherals Windows may use
     /// on it (found by a scan, or typed), and where the shared radio is
     fn section(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Option<Div> {
         let s = &snap.settings;
         let peers = &s.shared_radio_peers;
         let choices = adapter_choices(&snap.adapter.adapters);
-        if !shared_radio_shown(s.developer_mode, !choices.is_empty(), peers.len()) {
+        // Not in force without the feature (the tool may show for keyboards
+        // and mice alone): nothing to set up
+        if !shared_radio_offered(s) {
+            return None;
+        }
+        if !shared_radio_shown(true, !choices.is_empty(), peers.len()) {
             // No adapter it can use: say why instead of showing nothing
             return Some(
                 ui::section(t("ui.adapter.shared_radio"), None, cx)

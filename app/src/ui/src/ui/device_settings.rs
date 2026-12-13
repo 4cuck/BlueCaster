@@ -358,7 +358,7 @@ impl Render for DeviceSettings {
             listed: self.listed,
             apps: self.apps.as_deref(),
             apps_ok: self.app_support != AppCaptureSupport::No,
-            received: snap.settings.developer_mode,
+            received: ui_model::view::developer::a2dp_sink(&snap.settings),
             pc_link: ui_model::view::pc_link::as_source(&snap.settings),
         };
         let sources: Vec<Choice<String>> =
@@ -490,6 +490,8 @@ impl Render for DeviceSettings {
             .flex()
             .flex_col()
             .gap(theme::S1)
+            // Their text in line with the part above, as on the input side
+            .mx(-theme::S2)
             .child(super::media_eq::media_eq_line(&self.device, cx))
             .child(super::le_channels::channels_line(&self.device, cx));
         let [input_source, processing] = self.input.clone();

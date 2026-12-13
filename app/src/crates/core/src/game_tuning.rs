@@ -19,9 +19,17 @@
 //! "mic_dump": true (or "microphone": true, as before) records its SDUs
 //! raw into the logs folder (game-mic-*.bin); "mic_octets": octets per SDU
 //! (default 50 at 6.25 ms, 40 at 5 ms).
+//!
+//! For every LE Audio codec, to find out how far apart the earbuds of a
+//! headset play: "mic_own_cis": true puts the microphone on a CIS of its own
+//! instead of one with playback (from the next stream on); "left_delay_ms" /
+//! "right_delay_ms": that channel later by so much (0 to 60, at once). The
+//! file is read while Game Mode is turned on in developer mode, and these
+//! three count only then ([`set_in_force`]).
 
 use std::path::Path;
-use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, Once};
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
@@ -34,11 +42,38 @@ struct Tuning {
     microphone: Option<bool>,
     mic_dump: bool,
     mic_octets: u16,
+    mic_own_cis: bool,
+    left_delay_ms: f32,
+    right_delay_ms: f32,
 }
 
 /// The file in the configuration folder (logged by this name only: the
 /// folder's path has the Windows user name in it)
 const FILE: &str = "game_codec.json";
+
+/// The file's earbud settings (own microphone CIS, left and right delay in
+/// us), applied while [`IN_FORCE`]
+static EARBUDS: Mutex<(bool, u32, u32)> = Mutex::new((false, 0, 0));
+
+/// Developer mode with Game Mode turned on: the file counts
+static IN_FORCE: AtomicBool = AtomicBool::new(false);
+
+/// The file's earbud settings count (developer mode with Game Mode on) or
+/// not: outside it every LE Audio stream plays as without the file
+pub fn set_in_force(on: bool) {
+    IN_FORCE.store(on, Ordering::Release);
+    apply_earbuds();
+}
+
+fn apply_earbuds() {
+    let (own_cis, left, right) = if IN_FORCE.load(Ordering::Acquire) {
+        *EARBUDS.lock().unwrap_or_else(|e| e.into_inner())
+    } else {
+        (false, 0, 0)
+    };
+    le_audio::plan::set_own_mic_cis(own_cis);
+    pipeline::le::set_side_delay(left, right);
+}
 
 /// Starts watching game_codec.json (once per process)
 pub fn start() {
@@ -102,6 +137,17 @@ fn apply(path: &Path, exists: bool) {
     let filters = pick(&tuning.filters, "measured", "fitted");
     pipeline::set_game_tuning(quantiser == "floor", filters == "fitted");
     tracing::info!("Game Mode encoder: quantiser {quantiser}, filters {filters} (game_codec.json)");
+    // NaN and negative values: 0
+    let us = |ms: f32| (ms.max(0.0) * 1000.0) as u32;
+    *EARBUDS.lock().unwrap_or_else(|e| e.into_inner()) =
+        (tuning.mic_own_cis, us(tuning.left_delay_ms), us(tuning.right_delay_ms));
+    apply_earbuds();
+    tracing::info!(
+        "LE Audio: microphone on a CIS of its own {}, left {} ms and right {} ms later (game_codec.json)",
+        tuning.mic_own_cis,
+        tuning.left_delay_ms,
+        tuning.right_delay_ms
+    );
     let mic = tuning.microphone != Some(false);
     let dump = mic && (tuning.mic_dump || tuning.microphone == Some(true));
     bt_host::set_game_mic(mic, tuning.mic_octets);

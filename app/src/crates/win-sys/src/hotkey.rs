@@ -1,11 +1,12 @@
 //! A system-wide shortcut key (RegisterHotKey) on a thread of its own: the
 //! key works whatever window has the focus, a full screen game too. Used for
-//! the A2DP stream restart (Settings > Shortcut keys).
+//! Settings > Shortcut keys.
 //!
 //! A key is written as "ctrl+alt+r": modifiers ctrl, alt, shift, win, then
-//! one key, a letter, a digit or F1..F24. RegisterHotKey fails when another
-//! program has the same combination: [`Hotkey::register`] then returns the
-//! error and nothing is held.
+//! one key: a letter, a digit, F1..F24, space, an arrow (up, down, left,
+//! right), insert, delete, home, end, pageup or pagedown. RegisterHotKey
+//! fails when another program has the same combination:
+//! [`Hotkey::register`] then returns the error and nothing is held.
 
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -48,8 +49,52 @@ pub fn parse(spec: &str) -> Option<KeySpec> {
     (modifiers != 0).then_some(KeySpec { modifiers, vk })
 }
 
-/// A letter, a digit or F1..F24 -> its virtual key code
+/// The same key always written the same way: "Alt + Ctrl + R" ->
+/// "ctrl+alt+r" (modifiers as ctrl, alt, shift, win). None as for [`parse`].
+pub fn normalize(spec: &str) -> Option<String> {
+    parse(spec)?;
+    let parts: Vec<String> = spec.split('+').map(|p| p.trim().to_ascii_lowercase()).collect();
+    let has = |names: &[&str]| parts.iter().any(|p| names.contains(&p.as_str()));
+    let mut out: Vec<&str> = Vec::new();
+    for (names, name) in
+        [(&["ctrl", "control"][..], "ctrl"), (&["alt"], "alt"), (&["shift"], "shift"), (&["win"], "win")]
+    {
+        if has(names) {
+            out.push(name);
+        }
+    }
+    let key = parts.iter().find(|p| !matches!(p.as_str(), "ctrl" | "control" | "alt" | "shift" | "win"))?;
+    out.push(key);
+    Some(out.join("+"))
+}
+
+/// The key names other than letters, digits and F keys, with their virtual
+/// key codes
+const NAMED_KEYS: [(&str, u32); 11] = [
+    ("space", 0x20),
+    ("pageup", 0x21),
+    ("pagedown", 0x22),
+    ("end", 0x23),
+    ("home", 0x24),
+    ("left", 0x25),
+    ("up", 0x26),
+    ("right", 0x27),
+    ("down", 0x28),
+    ("insert", 0x2D),
+    ("delete", 0x2E),
+];
+
+/// A key name a shortcut can end with ("r", "f9", "pageup")
+pub fn is_key_name(key: &str) -> bool {
+    virtual_key(&key.to_ascii_lowercase()).is_some()
+}
+
+/// A letter, a digit, F1..F24 or one of [`NAMED_KEYS`] -> its virtual key
+/// code
 fn virtual_key(key: &str) -> Option<u32> {
+    if let Some(&(_, vk)) = NAMED_KEYS.iter().find(|(name, _)| *name == key) {
+        return Some(vk);
+    }
     let b = key.as_bytes();
     match b {
         [c @ b'a'..=b'z'] => Some(u32::from(c.to_ascii_uppercase())),
@@ -134,11 +179,22 @@ mod tests {
         assert_eq!(parse(" Ctrl + Shift + F9 "), Some(KeySpec { modifiers: MOD_CONTROL.0 | MOD_SHIFT.0, vk: 0x78 }));
         assert_eq!(parse("win+alt+0"), Some(KeySpec { modifiers: MOD_WIN.0 | MOD_ALT.0, vk: 0x30 }));
         assert_eq!(parse("ctrl+f24").map(|k| k.vk), Some(0x87));
+        assert_eq!(parse("win+alt+pagedown"), Some(KeySpec { modifiers: MOD_WIN.0 | MOD_ALT.0, vk: 0x22 }));
+        assert_eq!(parse("ctrl+space").map(|k| k.vk), Some(0x20));
+        assert_eq!(parse("shift+alt+Up").map(|k| k.vk), Some(0x26));
+    }
+
+    #[test]
+    fn writes_a_key_one_way() {
+        assert_eq!(normalize("Alt + Ctrl + R").as_deref(), Some("ctrl+alt+r"));
+        assert_eq!(normalize("win+shift+control+F9").as_deref(), Some("ctrl+shift+win+f9"));
+        assert_eq!(normalize("alt+win+1").as_deref(), Some("alt+win+1"));
+        assert_eq!(normalize("ctrl"), None);
     }
 
     #[test]
     fn refuses_what_is_not_a_shortcut() {
-        for bad in ["", "r", "ctrl", "ctrl+alt", "ctrl+r+s", "ctrl+f25", "ctrl+f0", "ctrl+space", "hyper+r"] {
+        for bad in ["", "r", "ctrl", "ctrl+alt", "ctrl+r+s", "ctrl+f25", "ctrl+f0", "ctrl+tab", "hyper+r", "space"] {
             assert_eq!(parse(bad), None, "{bad:?}");
         }
     }

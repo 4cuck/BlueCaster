@@ -300,7 +300,7 @@ Adaptateur affiche vos adaptateurs Bluetooth USB et configure leur pilote et leu
 #### Liste des adaptateurs {#adapter-list}
 
 - Chaque adaptateur affiche sa puce, son adresse, son ID USB, sa version Bluetooth, son **Pilote** et son **Firmware**. La liste se met à jour quand vous branchez ou débranchez un adaptateur.
-- **Pilote** est **Pilote d'origine** (celui installé par Windows ou le fabricant) ou **Pilote WinUSB** (celui qu'utilise BlueCaster).
+- **Pilote** est **Pilote d'origine** (celui installé par Windows ou le fabricant) ou **WinUSB** (celui qu'utilise BlueCaster).
 - La plupart des adaptateurs affichent leur adresse et leur version Bluetooth une fois que le Bluetooth de Windows ou BlueCaster les a utilisés. Les adaptateurs Realtek affichent leur adresse dès le départ.
 
 #### Pilote et firmware {#adapter-driver-firmware}
@@ -316,7 +316,7 @@ Adaptateur affiche vos adaptateurs Bluetooth USB et configure leur pilote et leu
 
 #### Adaptateurs que BlueCaster ne peut pas utiliser {#unsupported-adapters}
 
-Un adaptateur que BlueCaster ne peut pas utiliser (certains modèles MediaTek et Qualcomm) garde son pilote. Ses boutons WinUSB et firmware sont désactivés. Le mode développeur permet quand même de lui attribuer WinUSB et de lire les détails de la puce pour un rapport (voir [Puce](advanced#developer-chip)).
+Un adaptateur que BlueCaster ne peut pas utiliser (certains modèles MediaTek et Qualcomm) garde son pilote. Ses boutons WinUSB et firmware sont désactivés. Avec **Outils de la puce et adaptateurs non pris en charge** activé dans **Outils > Choisir les outils**, vous pouvez quand même lui attribuer WinUSB et lire les détails de la puce pour un rapport (voir [Puce](advanced#developer-chip)).
 
 #### Bluetooth et Wi-Fi {#adapter-bluetooth-wifi}
 
@@ -336,7 +336,7 @@ Un adaptateur que BlueCaster ne peut pas utiliser (certains modèles MediaTek et
 |:--------|:-----------|
 | Apparence | Langue, thème (Système / Clair / Sombre) |
 | Démarrage | **Démarrer avec Windows** et **Démarrer dans la zone de notification** (voir [Démarrer avec Windows](#autostart)), **Réduire dans la zone de notification** et **Ouvrir la petite fenêtre depuis** (voir [Zone de notification et volet](#tray)) |
-| Raccourcis clavier | **Réinitialiser le retard audio** : **Aucun** (par défaut), **Ctrl+Alt+R**, **Ctrl+Alt+S**, **Ctrl+Shift+F9** ou **Ctrl+Alt+F12**. Le raccourci fonctionne dans toutes les applications, y compris les jeux (voir [Délai qui augmente](#growing-delay)) |
+| Raccourcis clavier | Raccourcis pour **Connecter ou déconnecter**, **Passer à l’appareil suivant**, **Activer ou désactiver le micro** et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)). Sous **Contrôle du bruit**, pour les AirPods : **Mode suivant** et un raccourci pour chaque mode. Pour définir un raccourci, sélectionnez son bouton et appuyez sur les touches : Ctrl, Alt, Maj ou Win avec une lettre, un chiffre, F1 à F24, Espace, une touche de direction, Inser, Suppr, Début, Fin, Page préc. ou Page suiv. Les raccourcis fonctionnent dans toutes les applications, y compris les jeux. Si une autre application utilise déjà un raccourci, la ligne de ce raccourci l’indique. |
 | Notifications | **Notifier lorsqu'un appareil se connecte** (activé par défaut) ; **Prévenir quand la batterie est faible** : **Sous 20%** (par défaut), **Sous 10%**, **Sous 5%** ou **Jamais**, une fois par connexion |
 | Mises à jour | **Rechercher des mises à jour**, **Rechercher les mises à jour au démarrage**, **Inclure les préversions dans les mises à jour**, **Mettre à jour maintenant** (voir [Mises à jour](#updates)) |
 | Avancé | **Mode développeur** (voir [Options avancées et mode développeur](advanced#developer-mode)), **Ouvrir le dossier des paramètres**, **Lancer la configuration**, **Sauvegarder**, **Restaurer**, **Réinitialiser tous les paramètres** |
@@ -662,6 +662,7 @@ L'aptX Adaptive est confirmé avec un vrai casque en 48 kHz et en 96 kHz ([#86](
 - **Format** : 48 kHz stéréo, 24 bits. Auto diffuse en 48 kHz.
 - **96 kHz** : en Haute uniquement, quand vous le choisissez dans les réglages du codec (CLI `--rate 96000`). Les réglages ne proposent 96 kHz qu'aux casques qui l'annoncent (aptX Adaptive R2).
 - **Casques** : récepteurs R1 (p. ex. B&W Px7 S2e) et récepteurs R2.
+- **Aucun son** : si le casque se connecte mais reste muet, activez **Horodatée par la source** dans les réglages du codec (voir [Horodatée par la source](advanced#aptx-adaptive-source-timed)).
 
 | Qualité (**...** / `-q`) | Récepteurs R1 | Récepteurs R2 | Paquets |
 |:-------------------------|:--------------|:--------------|:--------|
@@ -712,7 +713,7 @@ Un codec peut manquer parce que le casque est aussi connecté à un téléphone 
 
 - Un PC dont le Bluetooth intégré est encore associé au casque compte aussi comme un autre appareil.
 - Les casques Sony comme le WH-1000XM4 ne proposent pas LDAC lorsque **Connexion simultanée à 2 appareils** est activée. Désactivez-la dans l'application Sony Sound Connect. Certains modèles, comme le WH-1000XM6, prennent en charge LDAC avec le multipoint.
-- Les casques de certains fabricants ne proposent un codec qu'une fois celui-ci activé dans l'application du fabricant, ou que lorsqu'ils sont connectés à un seul appareil. Pour les casques Sony, Soundcore, Nothing, EarFun et Xiaomi, **Accueil** indique au-dessus des cartes d'appareil l'application à vérifier.
+- Les casques de certains fabricants ne proposent un codec qu'une fois celui-ci activé dans l'application du fabricant, ou que lorsqu'ils sont connectés à un seul appareil. Pour les casques Sony, Soundcore, Nothing, EarFun, Xiaomi, Technics, Audio-Technica, Edifier, Cambridge Audio, UGREEN, Baseus, realme et FiiO, **Accueil** indique au-dessus des cartes d'appareil l'application à vérifier.
 - L'application du casque a besoin de sa propre liaison, depuis le téléphone ou depuis le Bluetooth intégré de ce PC. Tant que cette liaison est active, les changements de codec peuvent prendre plus de temps ou échouer. [EncoDeck](works-with) utilise à la place la liaison de BlueCaster.
 
 ### Fréquence d'échantillonnage

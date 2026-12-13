@@ -533,6 +533,12 @@ impl HostApp {
         }
     }
 
+    /// The Device ID record `addr` lists, for the link's details
+    pub(crate) fn device_id_read(&mut self, addr: [u8; 6], id: Option<crate::sdp_services::DeviceId>) {
+        self.link.device_id_read(addr, id);
+        self.publish_link();
+    }
+
     /// The A2DP link's details into the stats (cleared without one)
     fn publish_link(&self) {
         let handle = self.shared.lock().a2dp_con_handle;

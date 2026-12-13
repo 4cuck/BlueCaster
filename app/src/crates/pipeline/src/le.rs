@@ -23,7 +23,7 @@
 //! preallocated and the sets are encoded into spare sets of the queue
 //! ([`SduSink::spare`]).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -38,6 +38,11 @@ use crate::{BufferPreset, CaptureInput, Control, InputFormat, SampleType};
 
 /// Where the LE encode thread puts its SDU sets
 pub trait SduSink: Send + 'static {
+    /// Positive when the controller consumes audio faster than nominal.
+    fn pacing_ppm(&self) -> i32 {
+        0
+    }
+
     /// One SDU per CIS for the next frame interval, in plan order
     fn push(&self, set: SduSet);
 
@@ -49,6 +54,10 @@ pub trait SduSink: Send + 'static {
 }
 
 impl SduSink for LeSduSink {
+    fn pacing_ppm(&self) -> i32 {
+        LeSduSink::pacing_ppm(self)
+    }
+
     fn push(&self, set: SduSet) {
         LeSduSink::push(self, set);
     }
@@ -60,6 +69,10 @@ impl SduSink for LeSduSink {
 
 /// The jitter buffer itself (bt-host's SharedSduQueue; tests)
 impl SduSink for Arc<Mutex<SduQueue>> {
+    fn pacing_ppm(&self) -> i32 {
+        self.lock().unwrap_or_else(|e| e.into_inner()).pacing_ppm()
+    }
+
     fn push(&self, set: SduSet) {
         self.lock().unwrap_or_else(|e| e.into_inner()).push(set);
     }
@@ -318,19 +331,31 @@ impl Mix {
 /// previous input sample (position 0) and this one (position 1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinearResampler {
+    nominal_step: f64,
     /// Input samples per output sample
     step: f64,
     passthrough: bool,
+    /// On the way back to passing the input through ([`SETTLE_PPM`])
+    settling: bool,
     /// Fractional input position of the next output sample
     pos: f64,
     last: [f32; LANES],
 }
 
+/// The rate at which the position moves on to an input sample once the
+/// pacing is back at zero (half a sample in 0.2 s at 48 kHz)
+const SETTLE_PPM: i32 = 50;
+/// How close to an input sample (in samples) the position is taken as on it
+const SETTLE_WITHIN: f64 = 0.001;
+
 impl LinearResampler {
     pub fn new(in_rate: u32, out_rate: u32) -> LinearResampler {
+        let step = f64::from(in_rate) / f64::from(out_rate.max(1));
         LinearResampler {
-            step: f64::from(in_rate) / f64::from(out_rate.max(1)),
+            nominal_step: step,
+            step,
             passthrough: in_rate == out_rate,
+            settling: false,
             pos: 0.0,
             last: [0.0; LANES],
         }
@@ -338,6 +363,28 @@ impl LinearResampler {
 
     pub fn passthrough(&self) -> bool {
         self.passthrough
+    }
+
+    fn set_pacing(&mut self, ppm: i32) {
+        if self.passthrough && ppm == 0 {
+            return;
+        }
+        // Equal rates with the correction back at zero: between two input
+        // samples the interpolation costs treble (about 12 dB at 20 kHz
+        // halfway), so the position moves on to the nearer input sample
+        // and the input is passed through again from there.
+        self.settling = ppm == 0 && self.nominal_step == 1.0;
+        let ppm = match (self.settling, self.pos < 0.5) {
+            (true, true) => SETTLE_PPM,
+            (true, false) => -SETTLE_PPM,
+            (false, _) => ppm.clamp(-200, 200),
+        };
+        self.step = self.nominal_step / (1.0 + f64::from(ppm) / 1_000_000.0);
+        if self.passthrough {
+            // The last input was already emitted.
+            self.pos = self.step;
+            self.passthrough = false;
+        }
     }
 
     /// One input sample pair; `out` gets the output sample pairs it yields
@@ -350,6 +397,7 @@ impl LinearResampler {
     #[inline]
     pub fn process_lanes(&mut self, s: &[f32; LANES], out: &mut impl FnMut(&[f32; LANES])) {
         if self.passthrough {
+            self.last = *s;
             out(s);
             return;
         }
@@ -361,9 +409,23 @@ impl LinearResampler {
         }
         self.pos -= 1.0;
         self.last = *s;
+        if self.settling && !(SETTLE_WITHIN..=1.0 - SETTLE_WITHIN).contains(&self.pos) {
+            // The next output sample is this input sample (not out yet) or
+            // the next one: within a thousandth of a sample either way
+            if self.pos < 0.5 {
+                out(s);
+            }
+            self.settling = false;
+            self.passthrough = true;
+            self.step = self.nominal_step;
+            self.pos = 0.0;
+        }
     }
 
     pub fn reset(&mut self) {
+        self.step = self.nominal_step;
+        self.settling = false;
+        self.passthrough = self.step == 1.0;
         self.pos = 0.0;
         self.last = [0.0; LANES];
     }
@@ -472,6 +534,8 @@ struct FrameEncoder {
     alone: Arc<AtomicBool>,
     /// The device's channel settings (swapped, an earbud alone)
     channels: crate::channels::ChannelsHandle,
+    /// A stream to a device: [`set_side_delay`]
+    side_delay: Option<SideDelay>,
     /// A vendor codec's captured frames in place of the encoders
     replay: Option<le_audio::replay::ReplayCursor>,
     /// Game Mode (experimental): one encoder per channel slot, each a
@@ -492,9 +556,123 @@ fn lane_of<'a>(lanes: &'a [Vec<f32>; LANES], mono: &'a [f32], source: ChannelSou
     }
 }
 
+/// Extra delay of the left and the right channel (µs), streams to a device
+/// only (Developer, game_codec.json): measures how far apart the earbuds
+/// of a headset play
+static SIDE_DELAY_US: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// The running stream's own shift between its channels (us): positive, the
+/// left one later. See [`set_channel_shift`]
+static CHANNEL_SHIFT_US: AtomicI32 = AtomicI32::new(0);
+
+/// The largest [`set_channel_shift`], either way
+pub const CHANNEL_SHIFT_MAX_US: i32 = 100_000;
+
+/// Delays one channel of the stream that plays (positive: the left one,
+/// negative: the right one), for earbuds that start out of step. A
+/// correction by ear for this stream only: how far apart they play differs
+/// from one stream to the next, so whoever sets one up starts at 0.
+pub fn set_channel_shift(us: i32) -> i32 {
+    let us = us.clamp(-CHANNEL_SHIFT_MAX_US, CHANNEL_SHIFT_MAX_US);
+    CHANNEL_SHIFT_US.store(us, Ordering::Relaxed);
+    us
+}
+
+/// [`set_channel_shift`]'s value
+pub fn channel_shift() -> i32 {
+    CHANNEL_SHIFT_US.load(Ordering::Relaxed)
+}
+
+/// Both channels of the stream to a device play their mix: with the same
+/// sound on both sides the centre is easy to hear while the shift is set.
+/// As [`set_channel_shift`], not a setting
+static MONO: AtomicBool = AtomicBool::new(false);
+
+/// Both channels play the mix of the two (before the shift), or their own
+/// again; followed while a stream runs
+pub fn set_mono(on: bool) {
+    MONO.store(on, Ordering::Relaxed);
+}
+
+/// [`set_mono`]'s value
+pub fn mono() -> bool {
+    MONO.load(Ordering::Relaxed)
+}
+
+/// What a channel shift delays: the left and the right channel (us)
+fn shift_delays(us: i32) -> [u32; 2] {
+    [us.max(0).unsigned_abs(), us.min(0).unsigned_abs()]
+}
+
+/// The longest delay of [`set_side_delay`]
+pub const SIDE_DELAY_MAX_US: u32 = 60_000;
+
+/// Delays the left and the right channel of the streams to a device,
+/// followed while a stream runs
+pub fn set_side_delay(left_us: u32, right_us: u32) {
+    SIDE_DELAY_US[0].store(left_us.min(SIDE_DELAY_MAX_US), Ordering::Relaxed);
+    SIDE_DELAY_US[1].store(right_us.min(SIDE_DELAY_MAX_US), Ordering::Relaxed);
+}
+
+/// The delay lines of [`set_side_delay`], at the codec's rate
+struct SideDelay {
+    rate: u32,
+    lines: [Vec<f32>; 2],
+    at: usize,
+    samples: [usize; 2],
+    mono: bool,
+}
+
+impl SideDelay {
+    fn new(rate: u32) -> SideDelay {
+        // Both at their longest
+        let us = SIDE_DELAY_MAX_US + CHANNEL_SHIFT_MAX_US.unsigned_abs();
+        let n = (u64::from(rate) * u64::from(us) / 1_000_000) as usize + 1;
+        SideDelay { rate, lines: std::array::from_fn(|_| vec![0.0; n]), at: 0, samples: [0; 2], mono: false }
+    }
+
+    /// Takes the settings (once a frame)
+    fn refresh(&mut self) {
+        self.mono = mono();
+        let shift = shift_delays(channel_shift());
+        for ((n, us), shift) in self.samples.iter_mut().zip(&SIDE_DELAY_US).zip(shift) {
+            let us = us.load(Ordering::Relaxed) + shift;
+            *n = (u64::from(us) * u64::from(self.rate) / 1_000_000) as usize;
+        }
+    }
+
+    #[inline]
+    fn apply(&mut self, s: &[f32; LANES]) -> [f32; LANES] {
+        let mut out = *s;
+        let len = self.lines[0].len();
+        let mix = (s[0] + s[1]) * 0.5;
+        for (side, line) in self.lines.iter_mut().enumerate() {
+            line[self.at] = if self.mono { mix } else { s[side] };
+            out[side] = line[(self.at + len - self.samples[side]) % len];
+        }
+        self.at = (self.at + 1) % len;
+        out
+    }
+
+    fn reset(&mut self) {
+        self.lines.iter_mut().for_each(|l| l.fill(0.0));
+    }
+}
+
 impl FrameEncoder {
     #[inline]
     fn add(&mut self, s: &[f32; LANES], sink: &dyn SduSink) {
+        let delayed;
+        let s = match self.side_delay.as_mut() {
+            Some(d) => {
+                if self.fill == 0 {
+                    d.refresh();
+                }
+                delayed = d.apply(s);
+                &delayed
+            }
+            None => s,
+        };
         for (lane, &x) in self.lanes.iter_mut().zip(s) {
             lane[self.fill] = x;
         }
@@ -759,6 +937,7 @@ impl LeEncoder {
                 clock: crate::EncodeClock::default(),
                 alone: Arc::new(AtomicBool::new(false)),
                 channels: crate::channels::ChannelsHandle::default(),
+                side_delay: None,
                 replay,
                 game,
             },
@@ -862,6 +1041,8 @@ impl LeEncoder {
             c.alone.key()
         );
         self.frame.channels = handle;
+        let rate = self.frame.layout.channels.iter().map(|c| c.params.sample_rate).max().unwrap_or(48000);
+        self.frame.side_delay = Some(SideDelay::new(rate));
         self
     }
 
@@ -892,6 +1073,7 @@ impl LeEncoder {
     /// Captured audio (whole frames of the input format): every LC3 frame
     /// it completes goes to `sink` as one SDU set
     pub fn push(&mut self, raw: &[u8], sink: &dyn SduSink) {
+        self.resampler.set_pacing(sink.pacing_ppm());
         let in_ch = usize::from(self.input.channels);
         let t = self.input.sample;
         // Developer > Measurements: the source's channel options, the
@@ -1010,6 +1192,9 @@ impl LeEncoder {
     /// audio of an old stream)
     pub fn reset(&mut self) {
         self.frame.fill = 0;
+        if let Some(d) = self.frame.side_delay.as_mut() {
+            d.reset();
+        }
         self.frame.rates.iter_mut().flatten().for_each(Decimator::reset);
         self.resampler.reset();
         if let Some(m) = self.mixer.as_mut() {
@@ -1356,6 +1541,81 @@ mod tests {
             rs.process(x, x, &mut |l, _| out.push((l, 0.0)));
         }
         assert_eq!(out.iter().map(|o| o.0).collect::<Vec<_>>(), vec![0.0, 2.0, 4.0]);
+    }
+
+    #[test]
+    fn resample_pacing_tracks_small_clock_drift() {
+        for (ppm, expected) in [(150, 480_072usize), (-150, 479_928usize)] {
+            let mut rs = LinearResampler::new(48_000, 48_000);
+            rs.set_pacing(ppm);
+            let mut count = 0usize;
+            for _ in 0..480_000 {
+                rs.process(0.0, 0.0, &mut |_, _| count += 1);
+            }
+            assert!(count.abs_diff(expected) <= 2, "{ppm} ppm produced {count} samples");
+        }
+    }
+
+    #[test]
+    fn resample_pacing_switches_continuously_with_shared_stereo_phase() {
+        let mut rs = LinearResampler::new(48_000, 48_000);
+        let mut out = Vec::with_capacity(480_200);
+        let mut frame = 0usize;
+        for ppm in [0, 150, -150, 0] {
+            rs.set_pacing(ppm);
+            for _ in 0..120_000 {
+                let left = frame as f32 * 0.25;
+                rs.process(left, left + 10_000.0, &mut |l, r| out.push((l, r)));
+                frame += 1;
+            }
+        }
+
+        for &(left, right) in &out {
+            assert!((right - left - 10_000.0).abs() < 0.05, "stereo phase diverged: {left}, {right}");
+        }
+        for pair in out.windows(2) {
+            for delta in [pair[1].0 - pair[0].0, pair[1].1 - pair[0].1] {
+                assert!((0.1..=0.55).contains(&delta), "ramp discontinuity: {delta}");
+            }
+        }
+    }
+
+    #[test]
+    fn resample_pacing_back_at_zero_passes_the_input_through_again() {
+        for ppm in [150, -150] {
+            let mut rs = LinearResampler::new(48_000, 48_000);
+            let mut out = Vec::new();
+            let mut frame = 0usize;
+            let mut feed = |rs: &mut LinearResampler, out: &mut Vec<f32>, n: usize| {
+                for _ in 0..n {
+                    let v = frame as f32 * 0.25;
+                    rs.process(v, v, &mut |l, _| out.push(l));
+                    frame += 1;
+                }
+            };
+            rs.set_pacing(ppm);
+            // A third of a sample off the input samples
+            feed(&mut rs, &mut out, 2_222);
+            assert!(!rs.passthrough());
+            rs.set_pacing(0);
+            // Half a sample at most, at 50 ppm
+            feed(&mut rs, &mut out, 10_100);
+            assert!(rs.passthrough(), "{ppm} ppm");
+            for pair in out.windows(2) {
+                let delta = pair[1] - pair[0];
+                assert!((0.24..=0.26).contains(&delta), "{ppm} ppm: step of {delta}");
+            }
+            // Bit-exact from here on
+            let before = out.len();
+            feed(&mut rs, &mut out, 100);
+            let last = (frame - 1) as f32 * 0.25;
+            assert_eq!((out.len() - before, out.last().copied()), (100, Some(last)));
+        }
+        // Other rates keep interpolating, at their own rate
+        let mut rs = LinearResampler::new(44_100, 48_000);
+        rs.set_pacing(150);
+        rs.set_pacing(0);
+        assert!(!rs.passthrough() && !rs.settling);
     }
 
     #[test]
@@ -1794,6 +2054,46 @@ mod tests {
         assert_eq!(enc.sets_encoded(), 1);
         assert_eq!(sink.0.lock().unwrap()[0], silence_set(&p));
         assert!(LeEncoder::new(&p, InputFormat { channels: 0, ..input }).is_err());
+    }
+
+    #[test]
+    fn a_channel_shift_delays_one_side_only() {
+        assert_eq!(shift_delays(0), [0, 0]);
+        assert_eq!(shift_delays(5_000), [5_000, 0]);
+        assert_eq!(shift_delays(-300), [0, 300]);
+    }
+
+    #[test]
+    fn mono_is_the_mix_on_both_sides_with_the_shift_kept() {
+        let mut d = SideDelay::new(48000);
+        (d.samples, d.mono) = ([1, 0], true);
+        let mut s = [0.0; LANES];
+        (s[0], s[1]) = (0.8, 0.2);
+        assert_eq!(d.apply(&s)[..2], [0.0, 0.5]);
+        assert_eq!(d.apply(&[0.0; LANES])[..2], [0.5, 0.0]);
+    }
+
+    #[test]
+    fn a_side_is_played_later_by_its_delay() {
+        let mut d = SideDelay::new(48000);
+        d.samples = [3, 0];
+        let out: Vec<[f32; 2]> = (1..=6)
+            .map(|i| {
+                let mut s = [0.0; LANES];
+                (s[0], s[1]) = (i as f32, i as f32);
+                let o = d.apply(&s);
+                [o[0], o[1]]
+            })
+            .collect();
+        assert_eq!(out, [[0.0, 1.0], [0.0, 2.0], [0.0, 3.0], [1.0, 4.0], [2.0, 5.0], [3.0, 6.0]]);
+        // The longest delay fits the line
+        d.samples = [7680, 7680];
+        d.reset();
+        assert_eq!(d.apply(&[1.0; LANES])[..2], [0.0, 0.0]);
+        for _ in 1..7680 {
+            assert_eq!(d.apply(&[0.0; LANES])[..2], [0.0, 0.0]);
+        }
+        assert_eq!(d.apply(&[0.0; LANES])[..2], [1.0, 1.0]);
     }
 
     #[test]

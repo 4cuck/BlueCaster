@@ -141,7 +141,7 @@ Antes de escribir un cargador, pruebe en el adaptador la secuencia capturada con
 
 ### Ejecutar un script {#running-a-script}
 
-1. En modo de desarrollador, abra **Desarrollador > Chip**.
+1. En modo de desarrollador, abra **Herramientas > Elegir herramientas** y active **Herramientas del chip y adaptadores no compatibles**. Después, abra **Herramientas > Chip**.
 2. Elija el adaptador (con WinUSB).
 3. Escriba el script o abra un archivo.
 4. Haga clic en **Ejecutar**. La respuesta a cada línea aparece debajo.

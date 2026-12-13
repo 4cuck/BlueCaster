@@ -281,6 +281,11 @@ pub struct Profile {
     /// preset sets the rate (`le_mic_preset`). A save writes 0.
     #[serde(skip_serializing_if = "is_zero_u32")]
     pub mic_rate: u32,
+    /// LE Audio earbuds: the one whose microphone is used: "left" |
+    /// "right"; "" = auto (written only when chosen). The stream is set up
+    /// again on its links for a change.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub le_mic_side: String,
     /// The microphone's gain, noise suppression and gate (written only when
     /// not all off); a change applies to the running microphone in place
     #[serde(default, skip_serializing_if = "ipc::MicProcessing::is_default")]
@@ -373,6 +378,7 @@ impl Default for Profile {
             mic_default_input: true,
             voice_codec: String::new(),
             mic_rate: 0,
+            le_mic_side: String::new(),
             mic_processing: ipc::MicProcessing::default(),
             call_mic_processing: BTreeMap::new(),
             codec_settings: BTreeMap::new(),
@@ -637,6 +643,7 @@ impl Profile {
             le_call_preset: new.le_call_preset.clone(),
             le_call_game: new.le_call_game,
             le_mic_preset: new.le_mic_preset.clone(),
+            le_mic_side: new.le_mic_side.clone(),
             mic_rate: new.mic_rate,
             ..self.clone()
         };
@@ -866,7 +873,8 @@ impl Profile {
             sbcxq_bitpool: self.sbcxq_bitpool,
             sbc_min_bitpool: self.sbc_min_bitpool,
             sbcxq_min_bitpool: self.sbcxq_min_bitpool,
-            // Whoever starts the stream passes it through Settings::sbc_frame
+            // Whoever starts the stream passes it through Settings::sbc_frame,
+            // and max_media_payload through Settings::media_payload_limit
             sbc: codec::sbc::SbcParams {
                 blocks: self.sbc_blocks,
                 subbands: self.sbc_subbands,
@@ -889,12 +897,14 @@ impl Profile {
                 self.max_media_payload.unwrap_or(legacy_max_media_payload) as u32
             ),
             le: (self.le_audio && !self.hearing_aid).then(|| {
+                let mic_side = le_audio::plan::MicSide::from_key(&self.le_mic_side);
                 // Game Mode: its preset first (LC3's after it, should the
                 // headphones or the build not have it), its own microphone
                 // (the stream keeps it first next to the microphone)
                 if self.le_game {
                     return bt_host::LeRequest {
                         preferred_preset: Some(le_audio::presets::GAME.into()),
+                        mic_side,
                         ..bt_host::LeRequest::default()
                     };
                 }
@@ -904,6 +914,7 @@ impl Profile {
                     preferred_call_preset: (!self.le_call_preset.is_empty()).then(|| self.le_call_preset.clone()),
                     call_game: !self.le_call_preset.is_empty() && self.le_call_game,
                     preferred_mic_preset: (!self.le_mic_preset.is_empty()).then(|| self.le_mic_preset.clone()),
+                    mic_side,
                     ..bt_host::LeRequest::default()
                 }
             }),
@@ -2534,6 +2545,12 @@ mod tests {
         assert!(le.only_le_codec_differs(&game));
         // Nothing changed, something else too, a classic profile, hearing aids
         assert!(!le.only_le_codec_differs(&le));
+        // The microphone's earbud goes the same way, and is written only
+        // when chosen
+        let right = Profile { le_mic_side: "right".into(), ..le.clone() };
+        assert!(le.only_le_codec_differs(&right));
+        assert!(serde_json::to_value(&le).unwrap().get("le_mic_side").is_none());
+        assert_eq!(serde_json::to_value(&right).unwrap()["le_mic_side"], "right");
         assert!(!le.only_le_codec_differs(&Profile { headset_mic: "on".into(), ..ll.clone() }));
         let classic = Profile { le_audio: false, ..le.clone() };
         assert!(!classic.only_le_codec_differs(&Profile { le_low_latency: true, ..classic.clone() }));
