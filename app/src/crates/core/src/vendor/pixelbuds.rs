@@ -24,6 +24,11 @@
 //! refuse is no longer offered. When the mode read never answers, nothing
 //! is offered.
 //!
+//! While another app controls the earbuds, its calls are only watched: the
+//! mode shown comes from the earbuds' answer to a mode read and from the
+//! settings subscription, the batteries from the runtime info
+//! subscription, each paired with the app's call by channel and call id.
+//!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -472,11 +477,30 @@ struct Pixel {
     asked: Option<Asked>,
     calls: Vec<(u32, Call)>,
     next_call: u32,
+    /// Watching another app: its frames to the earbuds (the earbuds' own
+    /// go through `frames`), and its calls still open
+    app_frames: Frames,
+    app_calls: Vec<AppCall>,
 }
+
+/// A call another app made, by channel and call id
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AppCall {
+    channel: u32,
+    call: u32,
+    method: u32,
+    /// The setting a ReadSetting asked for
+    setting: Option<u64>,
+}
+
+/// Open calls of another app kept at most (a subscription stays open)
+const MAX_APP_CALLS: usize = 32;
 
 impl Pixel {
     fn new() -> Pixel {
         Pixel {
+            app_frames: Frames::default(),
+            app_calls: Vec::new(),
             frames: Frames::default(),
             channel: None,
             probes: 0,
@@ -632,6 +656,72 @@ impl Pixel {
             }
         }
     }
+
+    /// A call another app sent the earbuds: kept to read their answer
+    fn app_request(&mut self, p: Packet) {
+        if p.service != SERVICE_ID {
+            return;
+        }
+        let key = |c: &AppCall| c.channel == p.channel && c.call == p.call;
+        match p.kind {
+            REQUEST => {
+                let setting =
+                    (p.method == READ_SETTING).then(|| fields(&p.payload).and_then(|f| varint_field(&f, 4))).flatten();
+                self.app_calls.retain(|c| !key(c));
+                self.app_calls.push(AppCall { channel: p.channel, call: p.call, method: p.method, setting });
+                if self.app_calls.len() > MAX_APP_CALLS {
+                    self.app_calls.remove(0);
+                }
+            }
+            // A subscription cancelled
+            CLIENT_ERROR => self.app_calls.retain(|c| !key(c)),
+            _ => {}
+        }
+    }
+
+    /// What the earbuds sent another app, read against the app's calls
+    fn app_answer(&mut self, p: Packet, out: &mut Out) {
+        if p.service != SERVICE_ID && p.service != 0 {
+            return;
+        }
+        let Some(i) = self.app_calls.iter().position(|c| c.channel == p.channel && c.call == p.call) else {
+            return;
+        };
+        let call = self.app_calls[i];
+        if p.method != 0 && p.method != call.method {
+            return;
+        }
+        match p.kind {
+            RESPONSE | SERVER_ERROR => {
+                self.app_calls.remove(i);
+            }
+            SERVER_STREAM => {}
+            _ => return,
+        }
+        if p.status != OK {
+            return;
+        }
+        match (p.kind, call.method) {
+            (RESPONSE, READ_SETTING) if call.setting == Some(SETTING_NOISE.into()) => {
+                if let Some(Setting::Noise(mode)) = setting(&p.payload) {
+                    out.status.noise = Some(mode);
+                }
+            }
+            (SERVER_STREAM, SUBSCRIBE_SETTINGS) => {
+                if let Some(Setting::Noise(mode)) = setting(&p.payload) {
+                    out.status.noise = Some(mode);
+                }
+            }
+            (SERVER_STREAM, SUBSCRIBE_RUNTIME_INFO) => {
+                if let Some([case, left, right]) = batteries(&p.payload) {
+                    out.status.case = case;
+                    out.status.left = left;
+                    out.status.right = right;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Protocol for Pixel {
@@ -684,6 +774,25 @@ impl Protocol for Pixel {
         if let Some(a) = self.asked.filter(|a| a.until <= now) {
             tracing::info!("{NAME}: {:?} not confirmed", a.mode);
             self.asked = None;
+        }
+    }
+
+    /// The mode from the earbuds' answers to the app's mode reads and from
+    /// its settings subscription; the batteries from its runtime info
+    /// subscription. A write's answer carries no mode: not used.
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if from_earbuds {
+            for message in self.frames.feed(data) {
+                if let Some(p) = Packet::decode(&message) {
+                    self.app_answer(p, out);
+                }
+            }
+        } else {
+            for message in self.app_frames.feed(data) {
+                if let Some(p) = Packet::decode(&message) {
+                    self.app_request(p);
+                }
+            }
         }
     }
 }
@@ -863,6 +972,158 @@ mod tests {
         assert_eq!(refusal.len(), 1);
         let got = Packet::decode(&Frames::default().feed(&refusal[0])[0]).unwrap();
         assert_eq!((got.kind, got.status, got.call, got.method), (CLIENT_ERROR, FAILED_PRECONDITION, 7, 0x1234_5678));
+    }
+
+    /// A message from the earbuds on `channel`
+    fn buds(channel: u32, kind: u32, call: u32, method: u32, payload: &str) -> Vec<u8> {
+        let p = Packet { kind, channel, service: SERVICE_ID, method, payload: hex(payload), status: OK, call };
+        let (_, from, to) = CHANNELS.iter().find(|c| c.0 == channel).copied().unwrap();
+        frame(address(to, from), &p.encode())
+    }
+
+    /// Feeds the app's and the earbuds' bytes in small, interleaved pieces;
+    /// the app's go faster, as a request leaves before its answer comes
+    fn watch(p: &mut Pixel, out: &mut Out, app: &[u8], earbuds: &[u8]) {
+        let (mut a, mut e) = (app.chunks(4), earbuds.chunks(1));
+        loop {
+            let (x, y) = (a.next(), e.next());
+            if x.is_none() && y.is_none() {
+                break;
+            }
+            if let Some(x) = x {
+                p.observe(x, false, out);
+            }
+            if let Some(y) = y {
+                p.observe(y, true, out);
+            }
+        }
+        assert!(sent(out).is_empty());
+    }
+
+    #[test]
+    fn observe_another_app() {
+        use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+        let mut p = Pixel::new();
+        let mut out = Out::default();
+        // The app probes every channel; channel 21 answers
+        let probes: Vec<u8> =
+            CHANNELS.iter().flat_map(|&(c, ..)| request(c, GET_SOFTWARE_INFO, Vec::new(), PROBE_CALL)).collect();
+        watch(&mut p, &mut out, &probes, &buds(21, RESPONSE, PROBE_CALL, GET_SOFTWARE_INFO, ""));
+        assert_eq!(out.status, ipc::BudsStatus::default());
+
+        // Its mode read, subscriptions, and the answers to them
+        let app = [
+            read_setting(21, SETTING_NOISE, 2),
+            request(21, SUBSCRIBE_SETTINGS, Vec::new(), 4),
+            request(21, SUBSCRIBE_RUNTIME_INFO, Vec::new(), 1),
+        ]
+        .concat();
+        let earbuds = [
+            buds(21, RESPONSE, 2, READ_SETTING, "22 02 68 03"),
+            buds(21, SERVER_STREAM, 1, SUBSCRIBE_RUNTIME_INFO, "32 06 12 04 08 50 10 01"),
+        ]
+        .concat();
+        watch(&mut p, &mut out, &app, &earbuds);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert_eq!(out.status.left, Some(BudBattery { percent: 80, charging: false }));
+        assert!(out.status.noise_modes.is_empty());
+
+        // A write and its bare answer: not enough; the read-back is
+        watch(&mut p, &mut out, &write_noise(21, Anc, 100), &buds(21, RESPONSE, 100, WRITE_SETTING, ""));
+        assert_eq!(out.status.noise, Some(Transparency));
+        watch(
+            &mut p,
+            &mut out,
+            &read_setting(21, SETTING_NOISE, 101),
+            &buds(21, RESPONSE, 101, READ_SETTING, "22 02 68 02"),
+        );
+        assert_eq!(out.status.noise, Some(Anc));
+
+        // Changed on the earbuds: the settings subscription tells
+        watch(&mut p, &mut out, &[], &buds(21, SERVER_STREAM, 4, SUBSCRIBE_SETTINGS, "22 02 68 01"));
+        assert_eq!(out.status.noise, Some(Off));
+        assert!(sent(&mut out).is_empty());
+    }
+
+    #[test]
+    fn observe_without_context() {
+        let mut p = Pixel::new();
+        let mut out = Out::default();
+        // Answers to calls the app was not seen making
+        p.observe(&buds(18, RESPONSE, 2, READ_SETTING, "22 02 68 03"), true, &mut out);
+        p.observe(&buds(18, SERVER_STREAM, 4, SUBSCRIBE_SETTINGS, "22 02 68 03"), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // On another channel than the call, or for another setting's read
+        p.observe(&read_setting(18, SETTING_NOISE, 2), false, &mut out);
+        p.observe(&buds(19, RESPONSE, 2, READ_SETTING, "22 02 68 03"), true, &mut out);
+        p.observe(&read_setting(19, SETTING_LOOP, 3), false, &mut out);
+        p.observe(&buds(19, RESPONSE, 3, READ_SETTING, "22 02 68 03"), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // The app's own write is never the mode
+        p.observe(&write_noise(18, NoiseMode::Transparency, 100), false, &mut out);
+        assert_eq!(out.status.noise, None);
+        // A refused read gives nothing; the call is closed
+        let refused = Packet {
+            kind: SERVER_ERROR,
+            channel: 18,
+            service: SERVICE_ID,
+            method: READ_SETTING,
+            payload: hex("22 02 68 03"),
+            status: FAILED_PRECONDITION,
+            call: 2,
+        };
+        p.observe(&frame(address(PEER_CASE, PEER_A), &refused.encode()), true, &mut out);
+        p.observe(&buds(18, RESPONSE, 2, READ_SETTING, "22 02 68 03"), true, &mut out);
+        assert_eq!(out.status, ipc::BudsStatus::default());
+    }
+
+    #[test]
+    fn observe_garbage() {
+        let mut p = Pixel::new();
+        let mut out = Out::default();
+        p.observe(&read_setting(18, SETTING_NOISE, 2), false, &mut out);
+        // Another service's answer with the same ids, a broken CRC, noise
+        let other = Packet {
+            kind: RESPONSE,
+            channel: 18,
+            service: 0x4E4A_BEE7,
+            method: READ_SETTING,
+            payload: hex("22 02 68 03"),
+            status: OK,
+            call: 2,
+        };
+        p.observe(&frame(address(PEER_CASE, PEER_A), &other.encode()), true, &mut out);
+        let mut bad = buds(18, RESPONSE, 2, READ_SETTING, "22 02 68 03");
+        let n = bad.len();
+        bad[n - 3] ^= 0x40;
+        p.observe(&bad, true, &mut out);
+        let mut x = 0x1234_5678u32;
+        let noise: Vec<u8> = (0..5000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            })
+            .collect();
+        for piece in noise.chunks(97) {
+            p.observe(piece, true, &mut out);
+            p.observe(piece, false, &mut out);
+        }
+        assert_eq!(out.status, ipc::BudsStatus::default());
+        // Still read once a well-formed answer comes
+        p.observe(&[FLAG], true, &mut out);
+        p.observe(&buds(18, RESPONSE, 2, READ_SETTING, "22 02 68 02"), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+    }
+
+    #[test]
+    fn watcher_shows_read_only() {
+        let mut w = super::super::control::Watcher::new(&CONTROL, &[]);
+        assert_eq!(w.feed(&read_setting(18, SETTING_NOISE, 2), false), None);
+        let status = w.feed(&buds(18, RESPONSE, 2, READ_SETTING, "22 02 68 04"), true).unwrap();
+        assert_eq!(status.noise, Some(NoiseMode::Adaptive));
+        assert!(status.noise_read_only && status.noise_modes.is_empty());
     }
 
     #[test]

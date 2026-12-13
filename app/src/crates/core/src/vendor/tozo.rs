@@ -22,6 +22,10 @@
 //! still give the old mode. A mode changed on the headphones themselves is
 //! not reported.
 //!
+//! While another app controls the headphones, its frames are only watched:
+//! the mode shown comes from the headphones' answer to the app's mode read.
+//! A write's answer is a status, not the mode: not used.
+//!
 //! No Device ID record or service of TOZO's own is known: only developer
 //! mode's "Always" uses the protocol. Not tried with real headphones yet
 //! ([`super::Vendor::untested`]).
@@ -169,6 +173,10 @@ struct Tozo {
     transparency: bool,
     refused: Vec<NoiseMode>,
     asked: Option<Asked>,
+    /// Watching another app: its frames to the headphones (theirs go
+    /// through `frames`), and the parameters it read, not yet answered
+    app_frames: Frames,
+    app_reads: Vec<u8>,
 }
 
 impl Tozo {
@@ -183,6 +191,8 @@ impl Tozo {
             transparency: false,
             refused: Vec::new(),
             asked: None,
+            app_frames: Frames::default(),
+            app_reads: Vec::new(),
         }
     }
 
@@ -318,6 +328,29 @@ impl Protocol for Tozo {
         }
         self.pump(now, out);
     }
+
+    /// The mode from the headphones' answer to the app's mode read; a
+    /// read answer with no read of that parameter seen is not used
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            for r in self.app_frames.feed(data) {
+                if r.op == READ && r.payload.is_empty() && !self.app_reads.contains(&r.id) {
+                    self.app_reads.push(r.id);
+                }
+            }
+            return;
+        }
+        for r in self.frames.feed(data) {
+            if r.op != READ {
+                continue;
+            }
+            let Some(i) = self.app_reads.iter().position(|&id| id == r.id) else { continue };
+            self.app_reads.remove(i);
+            if let (NOISE_MODE, &[value]) = (r.id, &r.payload[..]) {
+                out.status.noise = noise_mode(value);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -404,6 +437,108 @@ mod tests {
         t.received(&hex("00 30 01 06 06"), &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
         assert!(!out.status.noise_modes.contains(&NoiseMode::Adaptive));
+    }
+
+    /// Feeds the app's and the headphones' bytes in small, interleaved
+    /// pieces; the app's go faster, as a read leaves before its answer comes
+    fn watch(t: &mut Tozo, out: &mut Out, app: &str, phones: &str) {
+        let (app, phones) = (hex(app), hex(phones));
+        let (mut a, mut p) = (app.chunks(2), phones.chunks(1));
+        loop {
+            let (x, y) = (a.next(), p.next());
+            if x.is_none() && y.is_none() {
+                break;
+            }
+            if let Some(x) = x {
+                t.observe(x, false, out);
+            }
+            if let Some(y) = y {
+                t.observe(y, true, out);
+            }
+        }
+        assert!(sent(out).is_empty());
+    }
+
+    #[test]
+    fn observe_another_app() {
+        use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        // Battery and mode read; only the mode is used
+        watch(&mut t, &mut out, "00 02 00 00 00 30 00 00", "00 02 01 59 59 00 30 01 02 02");
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(out.status.noise_modes.is_empty());
+
+        // A write and its status: not enough; the read-back is
+        watch(&mut t, &mut out, "10 04 01 01 01", "10 04 01 00 00");
+        assert_eq!(out.status.noise, Some(Transparency));
+        watch(&mut t, &mut out, "00 30 00 00", "00 30 01 01 01");
+        assert_eq!(out.status.noise, Some(Anc));
+        watch(&mut t, &mut out, "10 04 01 00 00 00 30 00 00", "10 04 01 00 00 00 30 01 00 00");
+        assert_eq!(out.status.noise, Some(Off));
+        watch(&mut t, &mut out, "00 30 00 00", "00 30 01 06 06");
+        assert_eq!(out.status.noise, Some(Adaptive));
+        // A mode not offered here (wind) shows none
+        watch(&mut t, &mut out, "00 30 00 00", "00 30 01 03 03");
+        assert_eq!(out.status.noise, None);
+    }
+
+    #[test]
+    fn observe_without_context() {
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        // A mode answer with no read of it seen
+        t.observe(&hex("00 30 01 02 02"), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // The app's write alone, its taken status, and the noise
+        // cancelling parameter's answer: none of them is the mode
+        t.observe(&hex("10 05 01 01 01 00 04 00 00"), false, &mut out);
+        t.observe(&hex("10 05 01 00 00 00 04 01 01 01"), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // One read, one answer: a second answer is not used
+        t.observe(&hex("00 30 00 00"), false, &mut out);
+        t.observe(&hex("00 30 01 01 01 00 30 01 02 02"), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+    }
+
+    #[test]
+    fn observe_garbage() {
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        t.observe(&hex("00 30 00 00"), false, &mut out);
+        // Another packet's bytes, a wrong check byte, an over-long length
+        t.observe(&hex("AA 55 FF 00 30 01 02 03 00 30 FF 01"), true, &mut out);
+        let mut x = 0x2468_ACE1u32;
+        let noise: Vec<u8> = (0..3000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                // Never a frame that could carry the mode
+                (x as u8) | 0x80
+            })
+            .collect();
+        for piece in noise.chunks(61) {
+            t.observe(piece, true, &mut out);
+            t.observe(piece, false, &mut out);
+        }
+        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert!(sent(&mut out).is_empty());
+        // Any bytes at all, both ways: no panic
+        let any: Vec<u8> = noise.iter().map(|b| b.rotate_left(3) ^ 0x5A).collect();
+        for piece in any.chunks(7) {
+            t.observe(piece, true, &mut out);
+            t.observe(piece, false, &mut out);
+        }
+    }
+
+    #[test]
+    fn watcher_shows_read_only() {
+        let mut w = super::super::control::Watcher::new(&CONTROL, &[]);
+        assert_eq!(w.feed(&hex("00 30 00 00"), false), None);
+        let status = w.feed(&hex("00 30 01 01 01"), true).unwrap();
+        assert_eq!(status.noise, Some(NoiseMode::NoiseCancellation));
+        assert!(status.noise_read_only && status.noise_modes.is_empty());
     }
 
     #[test]
