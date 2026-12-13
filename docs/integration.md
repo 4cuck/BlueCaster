@@ -284,7 +284,7 @@ A channel also closes when the pipe connection ends, or with an `rfcomm_closed` 
 
 Available when `welcome.features` contains `"gatt"`. The GATT passthrough does for LE devices what the RFCOMM passthrough does for Classic ones. A tool reaches the headphones' own GATT services (for example Qualcomm GAIA, `00001100-d102-11e1-9b23-00025b00a5a5`) over the LE link BlueCaster already has. Windows itself does not see headphones connected through BlueCaster over LE.
 
-Only vendor services are passed through: 128-bit UUIDs, and the member UUIDs `FD00`-`FFFF` (for example Fast Pair, `FE2C`). The Bluetooth SIG's services (16-bit UUIDs below `FD00`: LE Audio, battery, device information, ...) belong to BlueCaster. `gatt.open` refuses them with `gatt.service_reserved`.
+Only vendor services are passed through: 128-bit UUIDs, and the member UUIDs `FD00`-`FFFF` (for example Fast Pair, `FE2C`). Standard Bluetooth SIG services (16-bit UUIDs below `FD00`, such as LE Audio, battery and device information) and the hearing aid service (`FDF0`) are reserved for BlueCaster. `gatt.open` rejects them with `gatt.service_reserved`.
 
 UUIDs are given as for `rfcomm.open`: a full 128-bit UUID or a 16-bit `"xxxx"` on the Bluetooth base UUID. The core answers with full lower-case 128-bit UUIDs.
 
@@ -315,6 +315,7 @@ Earbuds connected over LE Audio are two devices, one per earbud. A vendor servic
 - Notifications arrive as `gatt_notification` events `{session_id, characteristic, data}`, only on the connection that opened the session.
 - Errors: `gatt.no_session`, `gatt.no_characteristic`, `gatt.failed` (the device's ATT error, for example `0x03` write not permitted), `gatt.timeout` (no answer in time: the request may or may not have completed), `gatt.bad_request`.
 - Notifications stay on in the device after `gatt.close`. The core stops passing them on.
+- If two clients open the same service, both receive all of its notifications.
 
 {: .warning }
 As with RFCOMM, the LE link carries the audio too. Send large amounts of data slowly.
