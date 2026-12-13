@@ -673,6 +673,7 @@
   "ui.dev.le_game_pd_hint": "Temps pour décoder une trame, dans les limites du casque. Relance le flux.",
   "ui.dev.le_mic_retry_same_link": "Réessayer sans le micro sur la même connexion",
   "ui.dev.keys_section": "Clés d'association et Windows",
+  "ui.dev.ui_section": "Interface",
   "ui.dev.le_keys_to_windows": "Copier aussi les clés LE dans Windows lors de la restauration du pilote d'origine",
   "ui.dev.keys_adapter": "Adaptateur",
   "ui.dev.keys_compare": "Comparer avec Windows",

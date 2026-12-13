@@ -673,6 +673,7 @@
   "ui.dev.le_game_pd_hint": "Tiempo para decodificar una trama, dentro de los límites de los auriculares. Reinicia la transmisión.",
   "ui.dev.le_mic_retry_same_link": "Reintentar sin el micrófono en la misma conexión",
   "ui.dev.keys_section": "Claves de emparejamiento y Windows",
+  "ui.dev.ui_section": "Interfaz",
   "ui.dev.le_keys_to_windows": "Copiar también las claves LE a Windows al restaurar el controlador original",
   "ui.dev.keys_adapter": "Adaptador",
   "ui.dev.keys_compare": "Comparar con Windows",

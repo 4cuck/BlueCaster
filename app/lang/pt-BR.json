@@ -673,6 +673,7 @@
   "ui.dev.le_game_pd_hint": "Tempo para decodificar um quadro, dentro dos limites dos fones. Reinicia o stream.",
   "ui.dev.le_mic_retry_same_link": "Tentar novamente sem o microfone na mesma conexão",
   "ui.dev.keys_section": "Chaves de pareamento e Windows",
+  "ui.dev.ui_section": "Interface",
   "ui.dev.le_keys_to_windows": "Copiar também as chaves LE para o Windows ao restaurar o driver original",
   "ui.dev.keys_adapter": "Adaptador",
   "ui.dev.keys_compare": "Comparar com o Windows",

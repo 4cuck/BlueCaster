@@ -129,7 +129,7 @@ impl Core {
         self.store.snap.as_ref()
     }
 
-    /// Developer > Debug's "Show unsupported features": the screens show
+    /// Developer > Debug > UI's "Show unsupported features": the screens show
     /// everything as supported (`ui_model::view::preview`), also after the
     /// next start
     pub fn set_assume_supported(&mut self, on: bool, cx: &mut Context<Self>) {

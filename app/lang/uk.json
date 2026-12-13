@@ -673,6 +673,7 @@
   "ui.dev.le_game_pd_hint": "Час навушників на декодування кадру, у заданих ними межах. Потік запуститься знову.",
   "ui.dev.le_mic_retry_same_link": "Повторити без мікрофона в тому самому з'єднанні",
   "ui.dev.keys_section": "Ключі сполучення і Windows",
+  "ui.dev.ui_section": "Інтерфейс",
   "ui.dev.le_keys_to_windows": "Також копіювати ключі LE у Windows під час відновлення початкового драйвера",
   "ui.dev.keys_adapter": "Адаптер",
   "ui.dev.keys_compare": "Порівняти з Windows",

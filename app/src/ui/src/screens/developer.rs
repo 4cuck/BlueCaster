@@ -76,6 +76,8 @@ enum DebugPart {
     Mediatek,
     LeAudio,
     Keys,
+    /// The screens as if everything were supported
+    Ui,
 }
 
 /// A text field bound to a setting: shows the saved value, saves what is
@@ -187,8 +189,8 @@ enum Place {
     Features(&'static str),
     Codecs(CodecPart),
     Logging,
-    /// Debug: the card above its parts (None), or a part
-    Debug(Option<DebugPart>),
+    /// A part of Debug
+    Debug(DebugPart),
 }
 
 impl Place {
@@ -992,6 +994,7 @@ impl Developer {
             Choice::new(DebugPart::Mediatek, t("ui.dev.mtk_section")),
             Choice::new(DebugPart::LeAudio, t("ui.dev.le_section")),
             Choice::new(DebugPart::Keys, t("ui.dev.keys_section")),
+            Choice::new(DebugPart::Ui, t("ui.dev.ui_section")),
         ];
         let pick = ui::segmented(
             "dev-debug-part",
@@ -1002,11 +1005,11 @@ impl Developer {
                 cx.notify();
             }),
         );
+        // The adapter experiments' note is not about the screens
         tab_panel()
-            .child(intro_banner(active, "ui.dev.debug_intro", cx))
-            .children(self.cards(Place::Debug(None), false, snap, cx))
+            .when(self.debug_part != DebugPart::Ui, |d| d.child(intro_banner(active, "ui.dev.debug_intro", cx)))
             .child(div().flex().child(pick))
-            .children(self.cards(Place::Debug(Some(self.debug_part)), true, snap, cx))
+            .children(self.cards(Place::Debug(self.debug_part), true, snap, cx))
     }
 
     /// The adapters the comparison can be run for, and the one chosen
@@ -1403,19 +1406,10 @@ fn logging_sections() -> Vec<Section> {
     ]
 }
 
-/// Debug: the card above its parts, then MediaTek, LE Audio and the pairing
-/// keys
+/// Debug: MediaTek, LE Audio, the pairing keys and the screens
 fn debug_sections() -> Vec<Section> {
-    let part = |p| Place::Debug(Some(p));
+    let part = Place::Debug;
     vec![
-        Section {
-            id: "debug",
-            place: Place::Debug(None),
-            title: None,
-            title_texts: Vec::new(),
-            hint: None,
-            rows: vec![Row::AssumeSupported],
-        },
         Section::keyed(
             "mtk",
             part(DebugPart::Mediatek),
@@ -1517,6 +1511,7 @@ fn debug_sections() -> Vec<Section> {
                 Row::KeysCompare,
             ],
         ),
+        Section::keyed("ui", part(DebugPart::Ui), "ui.dev.ui_section", vec![Row::AssumeSupported]),
     ]
 }
 
