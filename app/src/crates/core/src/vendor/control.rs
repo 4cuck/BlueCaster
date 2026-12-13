@@ -49,6 +49,12 @@ impl Out {
     pub fn send(&mut self, frame: Vec<u8>) {
         self.frames.push(frame);
     }
+
+    /// The frames asked for so far, taken (a protocol's tests)
+    #[cfg(test)]
+    pub fn take_sent(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.frames)
+    }
 }
 
 /// A maker's control protocol, without I/O: the session calls it with what
