@@ -299,7 +299,8 @@ mod page_tests;
 #[cfg(test)]
 mod select_tests;
 
-/// A few choices side by side, one chosen
+/// A few choices side by side, one chosen. When they do not fit on one row,
+/// they wrap into even rows of equal cells instead of scrolling
 pub fn segmented<T: Clone + PartialEq + 'static>(
     id: impl Into<ElementId>,
     value: &T,
@@ -308,28 +309,207 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
 ) -> impl IntoElement {
     let selected = choices.iter().position(|c| c.value == *value).unwrap_or(0);
     let values: Vec<T> = choices.iter().map(|c| c.value.clone()).collect();
-    let many = choices.len() > 6;
-    TabBar::new(id)
-        .segmented()
-        // In a narrow window the choices scroll instead of reaching past the
-        // window's edge; with many (the developer screen's Tools), those that
-        // do not fit are also in a menu at the end
-        .min_w_0()
-        .max_w_full()
-        .menu(many)
-        .selected_index(selected)
-        .children(choices.into_iter().map(|c| {
-            let mut tab = Tab::new().label(c.label).disabled(c.disabled);
-            if let Some(i) = c.icon {
-                tab = tab.prefix(icon(i).small());
-            }
-            tab
-        }))
-        .on_click(move |index: &usize, window, cx| {
-            if let Some(v) = values.get(*index) {
+    Segmented {
+        id: id.into(),
+        selected,
+        items: choices.into_iter().map(|c| (c.label, c.icon, c.disabled)).collect(),
+        on_click: Rc::new(move |index, window, cx| {
+            if let Some(v) = values.get(index) {
                 on_change(v, window, cx);
             }
-        })
+        }),
+    }
+}
+
+/// What a [`segmented`] measured in the frame before: its own width, and
+/// each choice's width on one row
+#[derive(Default)]
+struct SegmentedFit {
+    width: Cell<Pixels>,
+    items: RefCell<Vec<Pixels>>,
+}
+
+impl SegmentedFit {
+    /// The width all choices need on one row, as the library's bar lays them
+    /// out (4 px padding each side, 2 px between)
+    fn one_row(&self) -> Option<Pixels> {
+        let items = self.items.borrow();
+        if items.is_empty() || items.iter().any(|w| *w <= px(0.)) {
+            return None;
+        }
+        let sum: f32 = items.iter().map(|w| f32::from(*w)).sum();
+        Some(px(sum + 8. + 2. * (items.len() as f32 - 1.)))
+    }
+
+    fn widest(&self) -> Pixels {
+        self.items.borrow().iter().copied().fold(px(0.), Pixels::max)
+    }
+}
+
+type SegmentedClick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+struct Segmented {
+    id: ElementId,
+    selected: usize,
+    items: Vec<(SharedString, Option<IconName>, bool)>,
+    on_click: SegmentedClick,
+}
+
+/// Rows and columns for `n` cells `cell` wide in `width`: as few rows as fit,
+/// the cells spread evenly over them (9 in two rows: 5 and 4, not 8 and 1)
+fn segmented_grid(n: usize, cell: Pixels, width: Pixels) -> (usize, usize) {
+    let fit = ((f32::from(width) - 8. + 2.) / (f32::from(cell) + 2.)).floor().max(1.) as usize;
+    let rows = n.div_ceil(fit.min(n).max(1));
+    (rows, n.div_ceil(rows))
+}
+
+impl RenderOnce for Segmented {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_kit::base::ElementExt as _;
+        use gpui_kit::component::ActiveTheme as _;
+
+        let fit: Rc<SegmentedFit> = window
+            .use_keyed_state(format!("{}-fit", self.id), cx, |_, _| Rc::new(SegmentedFit::default()))
+            .read(cx)
+            .clone();
+        let n = self.items.len();
+        fit.items.borrow_mut().resize(n, px(0.));
+        // A refresh asked for while drawing is lost: draw the view again next frame
+        let view = window.current_view();
+        let redraw = move |window: &mut Window| window.on_next_frame(move |_, cx| cx.notify(view));
+
+        // Each choice measured on one row, out of sight: the next frame
+        // decides from these whether the choices still fit
+        let measure = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            // Clipped to nothing: hidden, but still laid out and measured
+            .h_0()
+            .overflow_hidden()
+            .flex()
+            .children(self.items.iter().enumerate().map(|(ix, (label, i, _))| {
+                let fit = fit.clone();
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .text_sm()
+                    .whitespace_nowrap()
+                    .when_some(*i, |d, i| d.child(icon(i).small()))
+                    .child(div().px(px(12.)).child(label.clone()))
+                    .on_prepaint(move |bounds, window, _| {
+                        let mut items = fit.items.borrow_mut();
+                        if items.get(ix).is_some_and(|w| (*w - bounds.size.width).abs() > px(0.5)) {
+                            items[ix] = bounds.size.width;
+                            redraw(window);
+                        }
+                    })
+            }));
+        let record_width = {
+            let fit = fit.clone();
+            move |bounds: gpui_kit::Bounds<Pixels>, window: &mut Window, _: &mut App| {
+                if (fit.width.get() - bounds.size.width).abs() > px(0.5) {
+                    fit.width.set(bounds.size.width);
+                    redraw(window);
+                }
+            }
+        };
+
+        let width = fit.width.get();
+        let wrap = n > 1 && width > px(0.) && fit.one_row().is_some_and(|row| width + px(1.) < row);
+        let on_click = self.on_click.clone();
+        let base = div().relative().min_w_0().max_w_full();
+
+        if !wrap {
+            let bar = TabBar::new(self.id.clone())
+                .segmented()
+                // Until it is measured, a bar too narrow scrolls rather than
+                // reaching past the window's edge
+                .min_w_0()
+                .max_w_full()
+                .selected_index(self.selected)
+                .children(self.items.into_iter().map(|(label, i, disabled)| {
+                    let mut tab = Tab::new().label(label).disabled(disabled);
+                    if let Some(i) = i {
+                        tab = tab.prefix(icon(i).small());
+                    }
+                    tab
+                }))
+                .on_click(move |index: &usize, window, cx| on_click(*index, window, cx));
+            return base.flex().child(bar).child(measure).on_prepaint(record_width).into_any_element();
+        }
+
+        let (rows, cols) = segmented_grid(n, fit.widest(), width);
+        let theme = cx.theme();
+        let (fg, active_fg, muted, pill) =
+            (theme.tab_foreground, theme.tab_active_foreground, theme.muted_foreground, theme.background);
+        let radius = theme.radius_lg;
+        let inner_radius = (radius - px(2.)).max(px(0.));
+        // A hair under an even share, so rounding never pushes the last cell of a
+        // row onto the next; growing makes up the rest
+        let basis = gpui_kit::relative(1. / cols as f32 - 0.001);
+        let cells = self.items.into_iter().enumerate().map(|(ix, (label, i, disabled))| {
+            let chosen = ix == self.selected;
+            let on_click = on_click.clone();
+            div().flex_grow(1.).flex_shrink_0().flex_basis(basis).p(px(1.)).child(
+                gpui_kit::base::Tab::new(ix)
+                    .selected(chosen)
+                    .disabled(disabled)
+                    .set_position(ix + 1, n)
+                    .accessibility_label(label.clone())
+                    .on_click(move |_, window, cx| on_click(ix, window, cx))
+                    .flex()
+                    .items_center()
+                    .h(px(32.))
+                    .text_sm()
+                    .rounded(radius)
+                    .text_color(if disabled {
+                        muted
+                    } else if chosen {
+                        active_fg
+                    } else {
+                        fg
+                    })
+                    .when(!disabled && !chosen, |d| d.hover(|s| s.text_color(active_fg)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(24.))
+                            .px(px(12.))
+                            .gap_1()
+                            .items_center()
+                            .justify_center()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .rounded(inner_radius)
+                            .when(chosen, |d| d.bg(pill).shadow_xs())
+                            .when_some(i, |d, i| d.child(icon(i).small()))
+                            .child(label),
+                    ),
+            )
+        });
+        base.child(
+            gpui_kit::base::Tabs::new(self.id)
+                .flex()
+                .flex_wrap()
+                .px(px(3.))
+                .py(px(1.))
+                .rounded(radius)
+                .bg(theme.tab_bar_segmented)
+                .children(cells)
+                // Empty cells fill the last row: its choices stay as wide
+                // as the others
+                .children((n..rows * cols).map(|_| div().flex_grow(1.).flex_shrink_0().flex_basis(basis))),
+        )
+        .child(measure)
+        .on_prepaint(record_width)
+        .into_any_element()
+    }
 }
 
 /// A page's tabs, each with its icon before its name (Diagnostics, Developer)
