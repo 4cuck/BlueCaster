@@ -50,12 +50,9 @@ impl Out {
         self.frames.push(frame);
     }
 
-    /// The frames asked for so far, taken (a protocol's tests)
     /// The frames asked for so far, taken out (protocol tests)
     #[cfg(test)]
     pub(crate) fn take_sent(&mut self) -> Vec<Vec<u8>> {
-    #[cfg(test)]
-    pub fn take_sent(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.frames)
     }
 }
