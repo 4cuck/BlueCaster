@@ -2132,10 +2132,9 @@ impl Inner {
         drop(old);
     }
 
-    /// The stream to the earbuds ended: their control channel closes, and
-    /// the next stream may open it again
-    pub fn end_earbuds(&self) {
-        self.stop_earbuds();
+    /// A stream session starts (no link yet): another app's channel of an
+    /// earlier session no longer keeps BlueCaster's own control closed
+    pub fn new_earbuds_session(&self) {
         self.external_control.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
