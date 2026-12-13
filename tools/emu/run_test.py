@@ -1992,6 +1992,15 @@ LINK_CASES = {
         ('sink.log', r'ending the link: the PC opened A2DP again', True),
         ('bluecaster.log', r'state Error', False),
     ]),
+    # Headphones that stop answering on the link after SUSPEND (MOMENTUM
+    # True Wireless 5 after a host-timed aptX Adaptive stream, issue #671)
+    # and page the PC once it has timed out: the restart drops that link and
+    # waits it out rather than failing with the pairing-mode error
+    'switch-link-hangs': (['--hangs-after-suspend', '14'], ['--duration', '30', '--restart-streaming', '3'], [
+        ('bluecaster.log', r'does not answer on its link: dropping it.*state Streaming', True),
+        ('sink.log', r'SUSPEND accepted: hanging', True),
+        ('bluecaster.log', r'state Error', False),
+    ]),
     # ...and the same headphones a moment later: the PC's A2DP channel
     # opened, and the link ends before the capability discovery finishes.
     # The connection fails at once and pages them again, rather than
