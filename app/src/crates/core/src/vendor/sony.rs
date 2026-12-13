@@ -23,6 +23,14 @@
 //! their general settings it is cannot be told reliably (the hint tells the
 //! user instead).
 //!
+//! While a stream runs, the same channel carries noise control ([`CONTROL`]):
+//! noise cancelling, ambient sound or both off, and each bud's and the
+//! case's battery. Which noise control setting the headphones have, and so
+//! the modes offered, comes from the functions they list and the setting's
+//! bytes they report; a mode is shown once they notify it or a read-back
+//! reports it. Their noise adaptation and ambient level are written back as
+//! read.
+//!
 //! Not tried with real headphones yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -31,8 +39,10 @@ use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
+use ipc::{BudBattery, BudsStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
+use super::control::{self, Control, Out};
 use super::{Asked, CodecSwitch};
 
 /// The control service of the second generation, tried first
@@ -676,6 +686,461 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     write_mode(&mut link, &h, setting, Mode { value: before, extra: mode.extra })
 }
 
+// Noise control, over a channel the session holds open ([`CONTROL`])
+
+/// What the stream's control session uses ([`super::Vendor::control`])
+pub const CONTROL: Control = Control { places, protocol: noise };
+
+fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+    PLACES.to_vec()
+}
+
+fn noise() -> Box<dyn control::Protocol> {
+    Box::new(Noise::default())
+}
+
+const NC_READ: u8 = 0x66;
+const NC_ANSWER: u8 = 0x67;
+const NC_WRITE: u8 = 0x68;
+const NC_NOTIFY: u8 = 0x69;
+/// Functions listed for noise cancelling with ambient sound: the first
+/// generation's, the second's, the second's with noise adaptation
+const FN_NC_V1: u8 = 0x62;
+const FN_NC_V2: u8 = 0x6B;
+const FN_NC_ADAPTATION: u8 = 0x6D;
+/// The second generation's ambient sound without noise cancelling
+const FN_AMBIENT_V2: u8 = 0x67;
+
+/// The first generation's battery requests, answers and notifications
+const BATTERY_V1: [u8; 3] = [0x10, 0x11, 0x13];
+/// ... the second's
+const BATTERY_V2: [u8; 3] = [0x22, 0x23, 0x25];
+/// Functions listed for each bud's battery and the case's: first
+/// generation, second, second with a threshold
+const FN_BUDS_V1: u8 = 0x15;
+const FN_CASE_V1: u8 = 0x18;
+const FN_BUDS_V2: u8 = 0x21;
+const FN_CASE_V2: u8 = 0x22;
+const FN_BUDS_THRESHOLD: u8 = 0x29;
+const FN_CASE_THRESHOLD: u8 = 0x2A;
+
+/// From a mode written to its notification; then it is read back
+const NOISE_WAIT: Duration = Duration::from_secs(2);
+
+/// The noise control setting the headphones have, by the functions they
+/// list. Each is read and written whole: what is not changed is written
+/// back as read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NcSetting {
+    /// `EF NT NV AT AI AL`: effect, NC type, NC value, ambient type, voice, level
+    V1,
+    /// `VC TE MD AM AL [ON SN]`: changed, on, NC or ambient, voice, level
+    /// (and noise adaptation): its sub-type, 17 or 19
+    V2(u8),
+    /// `VC TE AM AL`: ambient sound only
+    V2Ambient,
+}
+
+/// Newest variant first; None: no noise control known to us
+fn nc_setting(generation: Generation, functions: &[u8]) -> Option<NcSetting> {
+    let has = |f| functions.contains(&f);
+    match generation {
+        Generation::V1 => has(FN_NC_V1).then_some(NcSetting::V1),
+        Generation::V2 if has(FN_NC_ADAPTATION) => Some(NcSetting::V2(0x19)),
+        Generation::V2 if has(FN_NC_V2) => Some(NcSetting::V2(0x17)),
+        Generation::V2 => has(FN_AMBIENT_V2).then_some(NcSetting::V2Ambient),
+    }
+}
+
+impl NcSetting {
+    fn sub_type(self) -> u8 {
+        match self {
+            NcSetting::V1 => 0x02,
+            NcSetting::V2(t) => t,
+            NcSetting::V2Ambient => 0x22,
+        }
+    }
+
+    /// The bytes after the sub-type
+    fn size(self) -> usize {
+        match self {
+            NcSetting::V1 => 6,
+            NcSetting::V2(0x19) => 7,
+            NcSetting::V2(_) => 5,
+            NcSetting::V2Ambient => 4,
+        }
+    }
+
+    fn read(self) -> [u8; 2] {
+        [NC_READ, self.sub_type()]
+    }
+
+    /// Its bytes in an answer (`command` 67) or a notification (69), when
+    /// they have the layout known (another length: not ours to write)
+    fn parse(self, command: u8, payload: &[u8]) -> Option<Vec<u8>> {
+        match payload {
+            [c, t, fields @ ..] if *c == command && *t == self.sub_type() && fields.len() == self.size() => {
+                Some(fields.to_vec())
+            }
+            _ => None,
+        }
+    }
+
+    /// The modes these bytes allow: none for a first-generation NC type
+    /// other than on/off and dual/single/off
+    fn modes(self, f: &[u8]) -> Vec<NoiseMode> {
+        use NoiseMode::{NoiseCancellation, Off, Transparency};
+        match self {
+            NcSetting::V1 if matches!(f.get(1), Some(0x00 | 0x02)) => vec![Off, NoiseCancellation, Transparency],
+            NcSetting::V1 => Vec::new(),
+            NcSetting::V2(_) => vec![Off, NoiseCancellation, Transparency],
+            NcSetting::V2Ambient => vec![Off, Transparency],
+        }
+    }
+
+    /// The mode in force; None for one not offered (the first generation's
+    /// wind noise reduction, say)
+    fn mode(self, f: &[u8]) -> Option<NoiseMode> {
+        match (self, f) {
+            (NcSetting::V1, [0x00, ..]) => Some(NoiseMode::Off),
+            (NcSetting::V1, [_, 0x02, 0x02, ..] | [_, 0x00, 0x01, ..]) => Some(NoiseMode::NoiseCancellation),
+            (NcSetting::V1, [_, 0x00 | 0x02, 0x00, ..]) => Some(NoiseMode::Transparency),
+            (NcSetting::V2(_), [_, 0x00, ..]) | (NcSetting::V2Ambient, [_, 0x00, ..]) => Some(NoiseMode::Off),
+            (NcSetting::V2(_), [_, 0x01, 0x00, ..]) => Some(NoiseMode::NoiseCancellation),
+            (NcSetting::V2(_), [_, 0x01, 0x01, ..]) | (NcSetting::V2Ambient, [_, 0x01, ..]) => {
+                Some(NoiseMode::Transparency)
+            }
+            _ => None,
+        }
+    }
+
+    /// The write of `mode` over the bytes read last
+    fn write(self, f: &[u8], mode: NoiseMode) -> Option<Vec<u8>> {
+        if f.len() != self.size() || !self.modes(f).contains(&mode) {
+            return None;
+        }
+        let mut f = f.to_vec();
+        match self {
+            NcSetting::V1 => {
+                // On is sent as "adjusted", as the app does
+                f[0] = if mode == NoiseMode::Off { 0x00 } else { 0x11 };
+                match mode {
+                    NoiseMode::NoiseCancellation => f[2] = if f[1] == 0x02 { 0x02 } else { 0x01 },
+                    NoiseMode::Transparency => f[2] = 0x00,
+                    _ => {}
+                }
+            }
+            NcSetting::V2(_) | NcSetting::V2Ambient => {
+                f[0] = 0x01;
+                f[1] = u8::from(mode != NoiseMode::Off);
+                if let NcSetting::V2(_) = self {
+                    match mode {
+                        NoiseMode::NoiseCancellation => f[2] = 0x00,
+                        NoiseMode::Transparency => f[2] = 0x01,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut payload = vec![NC_WRITE, self.sub_type()];
+        payload.extend(f);
+        Some(payload)
+    }
+}
+
+/// The battery requests the functions listed allow: the buds' and the
+/// case's sub-types
+fn battery_reads(generation: Generation, functions: &[u8]) -> Vec<[u8; 2]> {
+    let has = |f| functions.contains(&f);
+    let (buds, case) = match generation {
+        Generation::V1 => (has(FN_BUDS_V1).then_some(0x01), has(FN_CASE_V1).then_some(0x02)),
+        Generation::V2 => (
+            if has(FN_BUDS_THRESHOLD) { Some(0x09) } else { has(FN_BUDS_V2).then_some(0x01) },
+            if has(FN_CASE_THRESHOLD) { Some(0x0A) } else { has(FN_CASE_V2).then_some(0x02) },
+        ),
+    };
+    let request = if generation == Generation::V1 { BATTERY_V1[0] } else { BATTERY_V2[0] };
+    [buds, case].into_iter().flatten().map(|t| [request, t]).collect()
+}
+
+/// A level and its charging byte; a level of 0 is a bud not there
+fn bud(level: u8, charging: u8) -> Option<BudBattery> {
+    (1..=100).contains(&level).then_some(BudBattery { percent: level, charging: charging == 0x01 })
+}
+
+/// A battery answer or notification into `status`; false: not one
+fn battery(generation: Generation, payload: &[u8], status: &mut BudsStatus) -> bool {
+    let [_, answer, notify] = if generation == Generation::V1 { BATTERY_V1 } else { BATTERY_V2 };
+    match *payload {
+        [c, 0x01 | 0x09, ll, lc, rl, rc, ..] if c == answer || c == notify => {
+            status.left = bud(ll, lc);
+            status.right = bud(rl, rc);
+            true
+        }
+        [c, 0x02 | 0x0A, level, charging, ..] if c == answer || c == notify => {
+            status.case = bud(level, charging);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// What a command's answer is for
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    Protocol,
+    Functions,
+    Noise,
+    /// No answer waited for (a write, a battery read)
+    Nothing,
+}
+
+/// The step of the handshake
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Phase {
+    #[default]
+    Protocol,
+    Functions,
+    Noise,
+    /// The modes are offered
+    Ready,
+    /// No noise control on this channel
+    Done,
+}
+
+/// A command sent and not acknowledged yet
+struct InFlight {
+    bytes: Vec<u8>,
+    want: Want,
+    sends: usize,
+    until: Instant,
+}
+
+/// A mode asked for and not confirmed yet
+#[derive(Debug, Clone, Copy)]
+struct Asking {
+    mode: NoiseMode,
+    until: Instant,
+    /// The read-back is out
+    read_back: bool,
+}
+
+/// The noise control protocol: one command in flight, each acknowledged
+#[derive(Default)]
+struct Noise {
+    frames: Frames,
+    seq: Sequence,
+    queue: VecDeque<(Vec<u8>, Want)>,
+    flight: Option<InFlight>,
+    /// Nothing sent before: headphones may refuse frames right after the open
+    hold: Option<Instant>,
+    /// The answer waited for, until when
+    waiting: Option<(Want, Instant)>,
+    phase: Phase,
+    init_tries: usize,
+    generation: Option<Generation>,
+    setting: Option<NcSetting>,
+    /// The noise control bytes read last
+    fields: Vec<u8>,
+    asking: Option<Asking>,
+}
+
+impl Noise {
+    fn push(&mut self, payload: &[u8], want: Want) {
+        self.queue.push_back((payload.to_vec(), want));
+    }
+
+    /// Sends the next command when none is in flight
+    fn pump(&mut self, now: Instant, out: &mut Out) {
+        if self.hold.is_some_and(|h| now < h) || self.flight.is_some() {
+            return;
+        }
+        self.hold = None;
+        if let Some((payload, want)) = self.queue.pop_front() {
+            let bytes = self.seq.command(&payload);
+            out.send(bytes.clone());
+            self.flight = Some(InFlight { bytes, want, sends: 1, until: now + ACK_TIMEOUT });
+        }
+    }
+
+    /// The answer `want` did not come (or its command no ACK)
+    fn not_answered(&mut self, want: Want) {
+        match want {
+            Want::Protocol if self.phase == Phase::Protocol && self.init_tries < INIT_TRIES => {
+                self.init_tries += 1;
+                self.push(&PROTOCOL_INFO, Want::Protocol);
+            }
+            Want::Protocol | Want::Functions | Want::Noise if self.phase != Phase::Ready => {
+                tracing::info!("Sony: no answer in the handshake ({:?}), no noise control", self.phase);
+                self.phase = Phase::Done;
+            }
+            _ => {}
+        }
+    }
+
+    fn handle(&mut self, payload: &[u8], out: &mut Out) {
+        if self.phase == Phase::Protocol
+            && let Some(p) = protocol(payload)
+        {
+            self.generation = Some(p.generation);
+            self.phase = Phase::Functions;
+            self.waiting = None;
+            self.push(&FUNCTIONS, Want::Functions);
+            return;
+        }
+        let Some(generation) = self.generation else { return };
+        if self.phase == Phase::Functions
+            && let Some(list) = functions(generation, payload)
+        {
+            self.waiting = None;
+            self.setting = nc_setting(generation, &list);
+            tracing::info!("Sony: protocol {generation:?}, {} functions, noise control {:?}", list.len(), self.setting);
+            match self.setting {
+                Some(s) => {
+                    self.phase = Phase::Noise;
+                    self.push(&s.read(), Want::Noise);
+                }
+                None => self.phase = Phase::Done,
+            }
+            for read in battery_reads(generation, &list) {
+                self.push(&read, Want::Nothing);
+            }
+            return;
+        }
+        if battery(generation, payload, &mut out.status) {
+            return;
+        }
+        if let Some(a) = alert(generation, payload) {
+            tracing::info!("Sony: alert {:02X} (action {}) left unanswered", a.message, a.action);
+            return;
+        }
+        let Some(s) = self.setting else { return };
+        let Some(f) = s.parse(NC_ANSWER, payload).or_else(|| s.parse(NC_NOTIFY, payload)) else { return };
+        if self.phase == Phase::Noise {
+            self.waiting = None;
+            out.status.noise_modes = s.modes(&f);
+            if out.status.noise_modes.is_empty() {
+                tracing::info!("Sony: a noise control type not known ({:02X?})", f.get(1));
+                self.phase = Phase::Done;
+                return;
+            }
+            self.phase = Phase::Ready;
+        }
+        if self.phase != Phase::Ready {
+            return;
+        }
+        let mode = s.mode(&f);
+        self.fields = f;
+        out.status.noise = mode;
+        if let Some(a) = self.asking {
+            if mode == Some(a.mode) {
+                tracing::info!("Sony: noise control set to {:?}", a.mode);
+                self.asking = None;
+            } else if a.read_back {
+                tracing::info!("Sony: the headphones did not take {:?} (they report {mode:?})", a.mode);
+                self.asking = None;
+            }
+        }
+    }
+}
+
+impl control::Protocol for Noise {
+    fn name(&self) -> &'static str {
+        "Sony"
+    }
+
+    fn start(&mut self, _out: &mut Out) {
+        self.hold = Some(Instant::now() + AFTER_OPEN);
+        self.init_tries = 1;
+        self.push(&PROTOCOL_INFO, Want::Protocol);
+    }
+
+    fn received(&mut self, data: &[u8], out: &mut Out) {
+        let now = Instant::now();
+        for f in self.frames.feed(data) {
+            match f.kind {
+                TYPE_ACK => {
+                    if self.flight.is_some() && self.seq.acked(f.seq) {
+                        let want = self.flight.take().map_or(Want::Nothing, |fl| fl.want);
+                        let pending = match want {
+                            Want::Protocol => self.phase == Phase::Protocol,
+                            Want::Functions => self.phase == Phase::Functions,
+                            Want::Noise => self.phase == Phase::Noise,
+                            Want::Nothing => false,
+                        };
+                        if pending {
+                            self.waiting = Some((want, now + ANSWER_TIMEOUT));
+                        }
+                    }
+                }
+                TYPE_COMMAND | TYPE_COMMAND_2 => {
+                    // Acknowledged before it is acted on
+                    let (ack, new) = self.seq.received(&f);
+                    out.send(ack);
+                    if new && f.kind == TYPE_COMMAND && !f.payload.is_empty() {
+                        self.handle(&f.payload, out);
+                    }
+                }
+                kind => tracing::debug!("Sony: frame of type {kind:02X} ignored"),
+            }
+        }
+        self.pump(now, out);
+    }
+
+    fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
+        let Some(s) = self.setting.filter(|_| self.phase == Phase::Ready) else { return };
+        let Some(write) = s.write(&self.fields, mode) else { return };
+        let now = Instant::now();
+        self.push(&write, Want::Nothing);
+        self.asking = Some(Asking { mode, until: now + NOISE_WAIT, read_back: false });
+        self.pump(now, out);
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        [self.hold, self.flight.as_ref().map(|f| f.until), self.waiting.map(|w| w.1), self.asking.map(|a| a.until)]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn timer(&mut self, now: Instant, out: &mut Out) {
+        if let Some(f) = self.flight.as_mut()
+            && now >= f.until
+        {
+            if f.sends <= RESENDS {
+                f.sends += 1;
+                f.until = now + ACK_TIMEOUT;
+                out.send(f.bytes.clone());
+            } else {
+                let want = f.want;
+                self.flight = None;
+                tracing::info!("Sony: no ACK for a command");
+                self.not_answered(want);
+            }
+        }
+        if let Some((want, until)) = self.waiting
+            && now >= until
+        {
+            self.waiting = None;
+            self.not_answered(want);
+        }
+        if let Some(a) = self.asking.as_mut()
+            && now >= a.until
+        {
+            if a.read_back {
+                tracing::info!("Sony: {:?} not confirmed", a.mode);
+                self.asking = None;
+            } else if let Some(s) = self.setting {
+                // No notification: read back what is in force
+                a.read_back = true;
+                a.until = now + NOISE_WAIT + ANSWER_TIMEOUT;
+                self.push(&s.read(), Want::Nothing);
+            }
+        }
+        self.pump(now, out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -844,5 +1309,219 @@ mod tests {
         assert_eq!(answer(Generation::V1, Alert { message: 0x02, action: 0x01 }), None);
         assert_eq!(answer(Generation::V2, Alert { message: 0x2A, action: 0x01 }), None);
         assert_eq!(alert(Generation::V1, &hex("99 00 01 01")), None);
+    }
+
+    use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+    use control::Protocol as _;
+
+    #[test]
+    fn noise_frames_v2() {
+        let s = NcSetting::V2(0x17);
+        assert_eq!(frame(TYPE_COMMAND, 1, &s.read()), hex("3E 0C 01 00 00 00 02 66 17 8C 3C"));
+        // Ambient, voice, level 10, read: each mode written over it
+        let f = hex("01 01 01 01 0A");
+        assert_eq!(s.mode(&f), Some(Transparency));
+        assert_eq!(s.write(&f, Anc), Some(hex("68 17 01 01 00 01 0A")));
+        assert_eq!(s.write(&f, Off), Some(hex("68 17 01 00 01 01 0A")));
+        let zero = hex("01 00 00 00 00");
+        assert_eq!(s.mode(&zero), Some(Off));
+        let w = |m| frame(TYPE_COMMAND, 0, &s.write(&zero, m).unwrap());
+        assert_eq!(w(Anc), hex("3E 0C 00 00 00 00 07 68 17 01 01 00 00 00 94 3C"));
+        let amb = s.write(&hex("01 01 00 01 0A"), Transparency).unwrap();
+        assert_eq!(frame(TYPE_COMMAND, 1, &amb), hex("3E 0C 01 00 00 00 07 68 17 01 01 01 01 0A A1 3C"));
+        let off = s.write(&hex("01 01 00 00 00"), Off).unwrap();
+        assert_eq!(frame(TYPE_COMMAND, 0, &off), hex("3E 0C 00 00 00 00 07 68 17 01 00 00 00 00 93 3C"));
+        // Answer and notification; another length is not this layout
+        assert_eq!(s.parse(NC_NOTIFY, &hex("69 17 01 01 00 00 00")), Some(hex("01 01 00 00 00")));
+        assert_eq!(s.parse(NC_ANSWER, &hex("67 17 01 01 00 00 00 02")), None);
+        assert_eq!(s.parse(NC_ANSWER, &hex("67 19 01 01 00 00 00")), None);
+        // Noise adaptation's bytes are kept
+        let a = NcSetting::V2(0x19);
+        let f = a.parse(NC_ANSWER, &hex("67 19 01 00 00 00 05 00 02")).unwrap();
+        assert_eq!(a.write(&f, Anc), Some(hex("68 19 01 01 00 00 05 00 02")));
+        // Ambient sound only
+        let amb = NcSetting::V2Ambient;
+        assert_eq!(amb.modes(&hex("01 00 00 05")), [Off, Transparency]);
+        assert_eq!(amb.write(&hex("01 00 00 05"), Transparency), Some(hex("68 22 01 01 00 05")));
+        assert_eq!(amb.write(&hex("01 00 00 05"), Anc), None);
+    }
+
+    #[test]
+    fn noise_frames_v1() {
+        let s = NcSetting::V1;
+        // Dual/single/off type, read off
+        let f = hex("00 02 02 01 00 00");
+        assert_eq!(s.modes(&f), [Off, Anc, Transparency]);
+        assert_eq!(s.mode(&f), Some(Off));
+        assert_eq!(
+            frame(TYPE_COMMAND, 0, &s.write(&f, Anc).unwrap()),
+            hex("3E 0C 00 00 00 00 08 68 02 11 02 02 01 00 00 94 3C")
+        );
+        let level = hex("11 02 02 01 00 0A");
+        assert_eq!(s.mode(&level), Some(Anc));
+        assert_eq!(
+            frame(TYPE_COMMAND, 1, &s.write(&level, Transparency).unwrap()),
+            hex("3E 0C 01 00 00 00 08 68 02 11 02 00 01 00 0A 9D 3C")
+        );
+        // Wind noise reduction (single): no mode of ours
+        assert_eq!(s.mode(&hex("11 02 01 01 00 00")), None);
+        // On/off type: NC is value 1
+        assert_eq!(s.write(&hex("00 00 00 01 00 00"), Anc), Some(hex("68 02 11 00 01 01 00 00")));
+        assert_eq!(s.mode(&hex("01 00 01 01 00 00")), Some(Anc));
+        // Level type: not offered, not written
+        assert!(s.modes(&hex("00 01 05 01 00 00")).is_empty());
+        assert_eq!(s.write(&hex("00 01 05 01 00 00"), Off), None);
+        assert_eq!(nc_setting(Generation::V1, &hex("11 62")), Some(NcSetting::V1));
+        assert_eq!(nc_setting(Generation::V2, &hex("67 6B 6D")), Some(NcSetting::V2(0x19)));
+        assert_eq!(nc_setting(Generation::V2, &hex("67 6B")), Some(NcSetting::V2(0x17)));
+        assert_eq!(nc_setting(Generation::V2, &hex("67")), Some(NcSetting::V2Ambient));
+        assert_eq!(nc_setting(Generation::V2, &hex("62 69")), None);
+    }
+
+    #[test]
+    fn batteries() {
+        assert_eq!(battery_reads(Generation::V2, &hex("21 22 29 2A")), [[0x22, 0x09], [0x22, 0x0A]]);
+        assert_eq!(battery_reads(Generation::V2, &hex("20 21")), [[0x22, 0x01]]);
+        assert_eq!(battery_reads(Generation::V1, &hex("11 15 18")), [[0x10, 0x01], [0x10, 0x02]]);
+        assert_eq!(frame(TYPE_COMMAND, 1, &[0x22, 0x01]), hex("3E 0C 01 00 00 00 02 22 01 32 3C"));
+        assert_eq!(frame(TYPE_COMMAND, 0, &[0x22, 0x02]), hex("3E 0C 00 00 00 00 02 22 02 32 3C"));
+        let lr = one(&hex("3E 0C 00 00 00 00 06 23 01 50 00 3D 2C 00 C2 3C"));
+        let mut s = BudsStatus::default();
+        assert!(battery(Generation::V2, &lr.payload, &mut s));
+        assert_eq!(s.left, Some(BudBattery { percent: 80, charging: false }));
+        assert_eq!(s.right, Some(BudBattery { percent: 60, charging: false }));
+        // A bud in the case (level 0), a notification of the case charging
+        assert!(battery(Generation::V2, &hex("25 09 00 00 37 01 0A 0A"), &mut s));
+        assert_eq!(s.left, None);
+        assert_eq!(s.right, Some(BudBattery { percent: 55, charging: true }));
+        assert!(battery(Generation::V1, &hex("13 02 40 01"), &mut s));
+        assert_eq!(s.case, Some(BudBattery { percent: 64, charging: true }));
+        // The single battery of headphones is not a bud's
+        assert!(!battery(Generation::V2, &hex("23 00 46 00"), &mut s));
+        assert!(!battery(Generation::V1, &hex("23 01 50 00 3C 00"), &mut s));
+    }
+
+    /// A command frame from the headphones
+    fn device(seq: u8, payload: &str) -> Vec<u8> {
+        frame(TYPE_COMMAND, seq, &hex(payload))
+    }
+
+    fn ack(seq: u8) -> Vec<u8> {
+        frame(TYPE_ACK, seq, &[])
+    }
+
+    /// Runs the handshake of second-generation headphones with noise
+    /// control and L/R batteries; ends with nothing in flight
+    fn ready_v2() -> (Noise, Out) {
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert!(out.take_sent().is_empty());
+        // Nothing before the hold ends
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [hex("3E 0C 00 00 00 00 02 00 00 0E 3C")]);
+        // The ACK and the answer in one piece
+        let mut data = ack(1);
+        data.extend(device(0, "01 00 03 00 00 00 00 00"));
+        p.received(&data, &mut out);
+        assert_eq!(out.take_sent(), [ack(1), hex("3E 0C 01 00 00 00 02 06 00 15 3C")]);
+        p.received(&ack(0), &mut out);
+        assert!(out.take_sent().is_empty());
+        // The list in pieces: 6B (NC), 21 (L/R battery)
+        let list = device(1, "07 00 02 6B 00 21 00");
+        for piece in list.chunks(4) {
+            p.received(piece, &mut out);
+        }
+        assert_eq!(out.take_sent(), [ack(0), frame(TYPE_COMMAND, 0, &hex("66 17"))]);
+        p.received(&ack(1), &mut out);
+        assert_eq!(out.take_sent(), [frame(TYPE_COMMAND, 1, &hex("22 01"))]);
+        assert!(out.status.noise_modes.is_empty());
+        p.received(&device(0, "67 17 01 01 00 00 00"), &mut out);
+        assert_eq!(out.take_sent(), [ack(1)]);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.status.noise, Some(Anc));
+        p.received(&ack(0), &mut out);
+        p.received(&device(1, "23 01 50 00 3C 00"), &mut out);
+        assert_eq!(out.take_sent(), [ack(0)]);
+        assert_eq!(out.status.right, Some(BudBattery { percent: 60, charging: false }));
+        assert!(p.flight.is_none() && p.queue.is_empty());
+        (p, out)
+    }
+
+    #[test]
+    fn a_run_by_hand() {
+        let (mut p, mut out) = ready_v2();
+        // A write, acknowledged, then notified
+        p.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), [frame(TYPE_COMMAND, 0, &hex("68 17 01 01 01 00 00"))]);
+        assert_eq!(out.status.noise, Some(Anc));
+        p.received(&ack(1), &mut out);
+        p.received(&device(0, "69 17 01 01 01 00 00"), &mut out);
+        assert_eq!(out.take_sent(), [ack(1)]);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(p.asking.is_none());
+        // A button on the headphones: notified
+        p.received(&device(1, "69 17 01 00 01 00 00"), &mut out);
+        assert_eq!(out.status.noise, Some(Off));
+        // The same frame again (our ACK lost): acknowledged again
+        p.received(&device(1, "69 17 01 00 01 00 00"), &mut out);
+        assert_eq!(out.take_sent(), [ack(0), ack(0)]);
+        assert_eq!(out.status.noise, Some(Off));
+    }
+
+    #[test]
+    fn a_write_without_notification_is_read_back_and_refused() {
+        let (mut p, mut out) = ready_v2();
+        p.set_noise(Off, &mut out);
+        let write = frame(TYPE_COMMAND, 0, &hex("68 17 01 00 00 00 00"));
+        assert_eq!(out.take_sent(), std::slice::from_ref(&write));
+        // No ACK in time: the same frame again
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert_eq!(out.take_sent(), std::slice::from_ref(&write));
+        p.received(&ack(1), &mut out);
+        // No notification: read back
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [frame(TYPE_COMMAND, 1, &hex("66 17"))]);
+        p.received(&ack(0), &mut out);
+        // They still report NC: not taken
+        p.received(&device(0, "67 17 01 01 00 00 00"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert!(p.asking.is_none());
+        assert_eq!(out.status.noise_modes.len(), 3);
+    }
+
+    #[test]
+    fn no_answer_offers_nothing() {
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        // Each protocol request acknowledged, never answered: three tries
+        let mut seq = 0;
+        for _ in 0..INIT_TRIES {
+            let t = p.deadline().unwrap();
+            p.timer(t, &mut out);
+            assert_eq!(out.take_sent(), [frame(TYPE_COMMAND, seq, &PROTOCOL_INFO)]);
+            seq = 1 - seq;
+            p.received(&ack(seq), &mut out);
+            assert!(p.waiting.is_some());
+        }
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(p.phase, Phase::Done);
+        assert!(p.deadline().is_none());
+        assert!(out.status.noise_modes.is_empty());
+        p.set_noise(Anc, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn an_alert_is_acknowledged_not_answered() {
+        let (mut p, mut out) = ready_v2();
+        p.received(&device(0, "99 00 07 01"), &mut out);
+        assert_eq!(out.take_sent(), [ack(1)]);
     }
 }
