@@ -2116,7 +2116,6 @@ impl Drop for StreamedMark<'_> {
 /// ([`KnownCodecs::assumed`]) loses the mark and is connected again with
 /// the codecs it lists: each round clears one mark, so this ends.
 pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
-    inner.new_earbuds_session();
     let again = std::cell::Cell::new(false);
     loop {
         session(inner, req.clone(), &again);

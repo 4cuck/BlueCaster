@@ -822,11 +822,9 @@ pub(crate) struct Inner {
     /// The control channel of earbuds with noise control (AirPods, or a
     /// vendor's [`crate::vendor::control::Control`]), while their stream runs
     earbuds: Mutex<Option<Box<dyn crate::vendor::control::Earbuds>>>,
-    /// Earbuds another app (an IPC client's rfcomm.open) opened an RFCOMM
-    /// channel to during their stream: BlueCaster's own control channel
-    /// stays closed until that stream ends, so the two never talk to the
-    /// earbuds' control service at once
-    external_control: Mutex<Option<[u8; 6]>>,
+    /// The vendor control of the stream's earbuds, and the IPC clients that
+    /// control earbuds themselves
+    earbuds_control: Mutex<EarbudsControl>,
     /// Huawei earbuds that report low latency, while their stream runs:
     /// the stack and their address, for a change from Home
     huawei: Mutex<Option<(Arc<BtHost>, [u8; 6])>>,
@@ -911,6 +909,26 @@ impl crate::pc_link::Owner for LinkOwner {
         // The link as the settings say now; the clients hear of the list
         // with the link's event
         inner.apply_pc_link();
+    }
+}
+
+/// The vendor control of the stream's earbuds, and who controls them
+#[derive(Default)]
+struct EarbudsControl {
+    /// The stream's earbuds and their maker's control, while it streams
+    target: Option<(&'static crate::vendor::control::Control, Arc<BtHost>, [u8; 6])>,
+    /// The devices each connected IPC client opened an RFCOMM channel to
+    claims: std::collections::HashMap<u64, std::collections::HashSet<[u8; 6]>>,
+    /// While a client controls the target's earbuds: their state as its
+    /// traffic shows it
+    watcher: Option<crate::vendor::control::Watcher>,
+    /// What the watch last showed
+    shown: Option<ipc::BudsStatus>,
+}
+
+impl EarbudsControl {
+    fn claimed(&self, device: [u8; 6]) -> bool {
+        self.claims.values().any(|d| d.contains(&device))
     }
 }
 
@@ -2107,15 +2125,25 @@ impl Inner {
     }
 
     /// Opens a vendor's control channel of the stream to `device` (a
-    /// running one ends first)
+    /// running one ends first). While an IPC client controls the earbuds
+    /// ([`Inner::external_channel`]), only watches what it does instead.
     pub fn start_earbuds_control(
         &self,
         control: &'static crate::vendor::control::Control,
         host: Arc<BtHost>,
         device: [u8; 6],
     ) {
-        if *self.external_control.lock().unwrap_or_else(|e| e.into_inner()) == Some(device) {
-            tracing::info!("earbuds control: another app uses their control service, left to it");
+        let claimed = {
+            let mut c = self.lock_earbuds_control();
+            c.target = Some((control, host.clone(), device));
+            c.watcher = None;
+            c.shown = None;
+            c.claimed(device)
+        };
+        if claimed {
+            tracing::info!("earbuds control: another app controls the earbuds, only watching it");
+            self.stop_session();
+            self.start_watch(device);
             return;
         }
         let session = crate::vendor::control::Session::start(control, host, device, self.event_sender());
@@ -2126,23 +2154,56 @@ impl Inner {
         drop(old);
     }
 
-    /// Ends the earbuds' control channel, if one runs
+    /// Ends the earbuds' control channel, if one runs, and the watch of
+    /// another app's
     pub fn stop_earbuds(&self) {
+        self.stop_session();
+        let watched = {
+            let mut c = self.lock_earbuds_control();
+            c.target = None;
+            c.shown = None;
+            c.watcher.take().is_some()
+        };
+        if watched {
+            self.send_event(ServiceEvent::Buds(None));
+        }
+    }
+
+    fn stop_session(&self) {
         let old = self.earbuds.lock().unwrap_or_else(|e| e.into_inner()).take();
         drop(old);
     }
 
-    /// A stream session starts (no link yet): another app's channel of an
-    /// earlier session no longer keeps BlueCaster's own control closed
-    pub fn new_earbuds_session(&self) {
-        self.external_control.lock().unwrap_or_else(|e| e.into_inner()).take();
+    fn lock_earbuds_control(&self) -> std::sync::MutexGuard<'_, EarbudsControl> {
+        self.earbuds_control.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Another app opens an RFCOMM channel to `device`: BlueCaster's own
-    /// control channel to it closes first (it may be the same service, which
-    /// takes one client), and stays closed for the rest of the stream
-    pub fn yield_earbuds_control(&self, device: [u8; 6]) {
-        let first = self.external_control.lock().unwrap_or_else(|e| e.into_inner()).replace(device) != Some(device);
+    /// Starts watching another app's traffic with the stream's earbuds
+    fn start_watch(&self, device: [u8; 6]) {
+        let Some((control, host, _)) = self.lock_earbuds_control().target.clone().filter(|t| t.2 == device) else {
+            return;
+        };
+        // May ask the device's SDP records: not under the lock
+        let places = (control.places)(&host, device);
+        let watcher = crate::vendor::control::Watcher::new(control, &places);
+        let mut c = self.lock_earbuds_control();
+        if c.target.as_ref().is_some_and(|t| t.2 == device) && c.watcher.is_none() {
+            tracing::info!("{}: watching the other app's channel", watcher.name());
+            c.watcher = Some(watcher);
+        }
+    }
+
+    /// An IPC client opens an RFCOMM channel to `device` (`client`: its
+    /// connection): BlueCaster's own control channel to the earbuds closes
+    /// first (their control service may take one client), and stays closed
+    /// while that client is connected. What the client and the earbuds say
+    /// to each other then shows, read only ([`Inner::external_data`]).
+    pub fn external_channel(&self, client: u64, device: [u8; 6]) {
+        let (first, ours) = {
+            let mut c = self.lock_earbuds_control();
+            let first = c.claims.entry(client).or_default().insert(device);
+            (first, c.target.as_ref().is_some_and(|t| t.2 == device))
+        };
         let old = {
             let mut earbuds = self.earbuds.lock().unwrap_or_else(|e| e.into_inner());
             if earbuds.as_ref().is_some_and(|e| e.rfcomm()) { earbuds.take() } else { None }
@@ -2150,9 +2211,52 @@ impl Inner {
         if old.is_some() {
             tracing::info!("earbuds control: another app opens a channel to the earbuds, closing ours");
         } else if first {
-            tracing::info!("earbuds control: another app opens a channel to the earbuds, ours stays closed");
+            tracing::info!("earbuds control: another app opens a channel to the earbuds");
         }
         drop(old);
+        if ours {
+            self.start_watch(device);
+        }
+    }
+
+    /// Bytes on an IPC client's RFCOMM channel to `device`: sent by the
+    /// client (`from_earbuds` false) or by the earbuds. Must not block (the
+    /// stack's thread calls it).
+    pub fn external_data(&self, device: [u8; 6], data: &[u8], from_earbuds: bool) {
+        let status = {
+            let mut c = self.lock_earbuds_control();
+            if !c.target.as_ref().is_some_and(|t| t.2 == device) {
+                return;
+            }
+            let Some(w) = c.watcher.as_mut() else { return };
+            let status = w.feed(data, from_earbuds);
+            if c.shown == status {
+                return;
+            }
+            c.shown = status.clone();
+            status
+        };
+        self.send_event(ServiceEvent::Buds(status));
+    }
+
+    /// An IPC client's connection ended: earbuds no other client controls
+    /// get BlueCaster's own control channel again
+    pub fn external_client_gone(&self, client: u64) {
+        let again = {
+            let mut c = self.lock_earbuds_control();
+            if c.claims.remove(&client).is_none() {
+                return;
+            }
+            match c.target.clone() {
+                Some(t) if c.watcher.is_some() && !c.claimed(t.2) => Some(t),
+                _ => None,
+            }
+        };
+        if let Some((control, host, device)) = again {
+            tracing::info!("earbuds control: the other app has gone, BlueCaster controls the earbuds again");
+            self.send_event(ServiceEvent::Buds(None));
+            self.start_earbuds_control(control, host, device);
+        }
     }
 
     /// Huawei earbuds of the stream report low latency `on`: Home shows it,
@@ -2488,7 +2592,7 @@ impl Service {
             scanning: AtomicBool::new(false),
             le_stream: Mutex::new(None),
             earbuds: Mutex::new(None),
-            external_control: Mutex::new(None),
+            earbuds_control: Mutex::default(),
             huawei: Mutex::new(None),
             sink: Default::default(),
             multi_out: Default::default(),
@@ -2756,10 +2860,21 @@ impl Service {
         self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.set_noise(mode))
     }
 
-    /// An IPC client opens an RFCOMM channel to `device` (rfcomm.open):
-    /// BlueCaster's own control channel to it closes first
-    pub fn yield_earbuds_control(&self, device: [u8; 6]) {
-        self.inner.yield_earbuds_control(device);
+    /// An IPC client (`client`: its connection) opens an RFCOMM channel to
+    /// `device` (rfcomm.open): BlueCaster's own control channel to it closes
+    /// first, and stays closed while the client is connected
+    pub fn external_channel(&self, client: u64, device: [u8; 6]) {
+        self.inner.external_channel(client, device);
+    }
+
+    /// Bytes on an IPC client's RFCOMM channel to `device`; must not block
+    pub fn external_data(&self, device: [u8; 6], data: &[u8], from_earbuds: bool) {
+        self.inner.external_data(device, data, from_earbuds);
+    }
+
+    /// An IPC client's connection ended
+    pub fn external_client_gone(&self, client: u64) {
+        self.inner.external_client_gone(client);
     }
 
     /// Asks the connected earbuds for their next listening mode (a shortcut

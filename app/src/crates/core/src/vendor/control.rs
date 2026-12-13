@@ -79,6 +79,42 @@ pub trait Protocol: Send {
     }
     /// Called at or after [`Protocol::deadline`]
     fn timer(&mut self, _now: Instant, _out: &mut Out) {}
+    /// Another app controls the earbuds over a channel of its own: bytes it
+    /// sent them (`from_earbuds` false) or they sent it. Only watched:
+    /// whatever is asked of `out.send` is dropped. Sets `out.status.noise`
+    /// (and the batteries) from what the earbuds report, never from a
+    /// request alone; frames it cannot place (another service, a protocol
+    /// state it did not see) leave the status as it is.
+    fn observe(&mut self, _data: &[u8], _from_earbuds: bool, _out: &mut Out) {}
+}
+
+/// The earbuds' state as another app's traffic with them shows it
+/// ([`Protocol::observe`]), while that app controls them
+pub struct Watcher {
+    protocol: Box<dyn Protocol>,
+    out: Out,
+}
+
+impl Watcher {
+    pub fn new(control: &'static Control, places: &[Place]) -> Watcher {
+        Watcher { protocol: (control.protocol)(places), out: Out::default() }
+    }
+
+    /// Bytes of the other app's channel; the status to show (nothing
+    /// offered, the mode read only) once it learnt something
+    pub fn feed(&mut self, data: &[u8], from_earbuds: bool) -> Option<BudsStatus> {
+        self.protocol.observe(data, from_earbuds, &mut self.out);
+        self.out.frames.clear();
+        let mut status = self.out.status.clone();
+        status.noise_modes.clear();
+        status.noise_read_only = status.noise.is_some();
+        (status != BudsStatus::default()).then_some(status)
+    }
+
+    /// For the log
+    pub fn name(&self) -> &'static str {
+        self.protocol.name()
+    }
 }
 
 /// The mode after `now` in `modes`, round; the first one while `now` is
