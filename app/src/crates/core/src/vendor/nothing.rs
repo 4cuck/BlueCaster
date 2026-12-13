@@ -21,12 +21,13 @@
 //! restart: the codecs they list are fixed when A2DP is set up, so a new
 //! connection is due. Which hi-res codec a model has is known for the model
 //! codes the earbuds report (never their name); other models are asked
-//! anyway, and set back when the codec does not appear. Their dual
-//! connection switch is never written (the hint tells the user).
+//! anyway, and set back when the codec does not appear. The codec switch
+//! never touches their dual connection setting (the hint tells the user).
 //!
-//! While a stream runs, the same channel carries noise control ([`CONTROL`])
-//! and each bud's battery. The session starts as the app starts it, then
-//! the model, the batteries and the listening mode are read. The mode
+//! While a stream runs, the same channel carries noise control ([`CONTROL`]),
+//! dual connection (multipoint) and each bud's battery. The session starts
+//! as the app starts it, then the model, the batteries, the listening mode
+//! and dual connection are read. The mode
 //! written is the strongest noise cancelling level, adaptive, transparency
 //! or off; any level reported counts as noise cancellation. The modes
 //! offered are known for a few model codes; other models that report a
@@ -34,10 +35,16 @@
 //! offered until the earbuds report a mode. A write's acknowledgement only
 //! means it arrived, so the mode is read back before it is shown.
 //!
+//! Dual connection is offered once the earbuds report it, and read back
+//! after a write as the mode is. Some models restart to apply it: the
+//! channel closes, and the stream and the session connect again. The
+//! earbuds' equalizer is not offered.
+//!
 //! While another app controls the earbuds over a channel of its own, its
-//! traffic is only watched ([`Protocol::observe`]): the mode and the
-//! batteries come from what the earbuds answer or report. A mode write they
-//! take leaves the mode unknown until they report the new one.
+//! traffic is only watched ([`Protocol::observe`]): the mode, dual
+//! connection and the batteries come from what the earbuds answer or report.
+//! A write they take, or a dual connection change they announce, leaves that
+//! setting unknown until they report the new value.
 //!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
@@ -420,8 +427,34 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     write(&mut link, before)
 }
 
-/// Noise control and the buds' batteries ([`super::Vendor::control`])
+/// Noise control, dual connection and the buds' batteries
+/// ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: |_| Box::new(Noise::new()) };
+
+/// Dual connection (multipoint): one byte, 1 on and 0 off
+const MULTI_READ: u16 = 0xC027;
+const MULTI_WRITE: u16 = 0xF01A;
+/// Sent on their own when dual connection changes; read again then
+const MULTI_PUSH: u16 = 0xE006;
+
+/// Models whose app asks for a restart to change dual connection
+fn restarts_for_multipoint(model: u16) -> bool {
+    // Ear (2), CMF Neckband Pro, CMF Buds, CMF Buds Pro 2
+    matches!(model, 0xB155 | 0xB164 | 0xB168 | 0xB172)
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// Dual connection in a read's answer
+fn multipoint_reported(payload: &[u8]) -> Option<bool> {
+    match payload.first() {
+        Some(0x00) => Some(false),
+        Some(0x01) => Some(true),
+        _ => None,
+    }
+}
 
 const BATTERY_READ: u16 = 0xC007;
 /// The batteries, sent on their own when they change
@@ -516,12 +549,31 @@ fn received_command(command: u16) -> u16 {
     if command & 0xF000 == 0x6000 { command | 0x8000 } else { command }
 }
 
-/// A mode asked for, until the earbuds report it or not
-struct Pending {
-    mode: NoiseMode,
+/// A value asked for, until the earbuds report it or not
+struct Pending<T> {
+    value: T,
     /// When it is read back next; None while that read runs
     read_at: Option<Instant>,
     reads: u8,
+}
+
+impl<T> Pending<T> {
+    fn new(value: T) -> Pending<T> {
+        Pending { value, read_at: Some(Instant::now() + READ_BACK), reads: 0 }
+    }
+
+    /// A read-back ended without the value: true when that was the last
+    fn missed(&mut self, now: Instant) -> bool {
+        if self.read_at.is_some() {
+            return false;
+        }
+        if self.reads < READ_BACKS {
+            self.read_at = Some(now + READ_BACK_AGAIN);
+            false
+        } else {
+            true
+        }
+    }
 }
 
 /// The noise control protocol on one channel ([`Protocol`])
@@ -538,7 +590,9 @@ struct Noise {
     noise_read: &'static [u8],
     /// Asked for and not taken: not offered again until reported
     refused: Vec<NoiseMode>,
-    asked: Option<Pending>,
+    asked: Option<Pending<NoiseMode>>,
+    /// Dual connection asked for
+    multi_asked: Option<Pending<bool>>,
 }
 
 impl Noise {
@@ -553,6 +607,7 @@ impl Noise {
             noise_read: NOISE_READ_APP,
             refused: Vec::new(),
             asked: None,
+            multi_asked: None,
         }
     }
 
@@ -609,12 +664,41 @@ impl Noise {
             NOISE_PUSH => self.on_noise(&f.payload, false, out),
             c if c == answer_to(NOISE_WRITE) && !accepted => {
                 if let Some(a) = self.asked.take() {
-                    tracing::info!("Nothing: {:?} refused (status {:02X})", a.mode, f.status());
-                    self.refuse(a.mode, out);
+                    tracing::info!("Nothing: {:?} refused (status {:02X})", a.value, f.status());
+                    self.refuse(a.value, out);
                 }
+            }
+            c if c == answer_to(MULTI_READ) && accepted => self.on_multipoint(&f.payload, out),
+            // What the report holds is not relied on: read again
+            MULTI_PUSH if !self.reading(MULTI_READ) => self.push(MULTI_READ, &[]),
+            c if c == answer_to(MULTI_WRITE) && !accepted && self.multi_asked.take().is_some() => {
+                tracing::info!("Nothing: dual connection change refused (status {:02X})", f.status());
             }
             _ => {}
         }
+    }
+
+    /// Whether `command` is sent and waited for, or waits to be sent
+    fn reading(&self, command: u16) -> bool {
+        self.waiting.is_some_and(|(c, _)| c == answer_to(command)) || self.queue.iter().any(|(c, _)| *c == command)
+    }
+
+    /// Dual connection read
+    fn on_multipoint(&mut self, payload: &[u8], out: &mut Out) {
+        let Some(on) = multipoint_reported(payload) else { return };
+        if out.status.multipoint.is_none() {
+            tracing::info!("Nothing: dual connection reported ({})", on_off(on));
+        }
+        if let Some(a) = self.multi_asked.as_mut() {
+            if a.value == on {
+                tracing::info!("Nothing: dual connection {} in force", on_off(on));
+                self.multi_asked = None;
+            } else if a.missed(Instant::now()) {
+                tracing::info!("Nothing: dual connection stays {}", on_off(on));
+                self.multi_asked = None;
+            }
+        }
+        out.status.multipoint = Some(on);
     }
 
     fn on_battery(&mut self, payload: &[u8], out: &mut Out) {
@@ -641,16 +725,12 @@ impl Noise {
             tracing::info!("Nothing: noise control reported ({mode:?})");
         }
         if let Some(a) = self.asked.as_mut() {
-            if a.mode == mode {
+            if a.value == mode {
                 tracing::info!("Nothing: {mode:?} in force");
                 self.asked = None;
-            } else if read && a.read_at.is_none() {
-                if a.reads < READ_BACKS {
-                    a.read_at = Some(Instant::now() + READ_BACK_AGAIN);
-                } else {
-                    let asked = a.mode;
-                    self.refuse(asked, out);
-                }
+            } else if read && a.missed(Instant::now()) {
+                let asked = a.value;
+                self.refuse(asked, out);
             }
         }
         self.refused.retain(|m| *m != mode);
@@ -664,14 +744,15 @@ impl Protocol for Noise {
         "Nothing"
     }
 
-    /// The session start as the app sends it, the model, the batteries and
-    /// the listening mode, one after another
+    /// The session start as the app sends it, the model, the batteries, the
+    /// listening mode and dual connection, one after another
     fn start(&mut self, out: &mut Out) {
         self.push(VERSION_READ, &[]);
         self.push(ACTIVATE, &[]);
         self.push(MODEL_READ, &[]);
         self.push(BATTERY_READ, &[]);
         self.push(NOISE_READ, self.noise_read);
+        self.push(MULTI_READ, &[]);
         self.send_next(out);
     }
 
@@ -686,12 +767,31 @@ impl Protocol for Noise {
         // A write not sent yet is replaced
         self.queue.retain(|(c, _)| *c != NOISE_WRITE);
         self.push(NOISE_WRITE, &[0x01, noise_value(mode), 0x00]);
-        self.asked = Some(Pending { mode, read_at: Some(Instant::now() + READ_BACK), reads: 0 });
+        self.asked = Some(Pending::new(mode));
+        self.send_next(out);
+    }
+
+    fn set_multipoint(&mut self, on: bool, out: &mut Out) {
+        self.queue.retain(|(c, _)| *c != MULTI_WRITE);
+        if let Some(m) = self.model
+            && restarts_for_multipoint(m)
+        {
+            tracing::info!("Nothing: model {m:04X} restarts to change dual connection");
+        }
+        self.push(MULTI_WRITE, &[u8::from(on)]);
+        self.multi_asked = Some(Pending::new(on));
         self.send_next(out);
     }
 
     fn deadline(&self) -> Option<Instant> {
-        [self.waiting.map(|(_, t)| t), self.asked.as_ref().and_then(|a| a.read_at)].into_iter().flatten().min()
+        [
+            self.waiting.map(|(_, t)| t),
+            self.asked.as_ref().and_then(|a| a.read_at),
+            self.multi_asked.as_ref().and_then(|a| a.read_at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -706,15 +806,17 @@ impl Protocol for Noise {
                     self.noise_read = &[];
                     self.queue.push_front((NOISE_READ, Vec::new()));
                 } else if let Some(a) = self.asked.as_mut()
-                    && a.read_at.is_none()
+                    && a.missed(now)
                 {
-                    if a.reads < READ_BACKS {
-                        a.read_at = Some(now + READ_BACK_AGAIN);
-                    } else {
-                        tracing::info!("Nothing: {:?} not read back", a.mode);
-                        self.asked = None;
-                    }
+                    tracing::info!("Nothing: {:?} not read back", a.value);
+                    self.asked = None;
                 }
+            } else if command == answer_to(MULTI_READ)
+                && let Some(a) = self.multi_asked.as_mut()
+                && a.missed(now)
+            {
+                tracing::info!("Nothing: dual connection {} not read back", on_off(a.value));
+                self.multi_asked = None;
             }
         }
         if let Some(a) = self.asked.as_mut()
@@ -724,6 +826,13 @@ impl Protocol for Noise {
             a.reads += 1;
             let payload = self.noise_read;
             self.push(NOISE_READ, payload);
+        }
+        if let Some(a) = self.multi_asked.as_mut()
+            && a.read_at.is_some_and(|t| now >= t)
+        {
+            a.read_at = None;
+            a.reads += 1;
+            self.push(MULTI_READ, &[]);
         }
         self.send_next(out);
     }
@@ -746,6 +855,13 @@ impl Protocol for Noise {
                 }
                 // Taken in, not yet applied: the new mode is shown once reported
                 c if c == answer_to(NOISE_WRITE) && accepted => out.status.noise = None,
+                c if c == answer_to(MULTI_READ) && accepted => {
+                    if let Some(on) = multipoint_reported(&f.payload) {
+                        out.status.multipoint = Some(on);
+                    }
+                }
+                // Changed, or a change taken in: shown again once read
+                c if c == MULTI_PUSH || (c == answer_to(MULTI_WRITE) && accepted) => out.status.multipoint = None,
                 _ => {}
             }
         }
@@ -908,7 +1024,8 @@ mod tests {
         assert_eq!(received_command(0x401E), 0x401E);
     }
 
-    /// Drives the start: version, activation, model, batteries, mode
+    /// Drives the start: version, activation, model, batteries, mode, dual
+    /// connection (off)
     fn started(model: &[u8], mode: u8) -> (Noise, Out) {
         let mut p = Noise::new();
         let mut out = Out::default();
@@ -930,6 +1047,10 @@ mod tests {
         assert_eq!(out.take_sent(), [frame(NOISE_READ, 5, NOISE_READ_APP)]);
         p.received(b, &mut out);
         assert_eq!(out.status.right, Some(BudBattery { percent: 50, charging: true }));
+        assert_eq!(out.take_sent(), [frame(MULTI_READ, 6, &[])]);
+        assert_eq!(out.status.multipoint, None);
+        p.received(&answer(0x4027, 6, &[0x00]), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
         assert!(out.take_sent().is_empty());
         assert_eq!(p.deadline(), None);
         (p, out)
@@ -941,18 +1062,18 @@ mod tests {
         assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
         assert_eq!(out.status.noise_modes, ALL_MODES);
         p.set_noise(NoiseMode::NoiseCancellation, &mut out);
-        assert_eq!(out.take_sent(), [frame(NOISE_WRITE, 6, &[0x01, ANC_HIGH, 0x00])]);
-        p.received(&answer(0x700F, 6, &[]), &mut out);
+        assert_eq!(out.take_sent(), [frame(NOISE_WRITE, 7, &[0x01, ANC_HIGH, 0x00])]);
+        p.received(&answer(0x700F, 7, &[]), &mut out);
         // Shown only once read back
         assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
         let at = p.deadline().unwrap();
         p.timer(at, &mut out);
-        assert_eq!(out.take_sent(), [frame(NOISE_READ, 7, NOISE_READ_APP)]);
-        // A slow model: the old mode first, the new one at the next read
-        p.received(&answer(0x401E, 7, &hex("01 07 00 02 01 00")), &mut out);
-        p.timer(p.deadline().unwrap(), &mut out);
         assert_eq!(out.take_sent(), [frame(NOISE_READ, 8, NOISE_READ_APP)]);
-        p.received(&answer(0x401E, 8, &hex("01 01 00 02 01 00")), &mut out);
+        // A slow model: the old mode first, the new one at the next read
+        p.received(&answer(0x401E, 8, &hex("01 07 00 02 01 00")), &mut out);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [frame(NOISE_READ, 9, NOISE_READ_APP)]);
+        p.received(&answer(0x401E, 9, &hex("01 01 00 02 01 00")), &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
         assert_eq!(p.deadline(), None);
         // Changed on the earbuds, reported without a CRC
@@ -1003,8 +1124,9 @@ mod tests {
             p.timer(at, &mut out);
             sent.extend(out.take_sent());
         }
-        assert_eq!(sent.len(), 6);
+        assert_eq!(sent.len(), 7);
         assert_eq!(sent[5], frame(NOISE_READ, 6, &[]));
+        assert_eq!(sent[6], frame(MULTI_READ, 7, &[]));
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status, BudsStatus::default());
     }
@@ -1087,5 +1209,119 @@ mod tests {
         p.observe(&frame(NOISE_READ, 1, NOISE_READ_APP), false, &mut out);
         p.observe(&frame(NOISE_WRITE, 2, &[0x01, OFF, 0x00]), false, &mut out);
         assert_eq!(out.status, BudsStatus::default());
+    }
+
+    #[test]
+    fn multipoint_frames() {
+        assert_eq!(frame(MULTI_READ, 0x0D, &[]), hex("55 60 01 27 C0 00 00 0D 2D 1D"));
+        assert_eq!(frame(MULTI_WRITE, 0x0E, &[0x00]), hex("55 60 01 1A F0 01 00 0E 00 98 F8"));
+        assert_eq!(frame(MULTI_WRITE, 0x0F, &[0x01]), hex("55 60 01 1A F0 01 00 0F 01 58 A8"));
+        assert_eq!(answer_to(MULTI_READ), 0x4027);
+        assert_eq!(answer_to(MULTI_WRITE), 0x701A);
+        assert_eq!(received_command(0x6006), MULTI_PUSH);
+        assert_eq!(multipoint_reported(&[0x01]), Some(true));
+        assert_eq!(multipoint_reported(&[0x00, 0x05]), Some(false));
+        assert_eq!(multipoint_reported(&[0x02]), None);
+        assert_eq!(multipoint_reported(&[]), None);
+        assert!(restarts_for_multipoint(0xB155));
+        assert!(!restarts_for_multipoint(0xB162));
+    }
+
+    #[test]
+    fn multipoint_is_written_and_read_back() {
+        // Ear (a)
+        let (mut p, mut out) = started(&hex("62 B1"), OFF);
+        p.set_multipoint(true, &mut out);
+        assert_eq!(out.take_sent(), [frame(MULTI_WRITE, 7, &[0x01])]);
+        p.received(&answer(0x701A, 7, &[]), &mut out);
+        // Shown only once read back
+        assert_eq!(out.status.multipoint, Some(false));
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [frame(MULTI_READ, 8, &[])]);
+        p.received(&answer(0x4027, 8, &[0x01]), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert_eq!(p.deadline(), None);
+        // Changed elsewhere: the report brings a read
+        p.received(&answer(MULTI_PUSH, 1, &[0x00]), &mut out);
+        assert_eq!(out.take_sent(), [frame(MULTI_READ, 9, &[])]);
+        assert_eq!(out.status.multipoint, Some(true));
+        p.received(&answer(0x4027, 9, &[0x00]), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        // The noise mode is untouched by all of it
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+    }
+
+    #[test]
+    fn multipoint_refused_or_not_taken() {
+        let (mut p, mut out) = started(&hex("99 B1"), OFF);
+        p.set_multipoint(true, &mut out);
+        out.take_sent();
+        p.received(&refusal(0x701A, 7, &[]), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        assert_eq!(p.deadline(), None);
+        // Acknowledged, read back twice as off: given up, still off
+        p.set_multipoint(true, &mut out);
+        p.received(&answer(0x701A, 8, &[]), &mut out);
+        for seq in [9, 10] {
+            p.timer(p.deadline().unwrap(), &mut out);
+            assert_eq!(out.take_sent().last(), Some(&frame(MULTI_READ, seq, &[])));
+            p.received(&answer(0x4027, seq, &[0x00]), &mut out);
+        }
+        assert_eq!(out.status.multipoint, Some(false));
+        assert_eq!(p.deadline(), None);
+        // A read-back never answered: given up as well
+        p.set_multipoint(true, &mut out);
+        out.take_sent();
+        let mut sent = 0;
+        while let Some(at) = p.deadline() {
+            p.timer(at, &mut out);
+            sent += out.take_sent().len();
+        }
+        assert_eq!(sent, 2);
+        assert_eq!(out.status.multipoint, Some(false));
+    }
+
+    #[test]
+    fn multipoint_not_offered_unless_read() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        for (command, payload) in
+            [(0x4001, &b"4.0"[..]), (0x7001, &[]), (0x401C, &[0x55, 0xB1]), (0x4007, &[]), (0x401E, &[0x01, OFF, 0x00])]
+        {
+            p.received(&answer(command, 1, payload), &mut out);
+        }
+        assert_eq!(out.take_sent().last(), Some(&frame(MULTI_READ, 6, &[])));
+        // A value not known, then a refused read
+        p.received(&answer(0x4027, 6, &[0x07]), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        p.received(&refusal(0x4027, 6, &[0x01]), &mut out);
+        assert_eq!(out.status.multipoint, None);
+    }
+
+    #[test]
+    fn another_apps_multipoint_is_watched() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.observe(&frame(MULTI_READ, 1, &[]), false, &mut out);
+        p.observe(&answer(0x4027, 1, &[0x01]), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        // The app's write alone changes nothing; the acknowledgement leaves
+        // it unknown, the read brings it
+        p.observe(&frame(MULTI_WRITE, 2, &[0x00]), false, &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        p.observe(&refusal(0x701A, 2, &[]), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        p.observe(&answer(0x701A, 2, &[]), true, &mut out);
+        assert_eq!(out.status.multipoint, None);
+        p.observe(&answer(0x4027, 3, &[0x00]), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        // Changed on the earbuds: unknown until read
+        p.observe(&answer(0x6006, 4, &[0x01]), true, &mut out);
+        assert_eq!(out.status.multipoint, None);
+        // A read answer as the app's request is never a report
+        p.observe(&answer(0x4027, 5, &[0x01]), false, &mut out);
+        assert_eq!(out.status.multipoint, None);
+        assert!(out.take_sent().is_empty());
     }
 }
