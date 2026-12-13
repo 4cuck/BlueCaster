@@ -48,7 +48,7 @@ Upgrading from v1 or 2.0.x (A2DP Windows Bridge)? Run the installer over the old
 Plug in the USB Bluetooth adapter and start BlueCaster. The **Setup Wizard** gets you to your first connection in four steps.
 
 - The wizard opens when there is no audio device yet, or no adapter with WinUSB.
-- **Set up later** skips the rest. **Settings > Run setup** opens the wizard again.
+- **Set up later** skips the rest. **Settings > Advanced > Run setup** opens the wizard again.
 
 ### 1. Choose the adapter
 

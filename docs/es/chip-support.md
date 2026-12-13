@@ -43,7 +43,7 @@ La [nota para desarrolladores](../chip-bringup-dev) explica el diseño y lo que 
 
 ## Paso 1: Ceder el adaptador a BlueCaster {#step-1-give-the-adapter-to-bluecaster}
 
-1. **Configuración > Modo de desarrollador**: activado
+1. **Configuración > Avanzado > Modo de desarrollador**: activado
 2. **Adaptador**: en la tarjeta del adaptador, haga clic en **Reemplazar por el controlador WinUSB** (Windows solicita permiso de administrador). Para un chip que BlueCaster todavía no puede usar, este botón solo está disponible en modo de desarrollador.
 3. Si la tarjeta indica **Reconecte o reinicie Windows**, hágalo.
 

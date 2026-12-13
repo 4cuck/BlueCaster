@@ -1538,6 +1538,7 @@
   "ui.adapter.repaired": "%s이(가) 올바르게 작동하고 있습니다",
   "ui.adapter.afh_bad": "1~14 사이의 Wi-Fi 채널을 입력하세요(예: 6,11)",
   "ui.settings.appearance": "모양",
+  "ui.settings.general": "일반",
   "ui.settings.startup": "시작",
   "ui.settings.start_minimized": "트레이에서 시작",
   "ui.settings.start_minimized_logon": "Windows와 함께 BlueCaster가 시작될 때 트레이 아이콘만 표시됩니다.",

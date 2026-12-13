@@ -10,7 +10,7 @@ nav_order: 2.3
 
 Des outils pour tester des appareils, régler la liaison et vérifier ce que BlueCaster envoie. La plupart des utilisateurs n'en ont jamais besoin.
 
-- La plupart de ces outils nécessitent **Paramètres > Mode développeur**.
+- La plupart de ces outils nécessitent **Paramètres > Avancé > Mode développeur**.
 - Les autres sont des outils pour experts : la ligne de commande, les captures HCI et le test avec récepteur pair.
 
 ## Table des matières
@@ -23,7 +23,7 @@ Des outils pour tester des appareils, régler la liaison et vérifier ce que Blu
 
 ## Mode développeur {#developer-mode}
 
-**Paramètres > Mode développeur** s'applique sans redémarrage. Le mode développeur ajoute :
+**Paramètres > Avancé > Mode développeur** s'applique sans redémarrage. Le mode développeur ajoute :
 
 - les écrans [Développeur](#developer) et **Outils**
 - la **Structure des trames** SBC dans les réglages du codec (voir [Options des codecs](#developer-codec-options))

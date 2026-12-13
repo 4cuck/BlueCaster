@@ -49,7 +49,7 @@ Vous passez de la v1 ou de la 2.0.x (A2DP Windows Bridge) à BlueCaster ? Lancez
 Branchez l'adaptateur Bluetooth USB et lancez BlueCaster. L'**Assistant de configuration** vous mène à une première connexion en quatre étapes.
 
 - L'assistant s'ouvre quand il n'y a encore aucun appareil audio, ou aucun adaptateur avec WinUSB.
-- **Configurer plus tard** ignore la suite. **Paramètres > Lancer la configuration** rouvre l'assistant.
+- **Configurer plus tard** ignore la suite. **Paramètres > Avancé > Lancer la configuration** rouvre l'assistant.
 
 ### 1. Choisir l'adaptateur
 

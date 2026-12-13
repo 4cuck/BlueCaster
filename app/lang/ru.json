@@ -1538,6 +1538,7 @@
   "ui.adapter.repaired": "%s работает нормально",
   "ui.adapter.afh_bad": "Введите каналы Wi-Fi от 1 до 14, например 6,11",
   "ui.settings.appearance": "Оформление",
+  "ui.settings.general": "Общие",
   "ui.settings.startup": "Запуск",
   "ui.settings.start_minimized": "Запускать в области уведомлений",
   "ui.settings.start_minimized_logon": "При запуске вместе с Windows появляется только значок в области уведомлений.",

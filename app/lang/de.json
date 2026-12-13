@@ -1538,6 +1538,7 @@
   "ui.adapter.repaired": "%s funktioniert ordnungsgemäß",
   "ui.adapter.afh_bad": "WLAN-Kanäle von 1 bis 14 eingeben, z. B. 6,11",
   "ui.settings.appearance": "Darstellung",
+  "ui.settings.general": "Allgemein",
   "ui.settings.startup": "Start",
   "ui.settings.start_minimized": "Im Infobereich starten",
   "ui.settings.start_minimized_logon": "Beim Start von BlueCaster mit Windows erscheint nur das Symbol im Infobereich.",
