@@ -345,6 +345,8 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: None,
         control: Some(samsung::CONTROL),
+        untested: true,
+    },
     // Bose: noise control and the battery. Their control service is the
     // common serial port one.
     Vendor {
@@ -369,6 +371,8 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: None,
         control: Some(sennheiser::CONTROL),
+        untested: true,
+    },
     // Google's Pixel Buds: noise control and batteries over their own
     // control service
     Vendor {
@@ -435,16 +439,33 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: None,
         control: Some(realme::CONTROL),
+        untested: true,
+    },
     // 1MORE SonoFlow: noise control over the serial port service; a read
     // answer in their format decides
     Vendor {
         id: ONEMORE,
         name: "1MORE",
+        ids: &[],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(onemore::CONTROL),
+        untested: true,
+    },
     // TOZO: noise control over their control channel, RFCOMM channel 1
     Vendor {
         id: TOZO,
         name: "TOZO",
         ids: &[],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(tozo::CONTROL),
+        untested: true,
+    },
     // Jabra (GN): noise cancelling of the Evolve2 55 over the common serial
     // port service; the headset must answer in Jabra's format
     Vendor {
@@ -455,8 +476,6 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: None,
-        control: Some(onemore::CONTROL),
-        control: Some(tozo::CONTROL),
         control: Some(jabra::CONTROL),
         untested: true,
     },
