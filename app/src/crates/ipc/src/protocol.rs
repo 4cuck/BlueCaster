@@ -4123,7 +4123,8 @@ pub enum Method {
     /// rfcomm.open) of the LE device at `address`, over the link the core
     /// has to it: the core never connects or pairs for this (error
     /// gatt.not_connected). Services of the Bluetooth SIG (16-bit UUIDs below
-    /// 0xFD00: LE Audio, battery, ...) are BlueCaster's own: error
+    /// 0xFD00: LE Audio, battery, ...) and the member services BlueCaster
+    /// uses (hearing aids, 0xFDF0) are BlueCaster's own: error
     /// gatt.service_reserved. The session ends when this connection ends,
     /// gatt.close, or the link goes (gatt_closed "disconnected").
     /// -> GattOpened. Errors: gatt.not_connected, gatt.service_not_found,

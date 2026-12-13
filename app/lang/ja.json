@@ -1634,7 +1634,7 @@
   "ipc.error.gatt_service_not_found": "デバイスはこのサービスを提供していません",
   "ipc.error.gatt_service_reserved": "このサービスは BlueCaster 専用です",
   "ipc.error.gatt_no_session": "その GATT セッションはありません",
-  "ipc.error.gatt_no_characteristic": "サービスにその特性はありません",
+  "ipc.error.gatt_no_characteristic": "サービスにそのキャラクタリスティックはありません",
   "ipc.error.gatt_failed": "GATT 要求が失敗しました (%s)",
   "ipc.error.gatt_timeout": "デバイスが GATT 要求に時間内に応答しませんでした。要求が完了したかどうかはわかりません。",
   "gaia.title": "GAIA",

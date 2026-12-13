@@ -53,6 +53,12 @@ const BASE_UUID_TAIL: [u8; 12] = [0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80
 /// Fast Pair's 0xFE2C); those below are the Bluetooth SIG's
 const FIRST_MEMBER_UUID: u16 = 0xFD00;
 
+/// Member services BlueCaster uses itself: not passed through either
+const OWN_MEMBER_SERVICES: [u16; 1] = [bt_host::ASHA_SERVICE];
+
+/// How often a notification thread looks whether its session ended
+const NOTIFY_CHECK: Duration = Duration::from_millis(500);
+
 static NEXT_SESSION: AtomicU32 = AtomicU32::new(1);
 
 /// A message for the connection's writer; [`Sessions::written`] once out
@@ -322,12 +328,14 @@ impl Shared {
             .name("ipc-gatt-notify".into())
             .spawn(move || {
                 // Ends when the link goes (the stack drops the sender) or
-                // the session ends
-                for value in rx {
-                    if !alive.load(Ordering::Acquire) {
-                        break;
+                // the session ends; dropping the receiver ends the stack's
+                // watch
+                while alive.load(Ordering::Acquire) {
+                    match rx.recv_timeout(NOTIFY_CHECK) {
+                        Ok(value) if alive.load(Ordering::Acquire) => shared.notify(session_id, &uuid, &value),
+                        Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     }
-                    shared.notify(session_id, &uuid, &value);
                 }
             })
             .ok();
@@ -461,10 +469,15 @@ fn uuid_text(u: &[u8; 16]) -> String {
     bt_host::uuid_str(u).to_ascii_lowercase()
 }
 
-/// A service of the Bluetooth SIG (LE Audio, battery, GAP, ...): the core's
-/// own, not passed through
+/// A service of the Bluetooth SIG (LE Audio, battery, GAP, ...) or a member
+/// service BlueCaster uses (hearing aids): the core's own, not passed
+/// through
 fn reserved(u: &[u8; 16]) -> bool {
-    u[4..] == BASE_UUID_TAIL && u[0..2] == [0, 0] && u16::from_be_bytes([u[2], u[3]]) < FIRST_MEMBER_UUID
+    if u[4..] != BASE_UUID_TAIL || u[0..2] != [0, 0] {
+        return false;
+    }
+    let uuid16 = u16::from_be_bytes([u[2], u[3]]);
+    uuid16 < FIRST_MEMBER_UUID || OWN_MEMBER_SERVICES.contains(&uuid16)
 }
 
 fn characteristics(s: &LeGattService) -> Vec<GattCharacteristic> {
@@ -510,6 +523,8 @@ mod tests {
         for u in [0x1850, 0x184E, 0x180F, 0x1800] {
             assert!(reserved(&base_uuid(u)), "{u:04X}");
         }
+        // Hearing aids (ASHA): a member UUID BlueCaster uses itself
+        assert!(reserved(&base_uuid(0xFDF0)));
         // Fast Pair (member UUID) and GAIA (128-bit)
         assert!(!reserved(&base_uuid(0xFE2C)));
         let gaia = bt_host::parse_uuid("00001100-d102-11e1-9b23-00025b00a5a5").unwrap();

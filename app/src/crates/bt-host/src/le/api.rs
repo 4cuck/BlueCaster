@@ -903,7 +903,8 @@ impl BtHost {
 
     /// Turns on notifications of a characteristic of a connected device
     /// (one of [`BtHost::le_services`]): each value comes on the receiver,
-    /// until the link goes. Err: the ATT error, [`LE_NO_ANSWER`], or 0x0A
+    /// until the link goes or the receiver is dropped (the notifications
+    /// stay on in the device). Err: the ATT error, [`LE_NO_ANSWER`], or 0x0A
     /// when the device has no such characteristic.
     pub fn le_watch(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
         self.le_watch_as(device, value_handle, false)
@@ -934,13 +935,7 @@ impl BtHost {
                 *o.lock().unwrap_or_else(|e| e.into_inner()) = Some(0x0A);
                 return done(false);
             };
-            ctx.gatt().listen(
-                con,
-                value_handle,
-                Box::new(move |_, value| {
-                    let _ = tx.send(value.to_vec());
-                }),
-            );
+            ctx.gatt().watch(con, value_handle, tx.clone());
             let o = o.clone();
             let indications =
                 indicate_if_only && chr.properties & PROPERTY_NOTIFY == 0 && chr.properties & PROPERTY_INDICATE != 0;
