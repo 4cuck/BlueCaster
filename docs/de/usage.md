@@ -300,7 +300,7 @@ Adapter zeigt Ihre USB-Bluetooth-Adapter und richtet deren Treiber und Firmware 
 #### Adapterliste {#adapter-list}
 
 - Jeder Adapter zeigt Chip, Adresse, USB-ID, Bluetooth-Version, **Treiber** und **Firmware**. Die Liste aktualisiert sich, wenn Sie einen Adapter ein- oder ausstecken.
-- **Treiber** ist **Originaltreiber** (der von Windows oder vom Hersteller installierte) oder **WinUSB-Treiber** (der, den BlueCaster verwendet).
+- **Treiber** ist **Originaltreiber** (der von Windows oder vom Hersteller installierte) oder **WinUSB** (der, den BlueCaster verwendet).
 - Die meisten Adapter zeigen Adresse und Bluetooth-Version, sobald das Bluetooth von Windows oder BlueCaster sie verwendet hat. Realtek-Adapter zeigen ihre Adresse von Anfang an.
 
 #### Treiber und Firmware {#adapter-driver-firmware}
@@ -336,7 +336,7 @@ Ein Adapter, den BlueCaster nicht verwenden kann (einige Modelle von MediaTek un
 |:----------|:--------------|
 | Darstellung | Sprache, Design (System / Hell / Dunkel) |
 | Start | **Mit Windows starten** und **Im Infobereich starten** (siehe [Mit Windows starten](#autostart)), **In den Infobereich minimieren** und **Kleines Fenster öffnen über** (siehe [Infobereich und Flyout](#tray)) |
-| Tastenkombinationen | **Audioverzögerung zurücksetzen**: **Keine** (Standard), **Ctrl+Alt+R**, **Ctrl+Alt+S**, **Ctrl+Shift+F9** oder **Ctrl+Alt+F12**. Die Tastenkombination funktioniert in jeder App, auch in Spielen (siehe [Wachsende Verzögerung](#growing-delay)) |
+| Tastenkombinationen | Tastenkombinationen für **Verbinden oder trennen**, **Zum nächsten Gerät wechseln**, **Mikrofon-Stummschaltung ein/aus** und **Audioverzögerung zurücksetzen** (siehe [Wachsende Verzögerung](#growing-delay)). Unter **Geräuschkontrolle** für AirPods: **Nächster Modus** und eine Tastenkombination für jeden Modus. Wählen Sie zum Festlegen die Schaltfläche aus, und drücken Sie die Tasten: Strg, Alt, Umschalt oder Win zusammen mit einem Buchstaben, einer Ziffer, F1 bis F24, Leertaste, einer Pfeiltaste, Einfg, Entf, Pos1, Ende, Bild auf oder Bild ab. Die Tastenkombinationen funktionieren in jeder App, auch in Spielen. Verwendet eine andere App eine Tastenkombination bereits, steht ein Hinweis in der Zeile dieser Tastenkombination. |
 | Benachrichtigungen | **Benachrichtigen, wenn ein Gerät verbunden wird** (standardmäßig an); **Bei niedrigem Akkustand benachrichtigen**: **Unter 20%** (Standard), **Unter 10%**, **Unter 5%** oder **Nie**, einmal pro Verbindung |
 | Updates | **Nach Updates suchen**, **Beim Start nach Updates suchen**, **Vorabversionen bei der Updatesuche einbeziehen**, **Jetzt aktualisieren** (siehe [Updates](#updates)) |
 | Erweitert | **Entwicklermodus** (siehe [Erweiterte Funktionen und Entwicklermodus](advanced#developer-mode)), **Einstellungsordner öffnen**, **Einrichtung ausführen**, **Sichern**, **Wiederherstellen**, **Alle Einstellungen zurücksetzen** |

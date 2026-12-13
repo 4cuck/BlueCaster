@@ -40,10 +40,11 @@ notify_connected: boolean,
  */
 battery_low_percent: number, 
 /**
- * The system-wide key that restarts the A2DP stream (stream.resync),
- * as "ctrl+alt+r"; empty: none (an older core has none)
+ * The system-wide shortcut keys: [`HotkeyAction::as_str`] -> a key as
+ * "ctrl+alt+r". An action without a key is left out. Keys of actions
+ * this version does not know are kept as they are.
  */
-resync_hotkey: string, 
+hotkeys: { [key in string]: string }, 
 /**
  * The first-run setup was finished or skipped: the window opens it by
  * itself only before that (a client that sends none: true)

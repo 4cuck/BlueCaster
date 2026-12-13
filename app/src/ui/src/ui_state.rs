@@ -28,7 +28,7 @@ const UPDATE_LATER: &str = "update_later";
 const HIDE_UNSUPPORTED: &str = "codecs_hide_unsupported";
 /// Home's bar about another active Bluetooth adapter, dismissed for good
 const OTHER_RADIO_DISMISSED: &str = "other_radio_dismissed";
-/// Developer > Debug's "Show unsupported features"
+/// Developer > Debug > UI's "Show unsupported features"
 const ASSUME_SUPPORTED: &str = "assume_supported";
 /// Home's hint about a 2.4 GHz receiver next to the adapter, dismissed for
 /// good
@@ -170,7 +170,7 @@ pub fn set_receiver_hint_dismissed() {
     set(RECEIVER_HINT_DISMISSED, Value::from(true));
 }
 
-/// Developer > Debug's "Show unsupported features" (off unless turned on)
+/// Developer > Debug > UI's "Show unsupported features" (off unless turned on)
 pub fn assume_supported() -> bool {
     get(ASSUME_SUPPORTED).and_then(|v| v.as_bool()).unwrap_or(false)
 }

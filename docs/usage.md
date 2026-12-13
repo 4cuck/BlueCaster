@@ -299,7 +299,7 @@ Adapters shows your USB Bluetooth adapters, and sets up their driver and firmwar
 #### Adapter list {#adapter-list}
 
 - Each adapter shows its chip, address, USB ID, Bluetooth version, **Driver** and **Firmware**. The list updates when you plug an adapter in or out.
-- **Driver** is **Original driver** (the one Windows or the manufacturer installed) or **WinUSB driver** (the one BlueCaster uses).
+- **Driver** is **Original driver** (the one Windows or the manufacturer installed) or **WinUSB** (the one BlueCaster uses).
 - Most adapters show their address and Bluetooth version once Windows' Bluetooth or BlueCaster has used them. Realtek adapters show their address from the start.
 
 #### Driver and firmware {#adapter-driver-firmware}
@@ -335,7 +335,7 @@ An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its d
 |:--------|:---------|
 | Appearance | Language, theme (System / Light / Dark) |
 | Startup | **Start with Windows** and **Start in the tray** (see [Start with Windows](#autostart)), **Minimize to System Tray** and **Open the tray window from** (see [Tray and Flyout](#tray)) |
-| Keyboard shortcuts | **Reset audio delay**: **None** (the default), **Ctrl+Alt+R**, **Ctrl+Alt+S**, **Ctrl+Shift+F9** or **Ctrl+Alt+F12**. The shortcut works in every app, including games (see [Delay that grows](#growing-delay)) |
+| Keyboard shortcuts | Shortcuts for **Connect or disconnect**, **Switch to the next device**, **Mute or unmute the microphone** and **Reset audio delay** (see [Delay that grows](#growing-delay)). For AirPods, **Noise control** has **Next mode** and one shortcut for each mode. To set a shortcut, select its button and press the keys: Ctrl, Alt, Shift or Win together with a letter, a digit, F1 to F24, Space, an arrow key, Insert, Delete, Home, End, Page Up or Page Down. The shortcuts work in every app, including games. When another app already uses a shortcut, the shortcut's row says so. |
 | Notifications | **Notify when a device connects** (on by default); **Notify when the battery is low**: **Below 20%** (the default), **Below 10%**, **Below 5%** or **Never**, once per connection |
 | Updates | **Check for Updates**, **Check for Updates on Startup**, **Include Pre-releases in Update Checks**, **Update now** (see [Updates](#updates)) |
 | Advanced | **Developer mode** (see [Advanced and Developer Mode](advanced#developer-mode)), **Open Settings Folder**, **Run setup**, **Back up**, **Restore**, **Reset all settings** |

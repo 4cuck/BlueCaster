@@ -83,14 +83,14 @@ pub fn feature_groups() -> Vec<FeatureGroup> {
                 switch(
                     "dev-all-audio-devices",
                     "ui.dev.all_audio_devices",
-                    None,
+                    Some("ui.dev.feature_all_audio_devices_hint"),
                     |s| s.all_audio_devices,
                     |s, v| s.all_audio_devices = v,
                 ),
                 switch(
                     "dev-feature-crossfeed",
                     "ui.dev.crossfeed",
-                    None,
+                    Some("ui.dev.crossfeed_hint"),
                     |s| s.dev_features.crossfeed,
                     |s, v| s.dev_features.crossfeed = v,
                 ),
@@ -123,7 +123,7 @@ pub fn feature_groups() -> Vec<FeatureGroup> {
             items: vec![switch(
                 "dev-include-alphas",
                 "ui.dev.include_alphas",
-                None,
+                Some("ui.dev.include_alphas_hint"),
                 |s| s.include_alphas,
                 |s, v| s.include_alphas = v,
             )],
@@ -151,50 +151,56 @@ pub fn tool_switches() -> Vec<FeatureSwitch> {
         switch(
             "dev-feature-auracast",
             "ui.dev.auracast",
-            None,
+            Some("ui.dev.auracast_intro"),
             |s| s.dev_features.auracast,
             |s, v| s.dev_features.auracast = v,
         ),
-        switch("dev-feature-tws", "ui.dev.tws", None, |s| s.dev_features.tws, |s, v| s.dev_features.tws = v),
+        switch(
+            "dev-feature-tws",
+            "ui.dev.tws",
+            Some("ui.dev.feature_tws_hint"),
+            |s| s.dev_features.tws,
+            |s, v| s.dev_features.tws = v,
+        ),
         switch(
             "dev-feature-receiver-test",
             "receiver.title",
-            None,
+            Some("ui.dev.feature_receiver_test_hint"),
             |s| s.dev_features.receiver_test,
             |s, v| s.dev_features.receiver_test = v,
         ),
         switch(
             "dev-feature-chip-tools",
             "ui.dev.feature_chip_tools",
-            None,
+            Some("ui.dev.feature_chip_tools_hint"),
             |s| s.dev_features.chip_tools,
             |s, v| s.dev_features.chip_tools = v,
         ),
         switch(
             "dev-feature-measure",
             "ui.dev.measure",
-            None,
+            Some("ui.dev.feature_measure_hint"),
             |s| s.dev_features.measure,
             |s, v| s.dev_features.measure = v,
         ),
         switch(
             "dev-feature-sink",
             "ui.dev.sink",
-            None,
+            Some("ui.dev.feature_sink_hint"),
             |s| s.dev_features.a2dp_sink,
             |s, v| s.dev_features.a2dp_sink = v,
         ),
         switch(
             "dev-feature-multi",
             "ui.dev.multi",
-            None,
+            Some("ui.dev.feature_multi_hint"),
             |s| s.dev_features.multi_output,
             |s, v| s.dev_features.multi_output = v,
         ),
         switch(
             "dev-feature-pc-link",
             "ui.dev.pc_link",
-            None,
+            Some("ui.dev.pc_link_hint"),
             |s| s.dev_features.pc_link,
             |s, v| s.dev_features.pc_link = v,
         ),
@@ -211,14 +217,14 @@ pub fn adapter_switches() -> Vec<FeatureSwitch> {
         switch(
             "dev-feature-afh-blend",
             "ui.dev.feature_afh_blend",
-            None,
+            Some("ui.dev.feature_afh_blend_hint"),
             |s| s.dev_features.afh_blend,
             |s, v| s.dev_features.afh_blend = v,
         ),
         switch(
             "dev-feature-realtek-package-patch",
             "ui.dev.feature_realtek_package_patch",
-            None,
+            Some("ui.dev.feature_realtek_package_patch_hint"),
             |s| s.dev_features.realtek_package_patch,
             |s, v| s.dev_features.realtek_package_patch = v,
         ),
@@ -240,7 +246,7 @@ pub fn developer_codecs_switch() -> FeatureSwitch {
     setting(switch(
         "dev-feature-developer-codecs",
         "ui.dev.feature_developer_codecs",
-        None,
+        Some("ui.dev.feature_developer_codecs_hint"),
         |s| s.dev_features.developer_codecs,
         |s, v| s.dev_features.developer_codecs = v,
     ))
@@ -251,7 +257,7 @@ pub fn services_switch() -> FeatureSwitch {
     setting(switch(
         "dev-feature-services",
         "ui.dev.feature_services",
-        None,
+        Some("ui.dev.feature_services_hint"),
         |s| s.dev_features.services,
         |s, v| s.dev_features.services = v,
     ))
@@ -262,7 +268,7 @@ pub fn pairing_keys_switch() -> FeatureSwitch {
     setting(switch(
         "dev-feature-pairing-keys",
         "ui.dev.feature_pairing_keys",
-        None,
+        Some("ui.dev.feature_pairing_keys_hint"),
         |s| s.dev_features.pairing_keys,
         |s, v| s.dev_features.pairing_keys = v,
     ))
@@ -722,6 +728,10 @@ mod tests {
         s.dev_features = DevFeatures::ALL_ON;
         for f in &all {
             (f.set)(&mut s, false);
+            // Every label and hint has its English text
+            for key in [Some(f.label), f.hint].into_iter().flatten() {
+                assert_ne!(crate::i18n::english(key), key, "{}", f.id);
+            }
         }
         let off = serde_json::to_value(s.dev_features).unwrap();
         assert!(off.as_object().unwrap().values().all(|v| v == false), "{off}");

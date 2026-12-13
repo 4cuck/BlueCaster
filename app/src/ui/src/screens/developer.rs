@@ -1522,7 +1522,8 @@ fn adapter_sections() -> Vec<Section> {
     ]
 }
 
-/// Debug: features shown as supported and services, then the pairing keys
+/// Debug: services, the pairing keys, then the screens as if everything
+/// were supported
 fn debug_sections() -> Vec<Section> {
     vec![
         Section {
@@ -1531,7 +1532,7 @@ fn debug_sections() -> Vec<Section> {
             title: None,
             title_texts: Vec::new(),
             hint: None,
-            rows: vec![Row::AssumeSupported, Row::Switch(services_switch(), enabled)],
+            rows: vec![Row::Switch(services_switch(), enabled)],
         },
         Section::keyed(
             "keys",
@@ -1549,6 +1550,7 @@ fn debug_sections() -> Vec<Section> {
                 Row::KeysCompare,
             ],
         ),
+        Section::keyed("ui", Place::Debug, "ui.dev.ui_section", vec![Row::AssumeSupported]),
     ]
 }
 

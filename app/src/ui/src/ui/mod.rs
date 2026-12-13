@@ -299,67 +299,302 @@ mod page_tests;
 #[cfg(test)]
 mod select_tests;
 
-/// A few choices side by side, one chosen
+/// A few choices side by side, one chosen. When they do not fit on one row,
+/// they wrap into even rows of equal cells instead of scrolling
 pub fn segmented<T: Clone + PartialEq + 'static>(
     id: impl Into<ElementId>,
     value: &T,
     choices: Vec<Choice<T>>,
     on_change: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let selected = choices.iter().position(|c| c.value == *value).unwrap_or(0);
-    let values: Vec<T> = choices.iter().map(|c| c.value.clone()).collect();
-    let many = choices.len() > 6;
-    TabBar::new(id)
-        .segmented()
-        // In a narrow window the choices scroll instead of reaching past the
-        // window's edge; with many (the developer screen's Tools), those that
-        // do not fit are also in a menu at the end
-        .min_w_0()
-        .max_w_full()
-        .menu(many)
-        .selected_index(selected)
-        .children(choices.into_iter().map(|c| {
-            let mut tab = Tab::new().label(c.label).disabled(c.disabled);
-            if let Some(i) = c.icon {
-                tab = tab.prefix(icon(i).small());
-            }
-            tab
-        }))
-        .on_click(move |index: &usize, window, cx| {
-            if let Some(v) = values.get(*index) {
-                on_change(v, window, cx);
-            }
-        })
+    WrapTabs::new(TabsLook::Segmented, id, value, choices, on_change)
 }
 
-/// A page's tabs, each with its icon before its name (Diagnostics, Developer)
+/// A page's tabs, each with its icon before its name (Diagnostics,
+/// Developer). Tabs that do not fit on one row wrap like [`segmented`]
 pub fn tab_bar<T: Clone + PartialEq + 'static>(
     id: impl Into<ElementId>,
     current: &T,
     tabs: Vec<Choice<T>>,
     on_select: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let selected = tabs.iter().position(|c| c.value == *current).unwrap_or(0);
-    let values: Vec<T> = tabs.iter().map(|c| c.value.clone()).collect();
-    TabBar::new(id)
-        .underline()
-        // Many tabs (the developer screen's): those that do not fit a narrow
-        // window are in a menu at the end, not cut off
-        .menu(tabs.len() > 6)
-        .selected_index(selected)
-        .children(tabs.into_iter().map(|c| {
-            let tab = Tab::new().label(c.label);
-            // The prefix sits outside the tab's padding: the icon gets its own
-            match c.icon {
-                Some(i) => tab.prefix(div().flex().items_center().pl(theme::S2).child(icon(i))),
-                None => tab,
+    WrapTabs::new(TabsLook::Underline, id, current, tabs, on_select)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TabsLook {
+    /// Choices in a well, the chosen one raised ([`segmented`])
+    Segmented,
+    /// A page's tabs, the chosen one underlined ([`tab_bar`])
+    Underline,
+}
+
+impl TabsLook {
+    /// The bar's padding on each side and the gap between its tabs, as the
+    /// library lays out one row
+    fn spacing(self) -> (f32, f32) {
+        match self {
+            TabsLook::Segmented => (4., 2.),
+            TabsLook::Underline => (0., 16.),
+        }
+    }
+}
+
+/// What a [`WrapTabs`] measured in the frame before: its own width, and
+/// each tab's width on one row
+#[derive(Default)]
+struct TabsFit {
+    width: Cell<Pixels>,
+    items: RefCell<Vec<Pixels>>,
+}
+
+impl TabsFit {
+    /// The width all tabs need on one row
+    fn one_row(&self, look: TabsLook) -> Option<Pixels> {
+        let items = self.items.borrow();
+        if items.is_empty() || items.iter().any(|w| *w <= px(0.)) {
+            return None;
+        }
+        let (pad, gap) = look.spacing();
+        let sum: f32 = items.iter().map(|w| f32::from(*w)).sum();
+        Some(px(sum + 2. * pad + gap * (items.len() as f32 - 1.)))
+    }
+
+    fn widest(&self) -> Pixels {
+        self.items.borrow().iter().copied().fold(px(0.), Pixels::max)
+    }
+}
+
+type TabsClick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+struct WrapTabs {
+    look: TabsLook,
+    id: ElementId,
+    selected: usize,
+    items: Vec<(SharedString, Option<IconName>, bool)>,
+    on_click: TabsClick,
+}
+
+impl WrapTabs {
+    fn new<T: Clone + PartialEq + 'static>(
+        look: TabsLook,
+        id: impl Into<ElementId>,
+        value: &T,
+        choices: Vec<Choice<T>>,
+        on_change: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let selected = choices.iter().position(|c| c.value == *value).unwrap_or(0);
+        let values: Vec<T> = choices.iter().map(|c| c.value.clone()).collect();
+        WrapTabs {
+            look,
+            id: id.into(),
+            selected,
+            items: choices.into_iter().map(|c| (c.label, c.icon, c.disabled)).collect(),
+            on_click: Rc::new(move |index, window, cx| {
+                if let Some(v) = values.get(index) {
+                    on_change(v, window, cx);
+                }
+            }),
+        }
+    }
+}
+
+/// Rows and columns for `n` cells at least `cell` wide, `gap` apart, in
+/// `width`: as few rows as fit, the cells spread evenly over them (9 in two
+/// rows: 5 and 4, not 8 and 1)
+fn tabs_grid(n: usize, cell: Pixels, gap: f32, width: Pixels) -> (usize, usize) {
+    let fit = ((f32::from(width) + gap) / (f32::from(cell) + gap)).floor().max(1.) as usize;
+    let rows = n.div_ceil(fit.min(n).max(1));
+    (rows, n.div_ceil(rows))
+}
+
+impl RenderOnce for WrapTabs {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_kit::base::ElementExt as _;
+        use gpui_kit::component::ActiveTheme as _;
+
+        let look = self.look;
+        let fit: Rc<TabsFit> =
+            window.use_keyed_state(format!("{}-fit", self.id), cx, |_, _| Rc::new(TabsFit::default())).read(cx).clone();
+        let n = self.items.len();
+        fit.items.borrow_mut().resize(n, px(0.));
+        // A refresh asked for while drawing is lost: draw the view again next frame
+        let view = window.current_view();
+        let redraw = move |window: &mut Window| window.on_next_frame(move |_, cx| cx.notify(view));
+
+        // Each tab measured on one row, out of sight: the next frame decides
+        // from these whether the tabs still fit
+        let measure = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            // Clipped to nothing: hidden, but still laid out and measured
+            .h_0()
+            .overflow_hidden()
+            .flex()
+            .children(self.items.iter().enumerate().map(|(ix, (label, i, _))| {
+                let fit = fit.clone();
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .text_sm()
+                    .whitespace_nowrap()
+                    .map(|d| match look {
+                        TabsLook::Segmented => d
+                            .when_some(*i, |d, i| d.child(icon(i).small()))
+                            .child(div().px(px(12.)).child(label.clone())),
+                        TabsLook::Underline => d
+                            .when_some(*i, |d, i| d.child(div().flex().pl(theme::S2).child(icon(i))))
+                            .child(label.clone()),
+                    })
+                    .on_prepaint(move |bounds, window, _| {
+                        let mut items = fit.items.borrow_mut();
+                        if items.get(ix).is_some_and(|w| (*w - bounds.size.width).abs() > px(0.5)) {
+                            items[ix] = bounds.size.width;
+                            redraw(window);
+                        }
+                    })
+            }));
+        let record_width = {
+            let fit = fit.clone();
+            move |bounds: gpui_kit::Bounds<Pixels>, window: &mut Window, _: &mut App| {
+                if (fit.width.get() - bounds.size.width).abs() > px(0.5) {
+                    fit.width.set(bounds.size.width);
+                    redraw(window);
+                }
             }
-        }))
-        .on_click(move |index: &usize, window, cx| {
-            if let Some(v) = values.get(*index) {
-                on_select(v, window, cx);
-            }
+        };
+
+        let width = fit.width.get();
+        let wrap = n > 1 && width > px(0.) && fit.one_row(look).is_some_and(|row| width + px(1.) < row);
+        let on_click = self.on_click.clone();
+        let base = div().relative().min_w_0().max_w_full();
+
+        if !wrap {
+            let bar = TabBar::new(self.id.clone())
+                .map(|b| match look {
+                    TabsLook::Segmented => b.segmented(),
+                    TabsLook::Underline => b.underline(),
+                })
+                // Until it is measured, a bar too narrow scrolls rather than
+                // reaching past the window's edge
+                .min_w_0()
+                .max_w_full()
+                .when(look == TabsLook::Underline, |b| b.flex_1())
+                .selected_index(self.selected)
+                .children(self.items.into_iter().map(|(label, i, disabled)| {
+                    let tab = Tab::new().label(label).disabled(disabled);
+                    match (i, look) {
+                        (Some(i), TabsLook::Segmented) => tab.prefix(icon(i).small()),
+                        // The prefix sits outside the tab's padding: the icon gets its own
+                        (Some(i), TabsLook::Underline) => {
+                            tab.prefix(div().flex().items_center().pl(theme::S2).child(icon(i)))
+                        }
+                        (None, _) => tab,
+                    }
+                }))
+                .on_click(move |index: &usize, window, cx| on_click(*index, window, cx));
+            return base.flex().child(bar).child(measure).on_prepaint(record_width).into_any_element();
+        }
+
+        let theme = cx.theme();
+        let (fg, active_fg, muted, pill, line, border) = (
+            theme.tab_foreground,
+            theme.tab_active_foreground,
+            theme.muted_foreground,
+            theme.background,
+            theme.primary,
+            theme.border,
+        );
+        let radius = theme.radius_lg;
+        let inner_radius = (radius - px(2.)).max(px(0.));
+        // Room around each tab in a cell: the bar's gap, split between neighbours
+        let (pad, gap) = look.spacing();
+        let (rows, cols) = tabs_grid(n, fit.widest(), gap, width - px(2. * pad));
+        // A hair under an even share, so rounding never pushes the last cell of a
+        // row onto the next; growing makes up the rest
+        let basis = gpui_kit::relative(1. / cols as f32 - 0.001);
+        let cells = self.items.into_iter().enumerate().map(|(ix, (label, i, disabled))| {
+            let chosen = ix == self.selected;
+            let on_click = on_click.clone();
+            let tab = gpui_kit::base::Tab::new(ix)
+                .selected(chosen)
+                .disabled(disabled)
+                .set_position(ix + 1, n)
+                .accessibility_label(label.clone())
+                .on_click(move |_, window, cx| on_click(ix, window, cx))
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(32.))
+                .text_sm()
+                .text_color(if disabled {
+                    muted
+                } else if chosen {
+                    active_fg
+                } else {
+                    fg
+                })
+                .when(!disabled && !chosen, |d| d.hover(|s| s.text_color(active_fg)));
+            let tab = match look {
+                TabsLook::Segmented => tab.rounded(radius).child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(24.))
+                        .px(px(12.))
+                        .gap_1()
+                        .items_center()
+                        .justify_center()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .rounded(inner_radius)
+                        .when(chosen, |d| d.bg(pill).shadow_xs())
+                        .when_some(i, |d, i| d.child(icon(i).small()))
+                        .child(label),
+                ),
+                TabsLook::Underline => tab
+                    .gap_1()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .border_b_2()
+                    .border_color(if chosen { line } else { gpui_kit::transparent_black() })
+                    .when_some(i, |d, i| d.child(icon(i)))
+                    .child(label),
+            };
+            div()
+                .flex_grow(1.)
+                .flex_shrink_0()
+                .flex_basis(basis)
+                .map(|d| match look {
+                    TabsLook::Segmented => d.p(px(1.)),
+                    TabsLook::Underline => d.px(px(gap / 2.)),
+                })
+                .child(tab)
+        });
+        let tabs = gpui_kit::base::Tabs::new(self.id)
+            .flex()
+            .flex_wrap()
+            .map(|d| match look {
+                TabsLook::Segmented => d.px(px(3.)).py(px(1.)).rounded(radius).bg(theme.tab_bar_segmented),
+                // Cells reach half a gap past the edges, so the tabs line up with the page
+                TabsLook::Underline => d.mx(px(-gap / 2.)),
+            })
+            .children(cells)
+            // Empty cells fill the last row: its tabs stay as wide as the others
+            .children((n..rows * cols).map(|_| div().flex_grow(1.).flex_shrink_0().flex_basis(basis)));
+        base.child(match look {
+            TabsLook::Segmented => tabs.into_any_element(),
+            TabsLook::Underline => div().border_b_1().border_color(border).child(tabs).into_any_element(),
         })
+        .child(measure)
+        .on_prepaint(record_width)
+        .into_any_element()
+    }
 }
 
 /// Text that assistive technology reads (plain text is only drawn)

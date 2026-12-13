@@ -300,7 +300,7 @@ A tela Adaptadores mostra seus adaptadores Bluetooth USB e configura o driver e 
 #### Lista de adaptadores {#adapter-list}
 
 - Cada adaptador mostra o chip, o endereço, o ID USB, a versão do Bluetooth, o **Driver** e o **Firmware**. A lista é atualizada quando você conecta ou desconecta um adaptador.
-- **Driver** mostra **Driver original** (o que o Windows ou o fabricante instalou) ou **Driver WinUSB** (o que o BlueCaster usa).
+- **Driver** mostra **Driver original** (o que o Windows ou o fabricante instalou) ou **WinUSB** (o que o BlueCaster usa).
 - A maioria dos adaptadores mostra o endereço e a versão do Bluetooth depois de serem usados pelo Bluetooth do Windows ou pelo BlueCaster. Os adaptadores Realtek mostram o endereço desde o início.
 
 #### Driver e firmware {#adapter-driver-firmware}
@@ -336,7 +336,7 @@ Um adaptador que o BlueCaster não pode usar (alguns modelos MediaTek e Qualcomm
 |:------|:--------------|
 | Aparência | Idioma, tema (Sistema / Claro / Escuro) |
 | Inicialização | **Iniciar com o Windows** e **Iniciar na área de notificação** (consulte [Iniciar com o Windows](#autostart)), **Minimizar para a área de notificação** e **Abrir a janela da área de notificação a partir de** (consulte [Ícone e janela da área de notificação](#tray)) |
-| Atalhos de teclado | **Redefinir atraso de áudio**: **Nenhum** (o padrão), **Ctrl+Alt+R**, **Ctrl+Alt+S**, **Ctrl+Shift+F9** ou **Ctrl+Alt+F12**. O atalho funciona em todos os aplicativos, inclusive em jogos (consulte [Atraso que aumenta](#growing-delay)) |
+| Atalhos de teclado | Atalhos para **Conectar ou desconectar**, **Mudar para o próximo dispositivo**, **Silenciar ou reativar o microfone** e **Redefinir atraso de áudio** (consulte [Atraso que aumenta](#growing-delay)). Em **Controle de ruído**, para AirPods: **Próximo modo** e um atalho para cada modo. Para definir um atalho, selecione o botão dele e pressione as teclas: Ctrl, Alt, Shift ou Win com uma letra, um número, F1 a F24, Espaço, uma tecla de seta, Insert, Delete, Home, End, Page Up ou Page Down. Os atalhos funcionam em todos os aplicativos, inclusive em jogos. Se outro aplicativo já usa um atalho, a linha desse atalho avisa. |
 | Notificações | **Notificar quando um dispositivo se conectar** (ativado por padrão); **Notificar quando a bateria estiver fraca**: **Abaixo de 20%** (o padrão), **Abaixo de 10%**, **Abaixo de 5%** ou **Nunca**, uma vez por conexão |
 | Atualizações | **Verificar atualizações**, **Verificar atualizações na inicialização**, **Incluir versões preliminares na busca por atualizações**, **Atualizar agora** (consulte [Atualizações](#updates)) |
 | Avançado | **Modo de desenvolvedor** (consulte [Recursos avançados e modo de desenvolvedor](advanced#developer-mode)), **Abrir pasta de configurações**, **Executar configuração**, **Fazer backup**, **Restaurar**, **Redefinir todas as configurações** |

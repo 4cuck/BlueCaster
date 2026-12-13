@@ -300,7 +300,7 @@ Adaptateur affiche vos adaptateurs Bluetooth USB et configure leur pilote et leu
 #### Liste des adaptateurs {#adapter-list}
 
 - Chaque adaptateur affiche sa puce, son adresse, son ID USB, sa version Bluetooth, son **Pilote** et son **Firmware**. La liste se met à jour quand vous branchez ou débranchez un adaptateur.
-- **Pilote** est **Pilote d'origine** (celui installé par Windows ou le fabricant) ou **Pilote WinUSB** (celui qu'utilise BlueCaster).
+- **Pilote** est **Pilote d'origine** (celui installé par Windows ou le fabricant) ou **WinUSB** (celui qu'utilise BlueCaster).
 - La plupart des adaptateurs affichent leur adresse et leur version Bluetooth une fois que le Bluetooth de Windows ou BlueCaster les a utilisés. Les adaptateurs Realtek affichent leur adresse dès le départ.
 
 #### Pilote et firmware {#adapter-driver-firmware}
@@ -336,7 +336,7 @@ Un adaptateur que BlueCaster ne peut pas utiliser (certains modèles MediaTek et
 |:--------|:-----------|
 | Apparence | Langue, thème (Système / Clair / Sombre) |
 | Démarrage | **Démarrer avec Windows** et **Démarrer dans la zone de notification** (voir [Démarrer avec Windows](#autostart)), **Réduire dans la zone de notification** et **Ouvrir la petite fenêtre depuis** (voir [Zone de notification et volet](#tray)) |
-| Raccourcis clavier | **Réinitialiser le retard audio** : **Aucun** (par défaut), **Ctrl+Alt+R**, **Ctrl+Alt+S**, **Ctrl+Shift+F9** ou **Ctrl+Alt+F12**. Le raccourci fonctionne dans toutes les applications, y compris les jeux (voir [Délai qui augmente](#growing-delay)) |
+| Raccourcis clavier | Raccourcis pour **Connecter ou déconnecter**, **Passer à l’appareil suivant**, **Activer ou désactiver le micro** et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)). Sous **Contrôle du bruit**, pour les AirPods : **Mode suivant** et un raccourci pour chaque mode. Pour définir un raccourci, sélectionnez son bouton et appuyez sur les touches : Ctrl, Alt, Maj ou Win avec une lettre, un chiffre, F1 à F24, Espace, une touche de direction, Inser, Suppr, Début, Fin, Page préc. ou Page suiv. Les raccourcis fonctionnent dans toutes les applications, y compris les jeux. Si une autre application utilise déjà un raccourci, la ligne de ce raccourci l’indique. |
 | Notifications | **Notifier lorsqu'un appareil se connecte** (activé par défaut) ; **Prévenir quand la batterie est faible** : **Sous 20%** (par défaut), **Sous 10%**, **Sous 5%** ou **Jamais**, une fois par connexion |
 | Mises à jour | **Rechercher des mises à jour**, **Rechercher les mises à jour au démarrage**, **Inclure les préversions dans les mises à jour**, **Mettre à jour maintenant** (voir [Mises à jour](#updates)) |
 | Avancé | **Mode développeur** (voir [Options avancées et mode développeur](advanced#developer-mode)), **Ouvrir le dossier des paramètres**, **Lancer la configuration**, **Sauvegarder**, **Restaurer**, **Réinitialiser tous les paramètres** |

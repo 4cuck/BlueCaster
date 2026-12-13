@@ -100,7 +100,7 @@ BlueCaster pilote directement l'adaptateur via WinUSB, le pilote USB générique
 
 1. Ouvrez l'écran **Adaptateur**.
 2. Cliquez sur **Remplacer par le pilote WinUSB** et confirmez la demande d'autorisation administrateur.
-3. La ligne du pilote indique désormais **Pilote WinUSB**.
+3. La ligne du pilote indique désormais **WinUSB**.
 
 Si la ligne du pilote indique **Rebranchez ou redémarrez Windows**, débranchez l'adaptateur et rebranchez-le (pour un adaptateur intégré, redémarrez Windows). D'ici là, la connexion échoue avec `failed to initialize WinUSB (error 50)`.
 

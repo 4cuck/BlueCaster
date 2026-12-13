@@ -100,7 +100,7 @@ O botão **Configurar este adaptador** do assistente faz isso por você. Para fa
 
 1. Abra a tela **Adaptadores**.
 2. Clique em **Substituir pelo driver WinUSB** e confirme a solicitação de administrador.
-3. A linha do driver passa a mostrar **Driver WinUSB**.
+3. A linha do driver passa a mostrar **WinUSB**.
 
 Se a linha do driver mostrar **Reconecte ou reinicie o Windows**, desconecte o adaptador e conecte-o novamente (se for um adaptador integrado, reinicie o Windows). Até lá, a conexão falha com `failed to initialize WinUSB (error 50)`.
 
