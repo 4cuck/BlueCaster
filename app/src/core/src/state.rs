@@ -24,10 +24,10 @@ use bt_host::chips::{self, ChipVendor};
 use bt_host::{HeadsetMic, LinkStats};
 use ipc::{
     AdapterInfo, AdapterState, AdapterStatus, AudioApp, AudioDevice, CaptureState, DevLog, DevOverrides, Device,
-    DriverKind, ErrorInfo, Event, FirmwareFile, LeStreamInfo, LinkTotals, LoaderStatus, Method, MixerApp, Msg,
-    NearbyLeDevice, OtherRadio, ProbeResult, Profile, ReceiverConnection, ReceiverState, ScriptCheck, ScriptResult,
-    Settings, SettingsApplied, SharedRadioLink, SharedRadioPeer, SharedRadioStatus, SharedRadioTransit, Snapshot,
-    SourceInfo, StreamState, StreamStatus, UpdateState, WifiAccessPoint, WindowsPairedDevice,
+    DriverKind, ErrorInfo, Event, FirmwareFile, HotkeyAction, LeStreamInfo, LinkTotals, LoaderStatus, Method, MixerApp,
+    Msg, NearbyLeDevice, OtherRadio, ProbeResult, Profile, ReceiverConnection, ReceiverState, ScriptCheck,
+    ScriptResult, Settings, SettingsApplied, SharedRadioLink, SharedRadioPeer, SharedRadioStatus, SharedRadioTransit,
+    Snapshot, SourceInfo, StreamState, StreamStatus, UpdateState, WifiAccessPoint, WindowsPairedDevice,
 };
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -622,7 +622,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         device_order: s.device_order.clone(),
         notify_connected: s.notify_connected,
         battery_low_percent: s.battery_low_percent,
-        resync_hotkey: s.resync_hotkey.clone(),
+        hotkeys: s.hotkeys.clone(),
         setup_done: s.setup_done,
         check_updates_on_startup: s.check_updates_on_startup,
         include_prereleases: s.include_prereleases,
@@ -900,7 +900,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.device_order = if s.device_order == "added" { "added" } else { "name" }.into();
     c.notify_connected = s.notify_connected;
     c.battery_low_percent = s.battery_low_percent;
-    c.resync_hotkey = s.resync_hotkey.clone();
+    c.hotkeys.clone_from(&s.hotkeys);
     c.setup_done = s.setup_done;
     c.check_updates_on_startup = s.check_updates_on_startup;
     c.include_prereleases = s.include_prereleases;
@@ -2571,6 +2571,39 @@ fn tray_profiles(profiles: &[Profile], le_on: bool) -> Vec<&Profile> {
         .collect()
 }
 
+/// The tray menu's profiles, in its order (the setting device_order)
+fn tray_order(s: &Snapshot) -> Vec<&Profile> {
+    let mut shown = tray_profiles(&s.profiles, true);
+    if s.settings.device_order != "added" {
+        tray_by_name(&mut shown, &s.devices);
+    }
+    shown
+}
+
+/// The shortcut key "connect": the device last used (the active profile),
+/// else the tray menu's first
+fn device_to_connect(s: &Snapshot) -> Option<String> {
+    let active = s.active_profile.as_ref().filter(|n| s.profiles.iter().any(|p| p.name == **n));
+    active.cloned().or_else(|| tray_order(s).first().map(|p| p.name.clone()))
+}
+
+/// The shortcut key "next device": the tray menu's device after the one
+/// connected (or else last used), round. None: no other device.
+fn next_device(s: &Snapshot) -> Option<String> {
+    let list = tray_order(s);
+    let connected = !matches!(s.stream.state, StreamState::Idle | StreamState::Error);
+    let now = if connected { s.stream.profile.as_ref() } else { s.active_profile.as_ref() };
+    // By the device: its LE Audio and classic profiles are one menu item
+    let address = now.and_then(|n| s.profiles.iter().find(|p| p.name == *n)).map(|p| &p.device_address);
+    let at = address.and_then(|a| list.iter().position(|p| p.device_address.eq_ignore_ascii_case(a)));
+    let next = match at {
+        Some(i) => list.get((i + 1) % list.len()),
+        None => list.first(),
+    }?;
+    // The one device there is, connected already: nothing to do
+    (!(connected && at.is_some() && list.len() == 1)).then(|| next.name.clone())
+}
+
 /// The tray's profiles by their devices' names, as the window lists the
 /// devices (the setting device_order): case ignored, the address after
 /// the same name
@@ -3162,6 +3195,7 @@ impl CoreState {
             // Where main.rs has the log files written
             log_dir: if service_mode { String::new() } else { paths::log_dir(&dir).display().to_string() },
             service_mode,
+            hotkeys_failed: Vec::new(),
             sink: None,
             outputs: Vec::new(),
             pc_link: service.pc_link_status(),
@@ -3341,6 +3375,7 @@ impl CoreState {
                 Event::Sink(v) => s.sink = v.clone(),
                 Event::Outputs(v) => s.outputs = v.clone(),
                 Event::PcLink(v) => s.pc_link = v.clone(),
+                Event::HotkeysFailed(v) => s.hotkeys_failed = v.clone(),
                 // Not state: no revision
                 Event::Link(_)
                 | Event::Log(_)
@@ -3459,10 +3494,7 @@ impl CoreState {
             base
         };
         let le = bluecaster_core::messages::translate(&lang, "device.tag_le_audio", "LE Audio");
-        let mut shown = tray_profiles(&s.profiles, true);
-        if s.settings.device_order != "added" {
-            tray_by_name(&mut shown, &s.devices);
-        }
+        let shown = tray_order(&s);
         let labels = shown.iter().map(|p| tray_label(device_name(&s.devices, p), p.le_audio, &le)).collect();
         let buds = s.stream.buds.as_ref().filter(|_| streaming);
         (self.tray)(TrayView {
@@ -5152,14 +5184,76 @@ impl CoreState {
         (self.quit)();
     }
 
-    /// Settings > Shortcut keys: registers the stream restart key saved, or
-    /// none (crate::resync_hotkey). A service core has no desktop for it.
-    pub fn apply_resync_hotkey(&self) {
+    /// Settings > Shortcut keys: registers the keys saved (crate::hotkeys)
+    /// and publishes the ones not in force. A service core has no desktop
+    /// for them.
+    pub fn apply_hotkeys(self: &Arc<Self>) {
         if bluecaster_core::paths::service_mode() {
             return;
         }
-        let spec = self.service.settings().resync_hotkey.clone();
-        crate::resync_hotkey::apply(&spec, &self.service);
+        let keys = self.service.settings().hotkeys.clone();
+        let me = Arc::downgrade(self);
+        let on_press: crate::hotkeys::OnPress = Arc::new(move |action| {
+            if let Some(me) = me.upgrade() {
+                me.hotkey_pressed(action);
+            }
+        });
+        let failed = crate::hotkeys::apply(&keys, &on_press);
+        if self.with_snapshot(|s| s.hotkeys_failed != failed) {
+            self.publish(Event::HotkeysFailed(failed));
+        }
+    }
+
+    /// A shortcut key was pressed (on the key's thread)
+    fn hotkey_pressed(self: &Arc<Self>, action: HotkeyAction) {
+        let name = action.as_str();
+        match action {
+            HotkeyAction::Resync => {
+                if self.service.request_resync() {
+                    tracing::info!("shortcut key {name}: restarting the stream");
+                } else {
+                    tracing::info!("shortcut key {name}: no A2DP stream streams");
+                }
+            }
+            HotkeyAction::ConnectToggle | HotkeyAction::NextDevice => {
+                let (_, s) = self.snapshot();
+                let start = if action == HotkeyAction::ConnectToggle {
+                    if !matches!(s.stream.state, StreamState::Idle | StreamState::Error) {
+                        tracing::info!("shortcut key {name}: disconnecting");
+                        self.stop();
+                        return;
+                    }
+                    device_to_connect(&s)
+                } else {
+                    next_device(&s)
+                };
+                let Some(profile) = start else {
+                    tracing::info!("shortcut key {name}: no other device to connect");
+                    return;
+                };
+                tracing::info!("shortcut key {name}: connecting");
+                if let Err(e) = self.start_profile(&profile) {
+                    tracing::warn!("shortcut key {name}: cannot connect: {}", e.code);
+                }
+            }
+            HotkeyAction::MicMute => match self.save_tool_change(None, true, |p| tool_mic_muted(p, !p.mic_muted)) {
+                Ok(_) => tracing::info!("shortcut key {name}: microphone muted or unmuted"),
+                Err(e) => tracing::info!("shortcut key {name}: {}", e.code),
+            },
+            HotkeyAction::NoiseCycle => match self.service.cycle_noise_control() {
+                Some(mode) => tracing::info!("shortcut key {name}: {mode:?}"),
+                None => tracing::info!("shortcut key {name}: no earbuds with noise control"),
+            },
+            HotkeyAction::NoiseOff
+            | HotkeyAction::NoiseCancellation
+            | HotkeyAction::NoiseTransparency
+            | HotkeyAction::NoiseAdaptive => {
+                let Some(mode) = action.noise_mode() else { return };
+                if !self.service.set_noise_control(mode) {
+                    tracing::info!("shortcut key {name}: the earbuds take no {mode:?} now");
+                }
+            }
+        }
     }
 
     /// Start with Windows: at start the Run value of v1 and 2.0.x
@@ -6102,7 +6196,7 @@ impl CoreState {
                         })?;
                     }
                     let chip = chip_changed(&base, &merged);
-                    let hotkey_changed = base.resync_hotkey != merged.resync_hotkey;
+                    let hotkey_changed = base.hotkeys != merged.hotkeys;
                     let le_toggled = base.le_audio() != merged.le_audio();
                     let auto_toggled = base.auto_codec != merged.auto_codec;
                     let filter_toggled = base.adapter_filter_on() != merged.adapter_filter_on();
@@ -6134,7 +6228,7 @@ impl CoreState {
                         me.refresh_adapters();
                     }
                     if hotkey_changed {
-                        me.apply_resync_hotkey();
+                        me.apply_hotkeys();
                     }
                     if eq_toggled {
                         let (_, s) = me.snapshot();

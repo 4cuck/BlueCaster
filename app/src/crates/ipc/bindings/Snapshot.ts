@@ -116,4 +116,10 @@ pc_link: PcLinkState | null,
  * `app.quit` is refused (`app.close` ends the user's session of the
  * app instead).
  */
-service_mode: boolean, };
+service_mode: boolean, 
+/**
+ * The shortcut keys saved that are not in force: another program holds
+ * the same combination, or one action before it in [`HotkeyAction::ALL`]
+ * has it. Names as in Settings.hotkeys.
+ */
+hotkeys_failed: Array<string>, };

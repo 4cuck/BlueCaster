@@ -1,0 +1,66 @@
+//! Settings > Keyboard shortcuts (issue #867): a row's button records the
+//! next shortcut pressed; Esc and keys that are no shortcut change nothing;
+//! the remove button clears the row.
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, TestAppContext};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::testing::{Harness, click_at, snapshot};
+
+fn open(cx: &mut TestAppContext, hotkeys: Value) -> (Harness, AnyWindowHandle, Entity<Settings>) {
+    let mut s = snapshot();
+    s["settings"]["hotkeys"] = hotkeys;
+    let mut h = Harness::start(cx, s);
+    let (w, view) = h.open_sized(cx, (1000., 2400.), |window, cx| cx.new(|cx| Settings::new(window, cx)));
+    (h, w, view)
+}
+
+fn click(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, id: &str) {
+    let at = h.on(cx, w, |window, _| window.find(SharedString::from(id.to_owned())).bounds().center());
+    h.on(cx, w, |window, cx| click_at(window, at, cx));
+}
+
+fn saved_keys(h: &Harness) -> Value {
+    h.calls("settings.set").last().map(|p| p["settings"]["hotkeys"].clone()).expect("settings were saved")
+}
+
+fn recording(view: &Entity<Settings>, cx: &TestAppContext) -> Option<HotkeyAction> {
+    cx.read(|cx| view.read(cx).recording)
+}
+
+#[gpui_kit::test]
+fn a_row_records_the_shortcut_pressed(cx: &mut TestAppContext) {
+    let (mut h, w, view) = open(cx, json!({"resync": "ctrl+alt+r"}));
+    click(&mut h, cx, w, "key-noise_cycle");
+    assert_eq!(recording(&view, cx), Some(HotkeyAction::NoiseCycle));
+    // No modifier, or a key a shortcut cannot end with: still waiting
+    h.key(cx, w, "n");
+    h.key(cx, w, "ctrl-tab");
+    assert_eq!(recording(&view, cx), Some(HotkeyAction::NoiseCycle));
+    assert!(h.calls("settings.set").is_empty());
+    h.key(cx, w, "shift-alt-n");
+    assert_eq!(recording(&view, cx), None);
+    assert_eq!(saved_keys(&h), json!({"resync": "ctrl+alt+r", "noise_cycle": "alt+shift+n"}));
+}
+
+#[gpui_kit::test]
+fn esc_leaves_the_shortcut_as_it_was(cx: &mut TestAppContext) {
+    let (mut h, w, view) = open(cx, json!({"mic_mute": "ctrl+alt+m"}));
+    click(&mut h, cx, w, "key-mic_mute");
+    h.key(cx, w, "escape");
+    assert_eq!(recording(&view, cx), None);
+    assert!(h.calls("settings.set").is_empty());
+    // A second click on the row that records stops it too
+    click(&mut h, cx, w, "key-mic_mute");
+    click(&mut h, cx, w, "key-mic_mute");
+    assert_eq!(recording(&view, cx), None);
+}
+
+#[gpui_kit::test]
+fn the_remove_button_clears_the_row(cx: &mut TestAppContext) {
+    let (mut h, w, _view) = open(cx, json!({"resync": "ctrl+alt+r", "noise_off": "win+alt+3"}));
+    click(&mut h, cx, w, "key-clear-noise_off");
+    assert_eq!(saved_keys(&h), json!({"resync": "ctrl+alt+r"}));
+}
