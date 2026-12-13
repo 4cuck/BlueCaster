@@ -20,6 +20,7 @@
 
 pub mod apple;
 pub mod audio_technica;
+pub mod bose;
 pub mod cambridge;
 mod channel;
 pub mod control;
@@ -31,6 +32,7 @@ pub mod moondrop;
 pub mod nothing;
 pub mod oppo;
 pub mod qcy;
+pub mod sennheiser;
 pub mod sony;
 pub mod soundcore;
 pub mod soundpeats;
@@ -119,6 +121,8 @@ pub const CAMBRIDGE_AUDIO: &str = "cambridge_audio";
 pub const SOUNDPEATS: &str = "soundpeats";
 pub const QCY: &str = "qcy";
 pub const MOONDROP: &str = "moondrop";
+pub const BOSE: &str = "bose";
+pub const SENNHEISER: &str = "sennheiser";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -316,6 +320,32 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: Some(cambridge::SWITCH),
         control: None,
+        untested: true,
+    },
+    // Bose: noise control and the battery. Their control service is the
+    // common serial port one.
+    Vendor {
+        id: BOSE,
+        name: "Bose",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x009E), (ID_SOURCE_USB, 0x05A7)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(bose::CONTROL),
+        untested: true,
+    },
+    // Sennheiser: noise control and the battery, over their own control
+    // service
+    Vendor {
+        id: SENNHEISER,
+        name: "Sennheiser",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0494), (ID_SOURCE_USB, 0x1377)],
+        services: &[sennheiser::SERVICE],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(sennheiser::CONTROL),
         untested: true,
     },
     // No Device ID and no service of their own known for these: only
