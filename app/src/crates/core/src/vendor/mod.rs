@@ -259,7 +259,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[],
         switch: Some(edifier::SWITCH),
-        control: None,
+        control: Some(edifier::CONTROL),
         untested: true,
     },
     // Audio-Technica: LDAC with the app's codec preference (models on a
@@ -286,7 +286,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(ugreen::SWITCH),
-        control: None,
+        control: Some(ugreen::CONTROL),
         untested: true,
     },
     // FiiO's receivers: the codec list of their app, which turns off every
