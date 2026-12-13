@@ -14,6 +14,10 @@
 //! the modes offered when two read-backs give another one. Nothing else is
 //! ever written. The battery is the headphones' own, not per bud: not shown.
 //!
+//! While another app controls the headphones, its traffic is only watched:
+//! the mode shown comes from the headphones' read answers alone. The app's
+//! requests carry nothing needed, and a write is not taken as done.
+//!
 //! No Device ID record or service of 1MORE's own is known: only developer
 //! mode's "Always" uses the protocol. Not tried with real headphones yet
 //! ([`super::Vendor::untested`]).
@@ -225,6 +229,18 @@ impl Protocol for SonoFlow {
             }
         }
     }
+
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        // The app's requests: nothing in them is needed
+        if !from_earbuds {
+            return;
+        }
+        self.buf.extend_from_slice(data);
+        for value in noise_values(&mut self.buf) {
+            // A value not known: no mode rather than a wrong one
+            out.status.noise = noise_mode(value);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -310,6 +326,55 @@ mod tests {
         assert_eq!(out.status.noise, Some(Transparency));
         assert!(s.asked.is_none());
         assert!(s.deadline().is_none());
+    }
+
+    #[test]
+    fn watched_answers_in_pieces_and_interleaved() {
+        let mut s = SonoFlow::default();
+        let mut out = Out::default();
+        let a = answer(3);
+        let read = NOISE_READ;
+        s.observe(&read[..4], false, &mut out);
+        s.observe(&a[..5], true, &mut out);
+        s.observe(&read[4..], false, &mut out);
+        assert_eq!(out.status.noise, None);
+        s.observe(&a[5..], true, &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(out.status.noise_modes.is_empty());
+        // A write alone shows nothing; the read answer after it does
+        s.observe(&noise_write(Off), false, &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        let mut two = answer(1);
+        two.extend(answer(0));
+        s.observe(&two, true, &mut out);
+        assert_eq!(out.status.noise, Some(Off));
+    }
+
+    #[test]
+    fn watched_unknown_value_shows_no_mode() {
+        let mut s = SonoFlow::default();
+        let mut out = Out::default();
+        s.observe(&answer(1), true, &mut out);
+        s.observe(&answer(2), true, &mut out);
+        assert_eq!(out.status.noise, None);
+    }
+
+    #[test]
+    fn watched_garbage_changes_nothing() {
+        let mut s = SonoFlow::default();
+        let mut out = Out::default();
+        s.observe(&answer(1), true, &mut out);
+        // Other answers, the app's requests, a read answer sent by the app
+        let mut junk = hex("01 01 00 4E 00 00 00 00 00 01 02 03 50 00 00 00 00 00 FF 01 01");
+        junk.extend(hex("00 6C 00 00 00 00 00 02"));
+        s.observe(&junk, true, &mut out);
+        s.observe(&answer(3), false, &mut out);
+        s.observe(&noise_write(Transparency), false, &mut out);
+        for n in 0..=255u8 {
+            s.observe(&[n, 0x01, n], n % 3 == 0, &mut out);
+        }
+        assert_eq!(out.status.noise, Some(NoiseCancellation));
+        assert!(out.status.noise_modes.is_empty());
     }
 
     #[test]
