@@ -686,6 +686,7 @@
   "ui.dev.le_game_pd_hint": "耳機解碼一幀的時間，以耳機允許的範圍為限。音訊串流會重新啟動。",
   "ui.dev.le_mic_retry_same_link": "在同一連線上不使用麥克風重試",
   "ui.dev.keys_section": "配對金鑰與 Windows",
+  "ui.dev.ui_section": "介面",
   "ui.dev.le_keys_to_windows": "還原原始驅動程式時，也將 LE 金鑰複製到 Windows",
   "ui.dev.keys_adapter": "介面卡",
   "ui.dev.keys_compare": "與 Windows 比較",

@@ -686,6 +686,7 @@
   "ui.dev.le_game_pd_hint": "Bir kareyi çözme süresi, kulaklığın sınırları içinde. Akışı yeniden başlatır.",
   "ui.dev.le_mic_retry_same_link": "Aynı bağlantıda mikrofonsuz yeniden dene",
   "ui.dev.keys_section": "Eşleştirme anahtarları ve Windows",
+  "ui.dev.ui_section": "Arayüz",
   "ui.dev.le_keys_to_windows": "Orijinal sürücü geri yüklenirken LE anahtarlarını da Windows'a kopyala",
   "ui.dev.keys_adapter": "Bağdaştırıcı",
   "ui.dev.keys_compare": "Windows ile karşılaştır",

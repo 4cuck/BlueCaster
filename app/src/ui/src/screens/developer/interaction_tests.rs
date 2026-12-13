@@ -274,6 +274,23 @@ fn the_search_reads_section_titles_and_finds_fields_vendors_and_nothing(cx: &mut
 }
 
 #[gpui_kit::test]
+fn showing_unsupported_features_is_on_the_ui_part_of_debug(cx: &mut TestAppContext) {
+    let (mut h, w, d) = open(cx);
+    tab(&mut h, cx, w, &d, Tab::Debug);
+    assert!(!shows(&mut h, cx, w, "dev-assume-supported"));
+    h.on(cx, w, |_, cx| {
+        d.update(cx, |d, cx| {
+            d.debug_part = DebugPart::Ui;
+            cx.notify();
+        })
+    });
+    assert!(shows(&mut h, cx, w, "dev-assume-supported") && !shows(&mut h, cx, w, "dev-mtk-iso-bulk"));
+    h.on(cx, w, |window, cx| window.click("dev-assume-supported", cx));
+    h.settle(cx);
+    assert!(cx.read(|cx| app::core(cx).read(cx).store.assume_supported()));
+}
+
+#[gpui_kit::test]
 fn showing_unsupported_features_rewrites_the_state_and_off_reads_the_cores_again(cx: &mut TestAppContext) {
     let (mut h, _, _) = open(cx);
     let le_audio = |cx: &TestAppContext| cx.read(|cx| app::core(cx).read(cx).snap().unwrap().adapter.le_audio);

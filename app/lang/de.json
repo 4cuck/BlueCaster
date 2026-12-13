@@ -686,6 +686,7 @@
   "ui.dev.le_game_pd_hint": "Zeit zum Dekodieren eines Frames, in den Grenzen der Kopfhörer. Startet den Stream neu.",
   "ui.dev.le_mic_retry_same_link": "Ohne Mikrofon auf derselben Verbindung erneut versuchen",
   "ui.dev.keys_section": "Kopplungsschlüssel und Windows",
+  "ui.dev.ui_section": "Oberfläche",
   "ui.dev.le_keys_to_windows": "Beim Wiederherstellen des Originaltreibers auch die LE-Schlüssel nach Windows kopieren",
   "ui.dev.keys_adapter": "Adapter",
   "ui.dev.keys_compare": "Mit Windows vergleichen",

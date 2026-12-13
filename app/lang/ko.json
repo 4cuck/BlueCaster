@@ -686,6 +686,7 @@
   "ui.dev.le_game_pd_hint": "한 프레임을 디코딩하는 시간(헤드폰의 허용 범위 내). 스트림이 다시 시작됩니다.",
   "ui.dev.le_mic_retry_same_link": "마이크 없이 같은 연결에서 다시 시도",
   "ui.dev.keys_section": "페어링 키와 Windows",
+  "ui.dev.ui_section": "인터페이스",
   "ui.dev.le_keys_to_windows": "원래 드라이버로 복원할 때 LE 키도 Windows에 복사",
   "ui.dev.keys_adapter": "어댑터",
   "ui.dev.keys_compare": "Windows와 비교",
