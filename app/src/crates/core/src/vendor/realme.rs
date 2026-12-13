@@ -2,49 +2,63 @@
 //! service their app uses. The protocol is the one OPPO's earbuds speak
 //! ([`super::oppo`] frames and cuts its packets).
 //!
+//! realme's earbuds are found by realme's own service or by OPPO's, which
+//! OPPO's and OnePlus' earbuds list too. So everything that depends on the
+//! model waits for the product id the earbuds report: realme's settings
+//! (their noise levels, equalizer presets and multipoint) only on a realme
+//! product listed here, and on OPPO's and OnePlus' later models only their
+//! own noise modes. Any other product gets the batteries only: the same
+//! noise value means another mode on older OPPO and OnePlus models.
+//!
 //! The earbuds' capabilities say whether they have noise control and a
-//! battery read. The same mode value means another mode on OPPO's and
-//! OnePlus' earbuds, and realme's models have one, three or four levels of
-//! noise cancellation, so the modes come from the product id: a product not
-//! known here gets no noise control. A known product's modes are offered once
-//! the mode reads back. Noise Cancellation is written at the strongest level
-//! the product has; a level the earbuds say they lack is followed by the
-//! next, and a mode the earbuds lack is dropped. A write's answer means "taken", not
-//! "done", so the mode shown is always the one read back (twice: the earbuds
-//! apply a setting about a second after taking it). No notice of a change
-//! made on the earbuds is asked for, so the mode and batteries are read again
-//! now and then.
+//! battery read. realme's models have one, three or four levels of noise
+//! cancellation, so the modes come from the product id. A known product's
+//! modes are offered once the mode reads back. Noise Cancellation is written
+//! at the strongest level the product has; a level the earbuds say they
+//! lack is followed by the next, and a mode the earbuds lack is dropped.
+//! OPPO's and OnePlus' later models read their mode in two bytes and write
+//! it in one, with values of their own; Noise Cancellation is written at the
+//! level they used last. A write's answer means "taken", not "done", so the
+//! mode shown is always the one read back (twice: the earbuds apply a
+//! setting about a second after taking it). No notice of a change made on
+//! the earbuds is asked for, so the mode and batteries are read again now
+//! and then.
 //!
-//! Many models answer on the serial port service only: when the capabilities
-//! read goes unanswered, after a few pauses, the next place is tried. The
-//! earbuds' time request is answered, as their app does.
+//! The channel is opened on OPPO's service first, then on its other one.
+//! Many realme models answer on the serial port service only, so when the
+//! capabilities read goes unanswered, after a few pauses, the next place is
+//! tried. The serial port is a place only on earbuds whose SDP records list
+//! one of OPPO's services: on other earbuds it may carry another protocol.
+//! The earbuds' time request is answered, as their app does.
 //!
-//! Multipoint (the earbuds' dual connection) is offered when their feature
-//! read lists it, and like the noise mode is shown as read back after a
-//! write.
+//! Multipoint (the earbuds' dual connection) is offered on realme's products
+//! when their feature read lists it, and like the noise mode is shown as
+//! read back after a write.
 //!
 //! The equalizer's presets (read with 0x010F, written with 0x0406) are
-//! offered when the capabilities list them, once the product id is read and
-//! is not one of the two models whose presets have other ids. realme's four
-//! presets: 0 Nature Balance, 1 Bass Boost, 2 Clear Vocals, 3 Clear Bass. A
-//! higher id is a preset the user made, shown as none. Such presets are not
-//! offered: writing one replaces or renumbers the presets the user kept. A
-//! write is read back; the earbuds also report a new preset themselves
-//! (0x0504), which is shown at once.
+//! offered when the capabilities list them, on realme's products other than
+//! the two models whose presets have other ids. realme's four presets: 0
+//! Nature Balance, 1 Bass Boost, 2 Clear Vocals, 3 Clear Bass. A higher id
+//! is a preset the user made, shown as none. Such presets are not offered:
+//! writing one replaces or renumbers the presets the user kept. A write is
+//! read back; the earbuds also report a new preset themselves (0x0504),
+//! which is shown at once.
 //!
 //! While another app controls the earbuds, its noise, battery and feature
 //! reads are watched: the earbuds' answers show the mode (by its product's
-//! values, realme's while the product is not seen), the batteries and
-//! multipoint. The preset shows from the answers to its preset reads and
-//! from the earbuds' reports, once its capabilities and product reads found
-//! realme's presets. A write's answer shows nothing ("taken" only), nor does an
-//! answer to a request not seen.
+//! values; a product not listed here whose id is realme's, by realme's;
+//! none while the product is not seen), the batteries and multipoint. The
+//! preset shows from the answers to its preset reads and from the earbuds'
+//! reports, once its capabilities and product reads found realme's presets.
+//! A write's answer shows nothing ("taken" only), nor does an answer to a
+//! request not seen.
 //!
 //! Not tried with real earbuds yet.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use bt_host::BtHost;
 use ipc::{BudBattery, BudsStatus, EqStatus, NoiseMode};
 
 use super::channel::Place;
@@ -58,14 +72,46 @@ use super::oppo::{
 /// them
 pub const SERVICE: &str = "000008a4-0000-1000-8000-00805f9b34fb";
 
-/// OPPO's two services, then the serial port one most realme models use
-const PLACES: [Place; 3] = [
-    Place::Service(OWN_SERVICE),
-    Place::Service("00001107-d102-11e1-9b23-00025b00a5a5"),
-    Place::Service("00001101-0000-1000-8000-00805f9b34fb"),
-];
+/// OPPO's other service, listed by a few models instead of its own
+const OTHER_SERVICE: &str = "00001107-d102-11e1-9b23-00025b00a5a5";
+/// The serial port service most realme models use
+const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
 
-pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: |_| Box::new(Realme::new()) };
+pub const CONTROL: Control = Control { places, protocol: |_| Box::new(Realme::new()) };
+
+/// SDP records asked for while another query runs
+const RECORDS_TRIES: usize = 5;
+const RECORDS_RETRY: Duration = Duration::from_millis(500);
+
+/// Where the channel is opened ([`places_of`] the device's SDP records)
+fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+    for _ in 0..RECORDS_TRIES {
+        match host.device_services(addr) {
+            Ok(records) => return places_of(Some(&records)),
+            Err(bt_host::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(e) => {
+                tracing::info!("realme: SDP records not known ({e:?}), OPPO's services only");
+                return places_of(None);
+            }
+        }
+    }
+    tracing::info!("realme: SDP records not known, OPPO's services only");
+    places_of(None)
+}
+
+/// OPPO's two services, then the serial port, but the serial port only when
+/// the records list one of OPPO's services: on other earbuds it may carry
+/// another protocol
+fn places_of(records: Option<&[bt_host::SdpRecord]>) -> Vec<Place> {
+    let listed = |service: &str| {
+        records.is_some_and(|r| r.iter().flat_map(|r| &r.classes).any(|c| c.eq_ignore_ascii_case(service)))
+    };
+    let mut places = vec![Place::Service(OWN_SERVICE), Place::Service(OTHER_SERVICE)];
+    if listed(OWN_SERVICE) || listed(OTHER_SERVICE) {
+        places.push(Place::Service(SERIAL_PORT));
+    }
+    places
+}
 
 const BATTERY_READ: u16 = 0x0106;
 const NOISE_READ: u16 = 0x010C;
@@ -156,9 +202,113 @@ fn noise_values(product: u32) -> Option<&'static [u8]> {
     }
 }
 
-/// Whether a product id is realme's (its low byte)
+/// realme's products, by the id the product read gives: those of
+/// [`noise_values`] and the
+/// models without noise control or whose levels are not known (Buds Air
+/// 3S, T110, T01, Wireless 3 Neo, Wireless 6, Air 3, Air 3 Neo, Wireless 6
+/// Neo, Clip, T100, T200 Lite, T500 Pro editions)
+const REALME_PRODUCTS: [u32; 33] = [
+    0x062012, 0x061C12, 0x063412, 0x063012, 0x064812, 0x064C12, 0x066812, 0x066C12, 0x066452, 0x063812, 0x051412,
+    0x052052, 0x063C12, 0x064012, 0x062412, 0x065452, 0x065852, 0x067052, 0x050812, 0x061012, 0x062812, 0x064412,
+    0x050C12, 0x051C52, 0x060812, 0x061812, 0x051812, 0x065C12, 0x060020, 0x061412, 0x065052, 0x067452, 0x067852,
+];
+
+/// Whether a product is realme's: only those get realme's settings
+fn realme_product(product: u32) -> bool {
+    REALME_PRODUCTS.contains(&product)
+}
+
+/// OnePlus' and OPPO's models that read their noise mode in two bytes:
+/// OnePlus Buds 3, Buds Pro 2, Buds Pro 2R, Buds Pro 3, Buds Pro 4, Buds 4,
+/// Nord Buds 3 Pro, Nord Buds 4, Nord Buds 4 Pro; OPPO Enco Air3 Pro. Their
+/// older models use yet other values: none of those is written.
+const TWO_BYTE_PRODUCTS: [u32; 10] =
+    [0x063C14, 0x062014, 0x063414, 0x064014, 0x067814, 0x065414, 0x064414, 0x067014, 0x066814, 0x065C10];
+
+// The values those models are written: one byte
+const TWO_BYTE_OFF: u8 = 0x01;
+/// Noise cancellation at the level used last
+const TWO_BYTE_NC: u8 = 0x02;
+const TWO_BYTE_TRANSPARENCY: u8 = 0x04;
+
+/// The modes those models are offered, in realme's order
+const TWO_BYTE_MODES: [NoiseMode; 3] = [NoiseMode::Off, NoiseMode::Transparency, NoiseMode::NoiseCancellation];
+
+/// The mode of a value those models read (two bytes, low byte first): off,
+/// noise cancellation (any level), transparency (or its voice kind). Their
+/// smart and adaptive values are not offered: none shown.
+fn two_byte_mode(value: u16) -> Option<NoiseMode> {
+    match value {
+        0x0008 => Some(NoiseMode::Off),
+        0x0002 | 0x0010 | 0x0020 | 0x0040 => Some(NoiseMode::NoiseCancellation),
+        0x0100 | 0x0200 => Some(NoiseMode::Transparency),
+        _ => None,
+    }
+}
+
+/// How a product's noise mode is read and written
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Table {
+    /// realme's: one byte, the values the product has
+    Realme(&'static [u8]),
+    /// OnePlus' and OPPO's later models ([`TWO_BYTE_PRODUCTS`])
+    TwoByte,
+}
+
+/// A product's noise table; None: a product not known here, whose values
+/// may mean other modes: nothing is offered or written
+fn table(product: u32) -> Option<Table> {
+    match noise_values(product) {
+        Some(values) => Some(Table::Realme(values)),
+        None => TWO_BYTE_PRODUCTS.contains(&product).then_some(Table::TwoByte),
+    }
+}
+
+/// A noise read's value: one byte (realme's) or two
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Value {
+    One(u8),
+    Two(u16),
+}
+
+impl Table {
+    /// The mode a value read stands for; a value in the other layout stands
+    /// for none
+    fn mode(self, value: Value) -> Option<NoiseMode> {
+        match (self, value) {
+            (Table::Realme(values), Value::One(v)) => mode_of(v, values),
+            (Table::TwoByte, Value::Two(v)) => two_byte_mode(v),
+            _ => None,
+        }
+    }
+
+    /// The modes offered, in the order shown
+    fn modes(self) -> Vec<NoiseMode> {
+        match self {
+            Table::Realme(values) => modes_of(values),
+            Table::TwoByte => TWO_BYTE_MODES.to_vec(),
+        }
+    }
+
+    /// The mode a value written asks for; None: not a value of the table
+    fn written(self, value: u8) -> Option<NoiseMode> {
+        match self {
+            Table::Realme(values) => mode_of(value, values),
+            Table::TwoByte => match value {
+                TWO_BYTE_OFF => Some(NoiseMode::Off),
+                TWO_BYTE_NC => Some(NoiseMode::NoiseCancellation),
+                TWO_BYTE_TRANSPARENCY => Some(NoiseMode::Transparency),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// Whether a product id not listed here looks realme's (its low byte): its
+/// mode is shown by realme's values while another app reads it. One OPPO
+/// product has that low byte too.
 fn realme_id(product: u32) -> bool {
-    matches!(product & 0xFF, 0x12 | 0x52)
+    matches!(product & 0xFF, 0x12 | 0x52) && product != 0x060412
 }
 
 /// The mode a value of the earbuds stands for among `values`; any level of
@@ -201,11 +351,12 @@ fn value_of(mode: NoiseMode) -> u8 {
 }
 
 /// The value in a noise read's answer: status 0, the kind asked for, the
-/// value. Some(None): read, but in another layout (two value bytes, as
-/// OPPO's and OnePlus' earbuds answer).
-fn read_value(payload: &[u8]) -> Option<Option<u8>> {
+/// value in one byte (realme's) or two (OPPO's and OnePlus' later models,
+/// low byte first). Some(None): read, but in another layout.
+fn read_value(payload: &[u8]) -> Option<Option<Value>> {
     match payload {
-        &[0, 1, 1, value] => Some(Some(value)),
+        &[0, 1, 1, value] => Some(Some(Value::One(value))),
+        &[0, 1, 1, low, high] => Some(Some(Value::Two(u16::from_le_bytes([low, high])))),
         [0, ..] => Some(None),
         _ => None,
     }
@@ -276,9 +427,10 @@ fn read_product(payload: &[u8]) -> Option<u32> {
     }
 }
 
-/// Whether realme's four presets are those of `product`
+/// Whether realme's four presets are those of `product`: realme's, and not
+/// one of the two with other ids
 fn presets_known(product: u32) -> bool {
-    !OTHER_PRESETS.contains(&product)
+    realme_product(product) && !OTHER_PRESETS.contains(&product)
 }
 
 /// The preset in force from a read's answer (status 0, the id). An id past
@@ -339,8 +491,8 @@ struct Realme {
     /// Noise reads gone unanswered in a row
     noise_misses: u8,
     product_tries: u8,
-    /// The product's noise values, once its id is read and known
-    values: Option<&'static [u8]>,
+    /// The product's noise table, once its id is read and known
+    table: Option<Table>,
     /// [`NC_VALUES`] from this one on are not refused yet
     nc_from: usize,
     batteries: bool,
@@ -385,7 +537,7 @@ impl Realme {
             noise: false,
             noise_misses: 0,
             product_tries: 0,
-            values: None,
+            table: None,
             nc_from: 0,
             batteries: false,
             multipoint: false,
@@ -408,6 +560,12 @@ impl Realme {
         if !self.queue.iter().any(|(c, p)| *c == command && p == payload) {
             self.queue.push_back((command, payload.to_vec()));
         }
+    }
+
+    /// No product known: the noise mode is neither read nor written
+    fn no_noise_control(&mut self) {
+        self.noise = false;
+        self.queue.retain(|(c, _)| *c != NOISE_READ);
     }
 
     fn start(&mut self, now: Instant) {
@@ -440,7 +598,7 @@ impl Realme {
         let Some((command, payload)) = self.queue.pop_front() else { return };
         self.sequence = self.sequence.wrapping_add(1);
         if command == NOISE_WRITE {
-            self.writing = payload.get(2).and_then(|&v| Some((mode_of(v, self.values?)?, v)));
+            self.writing = payload.get(2).and_then(|&v| Some((self.table?.written(v)?, v)));
         }
         if command == FEATURE_WRITE {
             self.writing_multipoint = payload.get(1).map(|&v| v == 1);
@@ -501,6 +659,9 @@ impl Realme {
                 self.product_tries += 1;
                 if self.product_tries < PRODUCT_TRIES {
                     self.queue.push_front((PRODUCT_READ, Vec::new()));
+                } else {
+                    tracing::info!("realme: product not read, no noise control");
+                    self.no_noise_control();
                 }
             }
             if w.command == NOISE_READ && status.noise_modes.is_empty() {
@@ -588,9 +749,9 @@ impl Realme {
                 self.batteries = capability(&payload, CAN_READ_BATTERY);
                 self.eq_capable = capability(&payload, HAS_EQ_PRESETS);
                 tracing::info!("realme: noise control {}, battery read {}", self.noise, self.batteries);
+                // The product read, already asked, comes first: the noise
+                // read goes only to a product known
                 self.ask_reads();
-                // Last: whether the earbuds have dual connection at all
-                self.ask(FEATURES_READ, &MULTIPOINT_READ);
                 if self.noise || self.batteries {
                     self.poll = Some(now + POLL);
                 }
@@ -602,8 +763,21 @@ impl Realme {
             }
             PRODUCT_READ => {
                 if let Some(product) = read_product(&payload) {
-                    self.values = noise_values(product);
-                    tracing::info!("realme: product {product:06X}, noise values known {}", self.values.is_some());
+                    self.table = table(product);
+                    let realme = realme_product(product);
+                    tracing::info!(
+                        "realme: product {product:06X} ({}), noise values known {}",
+                        if realme { "realme's" } else { "not realme's" },
+                        self.table.is_some()
+                    );
+                    if self.table.is_none() {
+                        self.no_noise_control();
+                    }
+                    // realme's settings only on realme's products. Last:
+                    // whether the earbuds have dual connection at all
+                    if realme {
+                        self.ask(FEATURES_READ, &MULTIPOINT_READ);
+                    }
                     // The capabilities come first
                     if self.eq_capable && presets_known(product) {
                         self.eq = true;
@@ -612,6 +786,9 @@ impl Realme {
                             self.poll = Some(now + POLL);
                         }
                     }
+                } else {
+                    tracing::info!("realme: product not read ({payload:02X?}), no noise control");
+                    self.no_noise_control();
                 }
             }
             EQ_READ => match read_preset(&payload) {
@@ -637,17 +814,17 @@ impl Realme {
             return;
         };
         // A product not known: its values may mean other modes
-        let Some(values) = self.values else {
+        let Some(table) = self.table else {
             tracing::info!("realme: noise read {payload:02X?}, product not known, no noise control");
             self.noise = false;
             return;
         };
         let first = status.noise_modes.is_empty();
         if first {
-            status.noise_modes = modes_of(values);
+            status.noise_modes = table.modes();
         }
         // Read, but not a mode known: the modes stay offered, none shown
-        let Some(mode) = value.and_then(|v| mode_of(v, values)) else {
+        let Some(mode) = value.and_then(|v| table.mode(v)) else {
             if first || status.noise.is_some() {
                 tracing::info!("realme: noise mode not known ({payload:02X?})");
             }
@@ -666,6 +843,7 @@ impl Realme {
         // its own
         let mut next = None;
         if payload.first() == Some(&NO_SUCH_MODE)
+            && matches!(self.table, Some(Table::Realme(_)))
             && let Some(i) = NC_VALUES.iter().position(|&v| v == written)
         {
             self.nc_from = self.nc_from.max(i + 1);
@@ -788,7 +966,7 @@ impl Realme {
             match command {
                 NOISE_READ if asked.payload == NOISE_KIND => {
                     if let Some(Some(value)) = read_value(&answer.payload)
-                        && let Some(mode) = mode_of(value, self.app_values())
+                        && let Some(mode) = self.app_table().and_then(|t| t.mode(value))
                     {
                         if status.noise != Some(mode) {
                             tracing::info!("realme: another app reads noise mode {mode:?}");
@@ -824,18 +1002,17 @@ impl Realme {
     /// The Noise Cancellation value to write: the strongest level the product
     /// has that the earbuds did not refuse
     fn nc_value(&self) -> Option<u8> {
-        let values = self.values?;
+        let Some(Table::Realme(values)) = self.table else { return None };
         NC_VALUES.iter().skip(self.nc_from).copied().find(|v| values.contains(v))
     }
 
-    /// The values another app's noise reads may show: the product's, else
-    /// realme's whole table while the product id is realme's or not seen
-    /// (the earbuds were found by realme's company id). Another product: none.
-    fn app_values(&self) -> &'static [u8] {
-        match self.app_product {
-            Some(product) => noise_values(product).unwrap_or(if realme_id(product) { ALL_LEVELS } else { &[] }),
-            None => ALL_LEVELS,
-        }
+    /// The table another app's noise reads are shown by: the product's,
+    /// else realme's whole table for a product id that looks realme's. None
+    /// while the product is not seen: OPPO's service finds OPPO's and
+    /// OnePlus' earbuds too, whose older models use other values.
+    fn app_table(&self) -> Option<Table> {
+        let product = self.app_product?;
+        table(product).or_else(|| realme_id(product).then_some(Table::Realme(ALL_LEVELS)))
     }
 
     /// Another app's reads found the presets listed and realme's ids
@@ -857,15 +1034,20 @@ impl Realme {
         if !status.noise_modes.contains(&mode) || self.given_up {
             return;
         }
-        let value = match mode {
-            NoiseMode::NoiseCancellation => {
+        let Some(table) = self.table else { return };
+        let value = match (table, mode) {
+            (Table::Realme(_), NoiseMode::NoiseCancellation) => {
                 let Some(value) = self.nc_value() else { return };
                 value
             }
-            _ => value_of(mode),
+            (Table::Realme(_), _) => value_of(mode),
+            (Table::TwoByte, NoiseMode::Off) => TWO_BYTE_OFF,
+            (Table::TwoByte, NoiseMode::NoiseCancellation) => TWO_BYTE_NC,
+            (Table::TwoByte, NoiseMode::Transparency) => TWO_BYTE_TRANSPARENCY,
+            (Table::TwoByte, NoiseMode::Adaptive) => return,
         };
         // Only values of the product's table are ever written
-        if !self.values.is_some_and(|values| values.contains(&value)) {
+        if table.written(value) != Some(mode) {
             return;
         }
         self.queue.retain(|(c, _)| *c != NOISE_WRITE);
@@ -1013,12 +1195,15 @@ mod tests {
 
     #[test]
     fn modes_and_batteries_read() {
-        assert_eq!(read_value(&[0, 1, 1, DEEP]), Some(Some(DEEP)));
-        assert_eq!(read_value(&[0, 1, 1, 0x40]), Some(Some(0x40)));
+        assert_eq!(read_value(&[0, 1, 1, DEEP]), Some(Some(Value::One(DEEP))));
+        assert_eq!(read_value(&[0, 1, 1, 0x40]), Some(Some(Value::One(0x40))));
         assert_eq!(read_value(&[1]), None);
         assert_eq!(read_value(&[]), None);
-        // Read, but in another layout: OPPO's and OnePlus' two bytes, or short
-        assert_eq!(read_value(&[0, 1, 1, 0x08, 0x00]), Some(None));
+        // OPPO's and OnePlus' two bytes, low byte first
+        assert_eq!(read_value(&[0, 1, 1, 0x08, 0x00]), Some(Some(Value::Two(0x0008))));
+        assert_eq!(read_value(&[0, 1, 1, 0x00, 0x01]), Some(Some(Value::Two(0x0100))));
+        // Read, but in another layout: short, or longer
+        assert_eq!(read_value(&[0, 1, 1, 1, 2, 3]), Some(None));
         assert_eq!(read_value(&[0, MEDIUM]), Some(None));
         assert_eq!(read_value(&[0]), Some(None));
         // A value means a mode only where the product has it
@@ -1199,11 +1384,26 @@ mod tests {
         }
     }
 
+    /// Another app reads the product id `id`, and the earbuds answer
+    fn app_product(r: &mut Realme, s: &mut BudsStatus, id: [u8; 3]) {
+        r.observe(&packet(PRODUCT_READ, 2, &[]), false, s);
+        r.observe(&answer(PRODUCT_READ, 2, &[0, id[0], id[1], id[2]]), true, s);
+    }
+
     #[test]
     fn another_apps_reads_show_the_mode_and_batteries() {
-        let app = [hex("AA 09 00 00 0C 01 03 02 00 01 01"), hex("AA 07 00 00 06 01 04 00 00")].concat();
-        let buds = [answer(NOISE_READ, 3, &[0, 1, 1, DEEP]), answer(BATTERY_READ, 4, &hex("00 03 01 64 02 64 03 00"))]
-            .concat();
+        let app = [
+            hex("AA 07 00 00 03 01 02 00 00"),
+            hex("AA 09 00 00 0C 01 03 02 00 01 01"),
+            hex("AA 07 00 00 06 01 04 00 00"),
+        ]
+        .concat();
+        let buds = [
+            answer(PRODUCT_READ, 2, &[0, T310[0], T310[1], T310[2]]),
+            answer(NOISE_READ, 3, &[0, 1, 1, DEEP]),
+            answer(BATTERY_READ, 4, &hex("00 03 01 64 02 64 03 00")),
+        ]
+        .concat();
         for piece in [1, 3, 7, 64] {
             let mut r = Realme::new();
             let mut s = BudsStatus::default();
@@ -1226,6 +1426,7 @@ mod tests {
     fn a_write_shows_only_once_read_back() {
         let mut r = Realme::new();
         let mut s = BudsStatus::default();
+        app_product(&mut r, &mut s, AIR7_PRO);
         r.observe(&packet(NOISE_READ, 1, &NOISE_KIND), false, &mut s);
         r.observe(&answer(NOISE_READ, 1, &[0, 1, 1, OFF]), true, &mut s);
         assert_eq!(s.noise, Some(NoiseMode::Off));
@@ -1305,6 +1506,8 @@ mod tests {
     #[test]
     fn the_watcher_shows_the_mode_read_only() {
         let mut w = super::super::control::Watcher::new(&CONTROL, &[]);
+        w.feed(&packet(PRODUCT_READ, 2, &[]), false);
+        w.feed(&answer(PRODUCT_READ, 2, &[0, T310[0], T310[1], T310[2]]), true);
         assert_eq!(w.feed(&packet(NOISE_READ, 1, &NOISE_KIND), false), None);
         let s = w.feed(&answer(NOISE_READ, 1, &[0, 1, 1, OFF]), true).unwrap();
         assert_eq!(s.noise, Some(NoiseMode::Off));
@@ -1640,22 +1843,44 @@ mod tests {
     const AIR7_PRO: [u8; 3] = [0x12, 0x4C, 0x06];
     const T200X: [u8; 3] = [0x52, 0x58, 0x06];
 
+    /// Earbuds with every capability (noise control, battery read, presets),
+    /// product `product`, noise answer `noise`; dual connection on
+    fn every_capability(product: [u8; 3], noise: Vec<u8>) -> impl Fn(u16) -> Option<Vec<u8>> {
+        move |command| match command {
+            CAPABILITIES_READ => Some(vec![0, 0x02, 0x05]),
+            PRODUCT_READ => Some(vec![0, product[0], product[1], product[2]]),
+            NOISE_READ => Some(noise.clone()),
+            BATTERY_READ => Some(hex("00 03 01 64 02 64 03 00")),
+            FEATURES_READ => Some(vec![0, 1, DUAL_CONNECTION, 1]),
+            EQ_READ => Some(vec![0, 1]),
+            _ => None,
+        }
+    }
+
     #[test]
     fn noise_control_only_for_a_product_known() {
-        // OnePlus Buds 4: 01 would be another mode there; an id not known
-        for product in [[0x14, 0x54, 0x06], [0x05, 0x00, 0x20]] {
-            let (mut r, s, t) = running_on(product, OFF, &[0, 0]);
+        // realme's Buds Wireless 3 as one source gives its id, OnePlus Nord
+        // Buds 3 and an OPPO model (01 is noise cancelling on both), an id
+        // not known: the batteries only, nothing of realme's
+        for product in [[0x05, 0x00, 0x20], [0x14, 0x50, 0x06], [0x12, 0x04, 0x06], [0x10, 0x00, 0x07]] {
+            let mut r = Realme::new();
+            let mut s = BudsStatus::default();
+            let mut t = Instant::now();
+            r.start(t);
+            let commands = run(&mut r, &mut s, &mut t, every_capability(product, vec![0, 1, 1, OFF]));
+            assert_eq!(commands, [CAPABILITIES_READ, PRODUCT_READ, BATTERY_READ], "{product:02X?}");
             assert!(s.noise_modes.is_empty());
             assert_eq!(s.noise, None);
-            assert!(!r.noise);
+            assert_eq!((s.multipoint, &s.eq), (None, &None));
+            assert!(s.left.is_some());
             let mut sent = Vec::new();
-            r.set_noise(NoiseMode::Off, t + Duration::from_secs(1), &s, &mut sent);
+            r.set_noise(NoiseMode::Off, t, &s, &mut sent);
+            r.set_multipoint(false, t, &mut sent);
+            r.set_eq_preset(1, t, &mut sent);
             assert!(sent.is_empty());
             // The poll reads the batteries only
-            let at = r.deadline().unwrap();
-            let mut s = s;
-            r.timer(at, &mut s, &mut sent);
-            assert_eq!(sent, [packet(BATTERY_READ, 6, &[])]);
+            t += POLL;
+            assert_eq!(run(&mut r, &mut s, &mut t, every_capability(product, vec![0, 1, 1, OFF])), [BATTERY_READ]);
         }
     }
 
@@ -1670,9 +1895,175 @@ mod tests {
             NOISE_READ => Some(vec![0, 1, 1, OFF]),
             _ => None,
         });
-        assert_eq!(commands[..4], [CAPABILITIES_READ, PRODUCT_READ, PRODUCT_READ, NOISE_READ]);
+        // No product: neither the noise read nor the features read
+        assert_eq!(commands, [CAPABILITIES_READ, PRODUCT_READ, PRODUCT_READ, BATTERY_READ]);
         assert!(s.noise_modes.is_empty(), "no product, no noise control");
         assert_eq!(s.noise, None);
+        // A refused product read: the same
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        r.start(t);
+        let commands = run(&mut r, &mut s, &mut t, |command| match command {
+            CAPABILITIES_READ => Some(CAPS.to_vec()),
+            PRODUCT_READ => Some(vec![1]),
+            NOISE_READ => Some(vec![0, 1, 1, OFF]),
+            _ => None,
+        });
+        assert_eq!(commands, [CAPABILITIES_READ, PRODUCT_READ, BATTERY_READ]);
+        assert!(s.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn two_byte_frames_as_the_earbuds_send_them() {
+        // The product read's answer of OnePlus Nord Buds 3 Pro
+        let got = Packets::default().feed(&hex("AA 0B 00 00 03 81 3B 04 00 00 14 44 06"));
+        assert_eq!(read_product(&got[0].payload), Some(0x064414));
+        assert_eq!(table(0x064414), Some(Table::TwoByte));
+        // Their noise read, and its answer with the mode off
+        assert_eq!(packet(NOISE_READ, 0x3E, &NOISE_KIND), hex("AA 09 00 00 0C 01 3E 02 00 01 01"));
+        let got = Packets::default().feed(&hex("AA 0C 00 00 0C 81 3E 05 00 00 01 01 08 00"));
+        let value = read_value(&got[0].payload).unwrap().unwrap();
+        assert_eq!(Table::TwoByte.mode(value), Some(NoiseMode::Off));
+        // The same off in realme's table is a level of noise cancellation:
+        // a two-byte value never reads as one of realme's
+        assert_eq!(Table::Realme(ALL_LEVELS).mode(value), None);
+        assert_eq!(Table::TwoByte.mode(Value::One(OFF)), None);
+        // Off as OnePlus Buds 4 take it
+        assert_eq!(packet(NOISE_WRITE, 6, &[1, 1, TWO_BYTE_OFF]), hex("AA 0A 00 00 04 04 06 03 00 01 01 01"));
+        for (value, mode) in [
+            (0x0008, Some(NoiseMode::Off)),
+            (0x0002, Some(NoiseMode::NoiseCancellation)),
+            (0x0010, Some(NoiseMode::NoiseCancellation)),
+            (0x0020, Some(NoiseMode::NoiseCancellation)),
+            (0x0040, Some(NoiseMode::NoiseCancellation)),
+            (0x0100, Some(NoiseMode::Transparency)),
+            (0x0200, Some(NoiseMode::Transparency)),
+            // Smart, adaptive: not offered, none shown
+            (0x0080, None),
+            (0x0800, None),
+            (0x0001, None),
+        ] {
+            assert_eq!(two_byte_mode(value), mode, "{value:04X}");
+        }
+        for mode in TWO_BYTE_MODES {
+            let value = match mode {
+                NoiseMode::Off => TWO_BYTE_OFF,
+                NoiseMode::NoiseCancellation => TWO_BYTE_NC,
+                _ => TWO_BYTE_TRANSPARENCY,
+            };
+            assert_eq!(Table::TwoByte.written(value), Some(mode));
+        }
+        assert_eq!(Table::TwoByte.written(0x08), None);
+    }
+
+    #[test]
+    fn oneplus_and_oppo_get_their_own_noise_modes_and_nothing_of_realmes() {
+        // OnePlus Buds 4, Nord Buds 3 Pro; OPPO Enco Air3 Pro
+        for product in [[0x14, 0x54, 0x06], [0x14, 0x44, 0x06], [0x10, 0x5C, 0x06]] {
+            let mut r = Realme::new();
+            let mut s = BudsStatus::default();
+            let mut t = Instant::now();
+            r.start(t);
+            let off = vec![0, 1, 1, 0x08, 0x00];
+            let commands = run(&mut r, &mut s, &mut t, every_capability(product, off.clone()));
+            // No features read, no preset read
+            assert_eq!(commands, [CAPABILITIES_READ, PRODUCT_READ, NOISE_READ, BATTERY_READ], "{product:02X?}");
+            assert_eq!(s.noise_modes, TWO_BYTE_MODES);
+            assert_eq!(s.noise, Some(NoiseMode::Off));
+            assert_eq!((s.multipoint, &s.eq), (None, &None));
+            let mut sent = Vec::new();
+            r.set_multipoint(false, t, &mut sent);
+            r.set_eq_preset(1, t, &mut sent);
+            r.received(&packet(EQ_REPORT, 0, &[1]), t, &mut s, &mut sent);
+            assert!(sent.is_empty() && s.eq.is_none());
+            // Each mode written in their own values, shown once read back
+            for (mode, value, read) in [
+                (NoiseMode::NoiseCancellation, TWO_BYTE_NC, [0x10, 0x00]),
+                (NoiseMode::Transparency, TWO_BYTE_TRANSPARENCY, [0x00, 0x01]),
+                (NoiseMode::Off, TWO_BYTE_OFF, [0x08, 0x00]),
+            ] {
+                t += REQUEST_GAP;
+                let mut sent = Vec::new();
+                r.set_noise(mode, t, &s, &mut sent);
+                let (command, sequence) = sent_request(&sent[0]);
+                assert_eq!(sent, [packet(NOISE_WRITE, sequence, &[1, 1, value])]);
+                r.received(&answer(command, sequence, &[0]), t, &mut s, &mut sent);
+                t += READ_BACKS[0];
+                let reads = run(&mut r, &mut s, &mut t, every_capability(product, vec![0, 1, 1, read[0], read[1]]));
+                assert_eq!(reads, [NOISE_READ]);
+                assert_eq!(s.noise, Some(mode));
+                t += READ_BACKS[1];
+                run(&mut r, &mut s, &mut t, every_capability(product, vec![0, 1, 1, read[0], read[1]]));
+            }
+            // Adaptive is not theirs to write here
+            let mut sent = Vec::new();
+            r.set_noise(NoiseMode::Adaptive, t, &s, &mut sent);
+            assert!(sent.is_empty());
+            // A refusal of noise cancellation tries no realme level
+            t += REQUEST_GAP;
+            r.set_noise(NoiseMode::NoiseCancellation, t, &s, &mut sent);
+            let (command, sequence) = sent_request(&sent[0]);
+            sent.clear();
+            r.received(&answer(command, sequence, &[NO_SUCH_MODE]), t, &mut s, &mut sent);
+            r.timer(t + REQUEST_GAP, &mut s, &mut sent);
+            assert!(sent.is_empty());
+            assert_eq!(s.noise_modes, [NoiseMode::Off, NoiseMode::Transparency]);
+        }
+    }
+
+    #[test]
+    fn realme_products_get_realmes_settings() {
+        // Buds Air7 Pro: realme's levels, presets and multipoint
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        let mut t = Instant::now();
+        r.start(t);
+        let commands = run(&mut r, &mut s, &mut t, every_capability(AIR7_PRO, vec![0, 1, 1, DEEP]));
+        assert_eq!(commands, [CAPABILITIES_READ, PRODUCT_READ, NOISE_READ, BATTERY_READ, FEATURES_READ, EQ_READ]);
+        assert_eq!(s.noise, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(s.multipoint, Some(true));
+        assert_eq!(s.eq.as_ref().unwrap().presets[0], "Nature Balance");
+        // A realme model without noise control: presets and multipoint
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        r.start(t);
+        let commands = run(&mut r, &mut s, &mut t, every_capability([0x12, 0x10, 0x06], vec![0, 1, 1, OFF]));
+        assert_eq!(commands, [CAPABILITIES_READ, PRODUCT_READ, BATTERY_READ, FEATURES_READ, EQ_READ]);
+        assert!(s.noise_modes.is_empty());
+        assert!(s.multipoint.is_some() && s.eq.is_some());
+        // Each product of a noise table is realme's or OnePlus'/OPPO's
+        for &p in &REALME_PRODUCTS {
+            assert!(!TWO_BYTE_PRODUCTS.contains(&p), "{p:06X}");
+        }
+        for p in [0x062012, 0x063C12, 0x065852, 0x050812] {
+            assert!(realme_product(p) && matches!(table(p), Some(Table::Realme(_))));
+        }
+    }
+
+    #[test]
+    fn the_serial_port_only_after_oppos_service() {
+        let record = |class: &str| bt_host::SdpRecord { classes: vec![class.into()], ..Default::default() };
+        let services = |places: Vec<Place>| {
+            places
+                .into_iter()
+                .map(|p| match p {
+                    Place::Service(s) => s,
+                    _ => panic!("not a service"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let both = [OWN_SERVICE, OTHER_SERVICE];
+        let all = [OWN_SERVICE, OTHER_SERVICE, SERIAL_PORT];
+        // As realme's Buds Air7 Pro list them
+        let air7_pro = [record(SERIAL_PORT), record("0000079A-D102-11E1-9B23-00025B00A5A5")];
+        assert_eq!(services(places_of(Some(&air7_pro))), all);
+        // OPPO's other service only
+        assert_eq!(services(places_of(Some(&[record(SERIAL_PORT), record(OTHER_SERVICE)]))), all);
+        // A serial port without OPPO's services, realme's own service, the
+        // records not known: never the serial port
+        assert_eq!(services(places_of(Some(&[record(SERIAL_PORT), record(SERVICE)]))), both);
+        assert_eq!(services(places_of(Some(&[]))), both);
+        assert_eq!(services(places_of(None)), both);
     }
 
     #[test]
@@ -1724,11 +2115,26 @@ mod tests {
             r.observe(&packet(PRODUCT_READ, 2, &[]), false, s);
             r.observe(&answer(PRODUCT_READ, 2, &[0, id[0], id[1], id[2]]), true, s);
         };
-        // OnePlus Buds 4: nothing shown
+        // No product seen: nothing shown (OPPO's service finds OPPO's and
+        // OnePlus' earbuds too)
         let (mut r, mut s) = (Realme::new(), BudsStatus::default());
+        read(&mut r, &mut s, OFF);
+        assert_eq!(s.noise, None);
+        // OnePlus Buds 4: a one-byte value means nothing there; their own
+        // two bytes do
         product(&mut r, &mut s, [0x14, 0x54, 0x06]);
         read(&mut r, &mut s, OFF);
         assert_eq!(s.noise, None);
+        r.observe(&packet(NOISE_READ, 1, &NOISE_KIND), false, &mut s);
+        r.observe(&answer(NOISE_READ, 1, &[0, 1, 1, 0x00, 0x01]), true, &mut s);
+        assert_eq!(s.noise, Some(NoiseMode::Transparency));
+        // OnePlus Nord Buds 3, an OPPO id with realme's low byte: nothing
+        for id in [[0x14, 0x50, 0x06], [0x12, 0x04, 0x06]] {
+            let (mut r, mut s) = (Realme::new(), BudsStatus::default());
+            product(&mut r, &mut s, id);
+            read(&mut r, &mut s, OFF);
+            assert_eq!(s.noise, None);
+        }
         // The T310 has no Smart
         let (mut r, mut s) = (Realme::new(), BudsStatus::default());
         product(&mut r, &mut s, T310);

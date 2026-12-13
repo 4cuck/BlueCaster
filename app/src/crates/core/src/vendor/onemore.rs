@@ -20,9 +20,13 @@
 //! again after longer and longer pauses, as the headphones may take a while
 //! to settle; then nothing of 1MORE's is taken to be at that place. Once
 //! the noise control answered, multipoint and then the preset are read the
-//! same way (one read in flight at a time), and offered once answered.
-//! Writes are never sent twice, and are confirmed by reading the value
-//! back: it is shown once a read-back gives it, and a read-back giving
+//! same way, and offered once answered. One frame is in flight at a time,
+//! as the headphones drop a frame sent before the last one is answered: a
+//! write waits for the read in flight, and nothing goes out after a write
+//! until its answer comes (or 2 s pass). Writes are never sent twice, and
+//! are confirmed by reading the value back 0.3 s after the write (the
+//! headphones report the new mode before they answer the write): it is
+//! shown once a read-back or that report gives it, and a read-back giving
 //! another value is followed by later ones. A noise mode is dropped from the
 //! modes offered only once its writes were turned down twice.
 //! The headphones restart to change multipoint: they leave some 3 s after
@@ -192,8 +196,11 @@ const MAX_READS: u32 = 3;
 /// settle once connected. Then nothing of 1MORE's is at that place.
 const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
 /// From a write to its read-back, and to each later one while the value
-/// read is another; after the last the value read stays
-const READ_BACKS: [Duration; 3] = [Duration::from_millis(700), Duration::from_secs(2), Duration::from_secs(4)];
+/// read is another; after the last the value read stays. The headphones
+/// report the new mode before they answer the write, within some 0.2 s.
+const READ_BACKS: [Duration; 3] = [Duration::from_millis(300), Duration::from_secs(2), Duration::from_secs(4)];
+/// How long a write's answer is waited for before the next frame goes out
+const WRITE_WAIT: Duration = Duration::from_secs(2);
 /// Writes of a noise mode turned down before it is no longer offered
 const MAX_REFUSALS: u32 = 2;
 
@@ -346,6 +353,11 @@ struct SonoFlow {
     due: Option<(Due, Instant)>,
     /// Reads to send once nothing is in flight
     queued: Vec<Read>,
+    /// Writes to send once nothing is in flight, before the reads: command,
+    /// frame, and the read that reads it back
+    writes: Vec<(u8, Vec<u8>, Read)>,
+    /// The write waiting for its answer (its command), and until when
+    in_flight_write: Option<(u8, Instant)>,
     /// The mode asked for, and its read-backs that gave another one
     asked: Option<(NoiseMode, u32)>,
     /// Multipoint asked for, and its read-backs that gave another value
@@ -378,13 +390,34 @@ impl SonoFlow {
         self.due = Some((Due::Answer, now + ANSWER_WAIT));
     }
 
-    /// Sends the next read queued, while nothing is in flight or due
+    /// Sends the next frame, one at a time: the headphones drop a frame
+    /// sent before the one in flight is answered. A write waiting goes
+    /// first, its read-back timed from it; a read queued only while nothing
+    /// is due either.
     fn next(&mut self, now: Instant, out: &mut Out) {
+        if self.waiting.is_some() || self.in_flight_write.is_some() {
+            return;
+        }
+        if !self.writes.is_empty() {
+            let (command, frame, read) = self.writes.remove(0);
+            out.send(frame);
+            self.in_flight_write = Some((command, now + WRITE_WAIT));
+            self.read_back(read, now, READ_BACKS[0]);
+            return;
+        }
         if self.due.is_none() && !self.queued.is_empty() {
             let read = self.queued.remove(0);
             self.reads = 0;
             self.read(read, now, out);
         }
+    }
+
+    /// Sends a write once nothing is in flight; one waiting with the same
+    /// command is replaced
+    fn write(&mut self, command: u8, frame: Vec<u8>, read: Read, now: Instant, out: &mut Out) {
+        self.writes.retain(|(c, _, _)| *c != command);
+        self.writes.push((command, frame, read));
+        self.next(now, out);
     }
 
     /// A read-back of `read` after a write: after `pause`, or after the
@@ -511,6 +544,10 @@ impl SonoFlow {
     /// [`MAX_REFUSALS`] times is no longer offered; the read-back still shows
     /// the mode in force.
     fn write_answer(&mut self, command: u8, value: u8, out: &mut Out) {
+        // The next frame may go (received sends it)
+        if self.in_flight_write.is_some_and(|(c, _)| c == command) {
+            self.in_flight_write = None;
+        }
         if value == WRITE_TAKEN {
             return;
         }
@@ -577,9 +614,8 @@ impl Protocol for SonoFlow {
         if !out.status.noise_modes.contains(&mode) {
             return;
         }
-        out.send(noise_write(mode));
         self.asked = Some((mode, 0));
-        self.read_back(Read::Noise, Instant::now(), READ_BACKS[0]);
+        self.write(CMD_NOISE_WRITE, noise_write(mode), Read::Noise, Instant::now(), out);
     }
 
     fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
@@ -587,9 +623,8 @@ impl Protocol for SonoFlow {
         if out.status.eq.is_none() || preset >= PRESETS.len() {
             return;
         }
-        out.send(preset_write(id));
         self.asked_preset = Some((id, 0));
-        self.read_back(Read::Preset, Instant::now(), READ_BACKS[0]);
+        self.write(CMD_PRESET_WRITE, preset_write(id), Read::Preset, Instant::now(), out);
     }
 
     /// The headphones restart for it (the channel closes, then the stream
@@ -598,21 +633,35 @@ impl Protocol for SonoFlow {
         if out.status.multipoint.is_none() {
             return;
         }
-        out.send(dual_write(on));
         self.asked_dual = Some((on, 0));
-        self.read_back(Read::Dual, Instant::now(), READ_BACKS[0]);
+        self.write(CMD_DUAL_WRITE, dual_write(on), Read::Dual, Instant::now(), out);
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.due.map(|(_, at)| at)
+        [self.due.map(|(_, at)| at), self.in_flight_write.map(|(_, until)| until)].into_iter().flatten().min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
+        // A write never answered: the next frame may go
+        if let Some((command, until)) = self.in_flight_write
+            && until <= now
+        {
+            tracing::info!("1MORE: no answer to write {command:#04X}");
+            self.in_flight_write = None;
+            self.next(now, out);
+        }
         let Some((due, at)) = self.due else { return };
         if at > now {
             return;
         }
         match (due, self.waiting) {
+            // Not while a write waits for its answer: after it
+            (Due::ReadBack(read), _) if self.in_flight_write.is_some() => {
+                self.due = None;
+                if !self.queued.contains(&read) {
+                    self.queued.insert(0, read);
+                }
+            }
             (Due::ReadBack(read), _) => {
                 self.reads = 0;
                 self.read(read, now, out);
@@ -720,6 +769,11 @@ mod tests {
     /// A preset read answer with `id`
     fn preset_answer(id: u8) -> Vec<u8> {
         reply(CMD_PRESET_READ, &[id])
+    }
+
+    /// The headphones answer a write: taken
+    fn taken(s: &mut SonoFlow, out: &mut Out, command: u8) {
+        s.received(&reply(command, &[WRITE_TAKEN]), out);
     }
 
     /// Runs the timer once at its deadline
@@ -862,10 +916,13 @@ mod tests {
     #[test]
     fn write_confirmed_by_read_back() {
         let (mut s, mut out) = ready(0, 0);
+        let before = Instant::now();
         s.set_noise(Transparency, &mut out);
-        // Not shown before the read-back
+        taken(&mut s, &mut out, CMD_NOISE_WRITE);
+        // Not shown before the read-back, 0.3 s after the write
         assert_eq!(out.status.noise, Some(Off));
         let due = s.deadline().unwrap();
+        assert!(due >= before + READ_BACKS[0] && due <= Instant::now() + READ_BACKS[0]);
         s.timer(due, &mut out);
         assert_eq!(s.due.map(|d| d.0), Some(Due::Answer));
         s.received(&answer(3), &mut out);
@@ -929,6 +986,7 @@ mod tests {
     fn mismatching_read_backs_keep_the_mode() {
         let (mut s, mut out) = ready(1, 0);
         s.set_noise(Transparency, &mut out);
+        taken(&mut s, &mut out, CMD_NOISE_WRITE);
         for i in 0..READ_BACKS.len() {
             tick(&mut s, &mut out);
             let before = Instant::now();
@@ -953,6 +1011,7 @@ mod tests {
     fn late_read_back_confirms() {
         let (mut s, mut out) = ready(1, 0);
         s.set_noise(Transparency, &mut out);
+        taken(&mut s, &mut out, CMD_NOISE_WRITE);
         tick(&mut s, &mut out);
         s.received(&answer(1), &mut out);
         // An unasked report of the old mode uses up no read-back
@@ -1060,6 +1119,7 @@ mod tests {
         let (mut s, mut out) = ready(1, 0);
         s.set_multipoint(true, &mut out);
         assert_eq!(out.take_sent(), vec![dual_write(true)]);
+        taken(&mut s, &mut out, CMD_DUAL_WRITE);
         // Not shown before the read-back
         assert_eq!(out.status.multipoint, Some(false));
         let due = s.deadline().unwrap();
@@ -1097,19 +1157,77 @@ mod tests {
         let (mut s, mut out) = started();
         s.received(&answer(0), &mut out);
         out.take_sent();
-        // A noise write while multipoint's read waits: read back after it
+        // A noise write while multipoint's read waits: not sent before that
+        // read is answered
         s.set_noise(Transparency, &mut out);
-        assert_eq!(out.take_sent(), vec![noise_write(Transparency)]);
+        assert!(out.take_sent().is_empty());
         assert_eq!(s.waiting, Some(Read::Dual));
+        // Answered: the write goes first, the preset read waits for its answer
         s.received(&dual_answer(0), &mut out);
-        assert_eq!(out.take_sent(), vec![preset_read()]);
-        s.received(&preset_answer(0), &mut out);
-        assert_eq!(out.take_sent(), vec![NOISE_READ.to_vec()]);
+        assert_eq!(out.take_sent(), vec![noise_write(Transparency)]);
+        // The headphones report the new mode, then answer the write
         s.received(&answer(3), &mut out);
         assert_eq!(out.status.noise, Some(Transparency));
+        assert!(out.take_sent().is_empty());
+        taken(&mut s, &mut out, CMD_NOISE_WRITE);
+        assert!(out.take_sent().is_empty(), "the read-back is due first");
+        // The read-back 0.3 s after the write, then the preset read
+        tick(&mut s, &mut out);
+        assert_eq!(out.take_sent(), vec![NOISE_READ.to_vec()]);
+        s.received(&answer(3), &mut out);
+        assert_eq!(out.take_sent(), vec![preset_read()]);
+        s.received(&preset_answer(0), &mut out);
         assert_eq!(out.status.multipoint, Some(false));
         assert!(s.deadline().is_none());
         assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn nothing_goes_out_while_a_write_waits_for_its_answer() {
+        let (mut s, mut out) = ready(1, 0);
+        s.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), vec![noise_write(Transparency)]);
+        // Another write meanwhile waits, and replaces one of its kind
+        s.set_eq_preset(3, &mut out);
+        s.set_eq_preset(4, &mut out);
+        assert!(out.take_sent().is_empty());
+        // The read-back falls due before the answer: it waits too
+        let due = tick(&mut s, &mut out);
+        assert!(out.take_sent().is_empty());
+        // No answer at all: after 2 s the next frame goes, the waiting
+        // write first, then the reads
+        let at = s.deadline().unwrap();
+        assert!(at >= due);
+        s.timer(at, &mut out);
+        assert_eq!(out.take_sent(), vec![preset_write(4)]);
+        taken(&mut s, &mut out, CMD_PRESET_WRITE);
+        assert!(out.take_sent().is_empty());
+        // The preset's read-back, then the noise read-back that waited
+        tick(&mut s, &mut out);
+        assert_eq!(out.take_sent(), vec![preset_read()]);
+        s.received(&preset_answer(4), &mut out);
+        assert_eq!(out.status.eq.as_ref().and_then(|e| e.preset), Some(4));
+        assert_eq!(out.take_sent(), vec![NOISE_READ.to_vec()]);
+        s.received(&answer(3), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(s.deadline().is_none());
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn the_hardware_logs_exchange() {
+        // A SonoFlow's answers to a noise write as logged: the report of the
+        // new mode, then the write's answer, both with the headphones' own
+        // counter, within some 0.2 s
+        let (mut s, mut out) = ready(0, 0);
+        s.set_noise(NoiseCancellation, &mut out);
+        assert_eq!(out.take_sent(), vec![hex("11 01 00 5E 00 01 00 13 5C 01")]);
+        s.received(&hex("01 01 00 5F 00 01 02 70 2C 01"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseCancellation));
+        assert!(s.in_flight_write.is_some());
+        s.received(&hex("01 01 00 5E 00 01 02 70 2D 01"), &mut out);
+        assert!(s.in_flight_write.is_none());
+        assert!(s.asked.is_none());
     }
 
     #[test]
@@ -1187,6 +1305,7 @@ mod tests {
     fn preset_not_taken() {
         let (mut s, mut out) = ready(1, 0);
         s.set_eq_preset(3, &mut out);
+        taken(&mut s, &mut out, CMD_PRESET_WRITE);
         for _ in READ_BACKS {
             tick(&mut s, &mut out);
             s.received(&preset_answer(0), &mut out);
