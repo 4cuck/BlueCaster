@@ -179,6 +179,10 @@ impl Flyout {
             );
         // The codec chosen right there, as on Home (issue #86); the link
         // quality beside its details
+        let chips = match entry {
+            Some(e) if broadcast.is_none() => crate::ui::quick_chips::quick_chips(e, cx),
+            _ => Vec::new(),
+        };
         let codec = broadcast
             .is_none()
             .then(|| {
@@ -199,15 +203,36 @@ impl Flyout {
                 .flex()
                 .items_start()
                 .gap(theme::S3)
-                .child(ring_sized(
-                    "fly-ring",
-                    s.state,
-                    s.volume,
-                    FLY_RING,
-                    true,
-                    icon(if broadcast.is_some() { IconName::Pulse } else { IconName::Headphones }),
-                    cx,
-                ))
+                // The headphones' quick buttons under the ring, beside the
+                // codec's line
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(theme::S3)
+                        .child(ring_sized(
+                            "fly-ring",
+                            s.state,
+                            s.volume,
+                            FLY_RING,
+                            true,
+                            icon(if broadcast.is_some() { IconName::Pulse } else { IconName::Headphones }),
+                            cx,
+                        ))
+                        .when(!chips.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .justify_center()
+                                    .gap(theme::S2)
+                                    .w(px(FLY_RING))
+                                    .children(chips),
+                            )
+                        }),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -229,18 +254,6 @@ impl Flyout {
                         .children(entry.and_then(|e| mic_row(e, cx))),
                 ),
         )
-    }
-
-    /// The crossfeed of the device in use on or off (developer mode; no
-    /// Auracast broadcast)
-    fn crossfeed(&self, cx: &App) -> Option<AnyElement> {
-        let snap = self.core.read(cx).snap()?;
-        if snap.stream.broadcast.is_some() && stream_active(snap.stream.state) {
-            return None;
-        }
-        let entries = audio_entries(snap);
-        let entry = entry_of(&entries, current_profile(snap))?;
-        crate::ui::crossfeed::flyout_switch(entry, cx)
     }
 
     /// "Open BlueCaster" beside Connect, as tall as it: no row of its own
@@ -392,7 +405,6 @@ impl Render for Flyout {
                 if parts.volume {
                     body.push(self.volume.clone().into_any_element());
                 }
-                body.extend(self.crossfeed(cx));
                 body.push(self.actions(cx).into_any_element());
             } else {
                 body.push(ui::muted(t("profile.empty"), cx).into_any_element());

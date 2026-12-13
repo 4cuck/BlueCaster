@@ -26,7 +26,7 @@ Pencerede cihazlarınızı görür, codec'lerini ve ayarlarını seçersiniz. **
 {: .note }
 Pencereyi kapatmak akışı durdurmaz. Pencere yalnızca `bluecaster-core.exe` uygulamasının durumunu gösterir ve `bluecaster-core.exe` arka planda çalışmaya devam eder (bkz. [Bildirim alanı ve pencere](#tray)).
 
-### Giriş
+### Giriş {#home}
 
 Giriş ekranında kayıtlı her ses cihazı için durumunu ve pil düzeyini gösteren bir kart bulunur. Bağlı cihazın kartında dinlerken ihtiyaç duyduğunuz denetimler de yer alır.
 
@@ -39,9 +39,10 @@ Giriş ekranında kayıtlı her ses cihazı için durumunu ve pil düzeyini gös
 - **Bağlantı kalitesi**: Akış sırasında küçük bir grafik.
 - **Kulaklık ayarları** (deneysel; gerçek kulak içi kulaklıklarla test edilene kadar yalnızca geliştirici modunda): Modelinizin ayarları akış başladıktan birkaç saniye sonra görünür.
   - Her kulaklığın ve kutunun pil düzeyi.
-  - **Gürültü denetimi**: Modelinizdeki modlar (**Kapalı**, **Gürültü engelleme**, **Şeffaflık**, **Uyarlamalı**).
-  - **Ekolayzer**: Kulaklığın kendi hazır ayarları. Kulaklıkta ayarlanabilir bantlar varsa **Özel** ve dişli düğmesi her bant için bir kaydırıcı açar. Bunlar kulaklığın kendi ayarlarıdır ve BlueCaster'ın ekolayzerinden ayrıdır.
-  - **Aynı anda iki cihaza bağlan**. Bazı kulaklıklar bu ayar değiştiğinde yeniden başlar. Ardından akış otomatik olarak yeniden bağlanır.
+  - Kulaklık simgesinin altındaki düğmeler (kenar çubuğunda ve bildirim alanı penceresinde de bulunur):
+    - **Gürültü denetimi**: Her tıklamada, modelinizin desteklediği bir sonraki moda geçilir (**Kapalı**, **Gürültü engelleme**, **Şeffaflık**, **Uyarlamalı**). Bu düğme, kulaklığın üzerindeki düğme gibi çalışır.
+    - **Çoklu bağlantı** (aynı anda iki cihaza bağlanma): Tıklamak ayarı açar veya kapatır. Bazı kulaklıklar bu ayar değiştiğinde yeniden başlar. Ardından akış otomatik olarak yeniden bağlanır. Aynı anahtar, Ses cihazları ekranındaki **Diğer ayarlar** bölümünde de bulunur.
+  - Kulaklığın kendi ekolayzeri [Ekolayzer](#equalizer) iletişim kutusundadır.
   - Desteklenen üreticiler: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme ve TOZO. Gösterilen bilgiler, her modelin bildirdiklerine bağlıdır.
   - Bu bilgisayardaki başka bir uygulama kulaklıkları BlueCaster üzerinden denetlerken bu ayarlar, o uygulamada ayarlanan değerleri gösterir. Değiştirmek için o uygulamayı kullanın. O uygulama kapandığında denetim yeniden BlueCaster'a geçer.
 - **Hatalar** nedenlerini ve varsa sorunu gideren bir düğmeyi gösterir (**WinUSB sürücüsüyle değiştir**, **Bluetooth'u yeniden başlat**, **Yeniden dene**, ...).
@@ -250,6 +251,12 @@ Bir kablo yüklüyse yeni bir cihazın mikrofonu bu kabloya verilir: öncelikle 
 
 - Değişiklikler, cihaz akış yaparken yeniden bağlanmadan uygulanır.
 - BlueCaster, yükseltmelerin sesi bozmasını önlemek için düzeyi eğrinin en yüksek yükseltmesi kadar düşürür. Bu nedenle bir bandı yükseltmek, o bandı daha yüksek yapmak yerine geri kalan sesi kısar.
+
+İletişim kutusunun altındaki **Kulaklık ekolayzeri**, kulaklığın kendi ekolayzerini denetler. Hazır ayarlar ve bantlar, üreticinin uygulamasındakilerle aynıdır. Bu bölüm, desteklenen bir kulaklığa akış yapılırken görünür (üreticiler için bkz. [Giriş](#home)).
+
+- Ayar kulaklıkta kaydedilir. Bu nedenle telefonunuzda dinlerken de geçerlidir.
+- Her bant için bir kaydırıcı göstermek üzere **Özel**'i seçin.
+- BlueCaster'ın ekolayzeri ile kulaklık ekolayzerinin etkileri toplanır. PC'de ince ayar yapmak için kulaklık ekolayzerini düz bir hazır ayara getirin.
 
 #### Tüm ses cihazları {#all-audio-devices}
 

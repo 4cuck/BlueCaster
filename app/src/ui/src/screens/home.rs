@@ -38,11 +38,10 @@ use crate::app::{self, AdapterSection, Route, RouteName};
 use crate::core::Core;
 use crate::screens::codecs::{choose_codec, settle, settling};
 use crate::theme::{self, ActivePalette as _};
-use crate::ui::buds_eq::{eq_row, multipoint_row};
 use crate::ui::stream::{
     CodecBadge, LinkSparkline, OnError, QualityIndicator, VolumeControl, adapter_hung, battery_level, bud_batteries,
     codec_badge, connect_button, dot, error_panel, firmware_download, firmware_folder_button, low_latency_row, mic_row,
-    noise_row, quality_now, ring_sized, state_colors, tip, v1_running,
+    quality_now, ring_sized, state_colors, tip, v1_running,
 };
 use crate::ui::{self, BannerKind, ButtonKind, IconName, icon};
 
@@ -526,24 +525,10 @@ impl Render for DeviceCard {
         // noise control: the card's whole width, which the column beside
         // the ring did not leave them (#595)
         let buds = card.battery.then(|| bud_batteries(&key, stream, cx)).flatten();
-        let noise = card.live.then(|| noise_row(&key, stream, cx)).flatten();
         let low_latency = card.live.then(|| low_latency_row(&key, stream, cx)).flatten();
-        let multipoint = card.live.then(|| multipoint_row(&key, stream, cx)).flatten();
-        let eq = card.live.then(|| eq_row(&key, stream, cx)).flatten();
         let has_buds = buds.is_some();
-        let earbuds = (has_buds || noise.is_some() || low_latency.is_some() || multipoint.is_some() || eq.is_some())
-            .then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(theme::S3)
-                    .min_w_0()
-                    .children(buds)
-                    .children(noise)
-                    .children(eq)
-                    .children(multipoint)
-                    .children(low_latency)
-            });
+        let earbuds = (has_buds || low_latency.is_some())
+            .then(|| div().flex().flex_col().gap(theme::S3).min_w_0().children(buds).children(low_latency));
         // The device, battery and state, the codec; the sidebar shows the same
         let name_size = px(22.);
         let name = div()
@@ -605,6 +590,7 @@ impl Render for DeviceCard {
             })
             .flatten();
         let mic = card.live.then(|| mic_row(&entry, cx)).flatten();
+        let chips = if card.live { crate::ui::quick_chips::quick_chips(&entry, cx) } else { Vec::new() };
         // The application it captures is not playing yet, or another app
         // holds the device exclusively (the source is chosen on Audio
         // Devices)
@@ -674,7 +660,30 @@ impl Render for DeviceCard {
             .gap(theme::S2)
             .min_w_0()
             .child(measure)
-            .child(div().flex().items_center().gap(theme::S3).min_w_0().child(ring).child(info))
+            // The ring at the top, the headphones' quick buttons under it,
+            // beside the codec's line
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(theme::S3)
+                    .min_w_0()
+                    .child(div().flex_none().flex().flex_col().items_center().gap(theme::S3).child(ring).when(
+                        !chips.is_empty(),
+                        |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .justify_center()
+                                    .gap(theme::S2)
+                                    .w(px(if narrow { 64. } else { 88. }))
+                                    .children(chips),
+                            )
+                        },
+                    ))
+                    .child(info),
+            )
             .children(earbuds)
             .child(self.volume.clone())
             .children(link)

@@ -26,7 +26,7 @@ A janela mostra seus dispositivos e permite escolher os codecs e as configuraç�
 {: .note }
 Fechar a janela não interrompe a transmissão. A janela é apenas uma interface do `bluecaster-core.exe`, que continua em execução em segundo plano (consulte [Ícone e janela da área de notificação](#tray)).
 
-### Início
+### Início {#home}
 
 A tela Início mostra um cartão para cada dispositivo de áudio salvo, com o estado e a bateria. O cartão do dispositivo conectado traz também os controles de que você precisa enquanto ouve.
 
@@ -39,9 +39,10 @@ A tela Início mostra um cartão para cada dispositivo de áudio salvo, com o es
 - **Qualidade da conexão**: um pequeno gráfico enquanto o dispositivo transmite.
 - **Configurações dos fones** (experimental; só no modo de desenvolvedor até ser testado com fones reais): as configurações do seu modelo aparecem alguns segundos após o início da transmissão.
   - A bateria de cada fone e do estojo.
-  - **Controle de ruído** com os modos que o seu modelo oferece (**Desativado**, **Cancelamento de ruído**, **Transparência**, **Adaptativo**).
-  - **Equalizador**: as predefinições dos próprios fones. Se os fones tiverem bandas ajustáveis, **Personalizado** e o botão de engrenagem abrem um controle deslizante para cada banda. Essas configurações são dos próprios fones e independentes do equalizador do BlueCaster.
-  - **Conectar a dois dispositivos ao mesmo tempo**. Alguns fones reiniciam quando essa configuração muda. Em seguida, a transmissão se reconecta automaticamente.
+  - Botões abaixo do ícone de fone de ouvido (também na barra lateral e na janela da área de notificação):
+    - **Controle de ruído**: cada clique muda para o próximo modo que o seu modelo oferece (**Desativado**, **Cancelamento de ruído**, **Transparência**, **Adaptativo**), como o botão dos fones.
+    - **Conexão multiponto** (conectar a dois dispositivos ao mesmo tempo): ativa ou desativa a configuração. Alguns fones reiniciam quando essa configuração muda. Em seguida, a transmissão se reconecta automaticamente. A mesma opção fica em **Mais configurações**, na tela Dispositivos de áudio.
+  - O equalizador dos próprios fones fica na caixa de diálogo [Equalizador](#equalizer).
   - Fabricantes compatíveis: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme e TOZO. As informações exibidas dependem do que cada modelo informa.
   - Quando outro aplicativo deste PC controla os fones por meio do BlueCaster, essas configurações mostram os valores definidos nesse aplicativo. Para alterá-los, use esse aplicativo. O BlueCaster volta a assumir o controle quando esse aplicativo é fechado.
 - **Erros** mostram a causa e, quando existe, um botão que resolve o problema (**Substituir pelo driver WinUSB**, **Reiniciar Bluetooth**, **Tentar novamente**, ...).
@@ -250,6 +251,12 @@ O **Equalizador** ajusta o som enviado a um dispositivo com até 16 pontos. O eq
 
 - As alterações são aplicadas enquanto o dispositivo transmite, sem reconectar.
 - Para evitar que os reforços saturem, o BlueCaster abaixa o nível de acordo com o maior reforço da curva. Por isso, aumentar uma banda deixa o restante mais baixo, em vez de deixar essa banda mais alta.
+
+O **Equalizador dos fones**, na parte de baixo da caixa de diálogo, controla o equalizador dos próprios fones, com as mesmas predefinições e bandas do aplicativo do fabricante. Ele aparece enquanto fones compatíveis estão transmitindo (os fabricantes estão listados em [Início](#home)).
+
+- A configuração fica salva nos fones. Por isso, ela também vale quando você ouve pelo celular.
+- Escolha **Personalizado** para mostrar um controle deslizante para cada banda.
+- Os efeitos do equalizador do BlueCaster e do equalizador dos fones se somam. Para fazer ajustes finos no PC, coloque o equalizador dos fones em uma predefinição plana.
 
 #### Todos os dispositivos de áudio {#all-audio-devices}
 

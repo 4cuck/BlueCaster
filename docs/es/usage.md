@@ -26,7 +26,7 @@ La ventana muestra sus dispositivos y permite elegir sus códecs y ajustes. Inic
 {: .note }
 Cerrar la ventana no detiene la transmisión. La ventana es solo una vista de `bluecaster-core.exe`, que sigue ejecutándose en segundo plano (consulte [Bandeja y panel desplegable](#tray)).
 
-### Inicio
+### Inicio {#home}
 
 Inicio muestra una tarjeta por cada dispositivo de audio guardado, con su estado y su batería. La tarjeta del dispositivo conectado añade los controles que necesita mientras escucha.
 
@@ -39,9 +39,10 @@ Inicio muestra una tarjeta por cada dispositivo de audio guardado, con su estado
 - **Calidad del enlace**: un pequeño gráfico mientras el dispositivo transmite.
 - **Configuración de los auriculares** (experimental; solo en el modo de desarrollador hasta probarlo con auriculares reales): la configuración de su modelo aparece unos segundos después de que empiece la transmisión.
   - La batería de cada auricular y del estuche.
-  - **Control de ruido** con los modos que tiene su modelo (**Desactivado**, **Cancelación de ruido**, **Modo Ambiente**, **Adaptativo**).
-  - **Ecualizador**: los ajustes preestablecidos de los propios auriculares. Si los auriculares tienen bandas ajustables, **Personalizado** y el botón del engranaje abren un control deslizante para cada banda. Es la configuración de los propios auriculares, independiente del ecualizador de BlueCaster.
-  - **Conectar a dos dispositivos a la vez**. Algunos auriculares se reinician cuando cambia esta opción. Después, la transmisión se vuelve a conectar automáticamente.
+  - Botones bajo el icono de los auriculares (también en la barra lateral y en el panel desplegable de la bandeja):
+    - **Control de ruido**: cada clic pasa al siguiente modo que admite su modelo (**Desactivado**, **Cancelación de ruido**, **Modo Ambiente**, **Adaptativo**), igual que el botón de los auriculares.
+    - **Conexión multipunto** (conectar a dos dispositivos a la vez): activa o desactiva la opción. Algunos auriculares se reinician cuando cambia esta opción. Después, la transmisión se vuelve a conectar automáticamente. El mismo interruptor está en **Otros ajustes**, en Dispositivos de audio.
+  - El ecualizador propio de los auriculares está en el cuadro de diálogo [Ecualizador](#equalizer).
   - Fabricantes compatibles: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme y TOZO. Los datos que se muestran dependen de lo que informe cada modelo.
   - Cuando otra aplicación de este PC controla los auriculares a través de BlueCaster, esta configuración muestra los valores elegidos en esa aplicación. Para cambiarlos, use esa aplicación. BlueCaster vuelve a tomar el control cuando se cierra esa aplicación.
 - **Errores**: muestran su causa y, cuando existe, un botón que soluciona el problema (**Reemplazar por el controlador WinUSB**, **Reiniciar Bluetooth**, **Reintentar**, ...).
@@ -250,6 +251,12 @@ Advertencias bajo **Origen de entrada**:
 
 - Los cambios se aplican mientras el dispositivo transmite, sin reconectar.
 - Para que los realces no saturen, BlueCaster baja el nivel según el realce más alto de la curva. Por eso, al subir una banda se oye más bajo el resto, en lugar de más alta esa banda.
+
+**Ecualizador de los auriculares**, en la parte inferior del cuadro de diálogo, controla el ecualizador propio de los auriculares, con los mismos ajustes preestablecidos y bandas que la aplicación del fabricante. Aparece mientras transmiten unos auriculares compatibles (los fabricantes figuran en [Inicio](#home)).
+
+- La configuración se guarda en los auriculares, así que también se aplica cuando escucha en el teléfono.
+- Elija **Personalizado** para mostrar un control deslizante para cada banda.
+- El ecualizador de BlueCaster y el de los auriculares se suman. Para hacer ajustes finos en el PC, ponga el ecualizador de los auriculares en un ajuste preestablecido plano.
 
 #### Todos los dispositivos de audio {#all-audio-devices}
 

@@ -25,8 +25,8 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, point, px,
 };
 use ipc::{
-    AdapterInfo, DiagInfo, DiagInfoParams, ErrorInfo, Method, Msg, NoiseMode, Profile, RepairAction, StreamState,
-    StreamStatus, WindowsPairedDevice,
+    AdapterInfo, DiagInfo, DiagInfoParams, ErrorInfo, Method, Msg, Profile, RepairAction, StreamState, StreamStatus,
+    WindowsPairedDevice,
 };
 use ui_model::format::{frame_ms, kbps, khz, percent_to_volume, volume_percent};
 use ui_model::i18n::{t, tm};
@@ -498,47 +498,6 @@ pub fn bud_batteries(_key: &str, s: &StreamStatus, cx: &App) -> Option<AnyElemen
                     .child(div().text_color(color).child(format!("{}%", model::battery_level(Some(part.percent)))))
                     .when(part.charging, |d| d.child(icon(IconName::Flash).xsmall().text_color(p.good)))
             }))
-            .into_any_element(),
-    )
-}
-
-/// The earbuds' listening modes in a list, the one in force shown ("—"
-/// while unknown); a choice asks the earbuds for it, which shows once they
-/// confirm it. A list, not a strip of every mode: four modes did not fit a
-/// narrow card (#595).
-pub fn noise_row(key: &str, s: &StreamStatus, cx: &App) -> Option<AnyElement> {
-    let (choices, current) = model::noise_choices(s);
-    if choices.is_empty() {
-        return None;
-    }
-    let p = *cx.palette();
-    let mut list: Vec<super::Choice<Option<NoiseMode>>> =
-        choices.into_iter().map(|(m, label)| super::Choice::new(Some(m), label)).collect();
-    if current.is_none() {
-        list.insert(0, super::Choice::new(None, t("ui.codec.none")).disabled(true));
-    }
-    let label = t("ui.home.noise_control");
-    let select = super::select_labelled(
-        SharedString::from(format!("noise-{key}")),
-        label.clone(),
-        &current,
-        list,
-        model::read_only_buds(s),
-        |mode: &Option<NoiseMode>, _, cx| {
-            if let Some(mode) = *mode {
-                app::send(Method::StreamSetNoiseControl { mode }, cx);
-            }
-        },
-    );
-    Some(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(theme::S3)
-            .min_w_0()
-            .child(div().min_w_0().truncate().text_color(p.text_2).child(label))
-            .child(div().flex_none().child(select))
             .into_any_element(),
     )
 }

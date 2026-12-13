@@ -1,6 +1,7 @@
-//! The earbuds' own settings on Home's card beyond noise control (that one is
-//! in `view::stream`): connecting to two devices at once (multipoint) and the
-//! equalizer, its presets and custom bands. Every value shows as the earbuds
+//! The earbuds' own settings beyond noise control (that one is in
+//! `view::stream`): connecting to two devices at once (multipoint) and the
+//! equalizer, its presets and custom bands (the Equalizer dialog's
+//! Headphone equalizer section). Every value shows as the earbuds
 //! report it; while another app controls them (`read_only`) every control
 //! shows, disabled.
 
@@ -36,7 +37,7 @@ pub enum EqChoice {
     Custom,
 }
 
-/// What the equalizer's row on Home shows
+/// What the Headphone equalizer section shows
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EqRow {
     /// The list's entries, the presets then Custom; empty: no list (custom

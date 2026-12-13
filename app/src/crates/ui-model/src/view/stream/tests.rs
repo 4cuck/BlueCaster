@@ -603,10 +603,17 @@ fn earbuds_show_each_bud_and_their_noise_control() {
     assert_eq!(choices.len(), 3);
     assert_eq!(choices[1].1, "Noise cancellation");
     assert_eq!(current, Some(NoiseMode::Transparency));
+    // The button goes round the modes offered
+    assert_eq!(next_noise(&s), Some(NoiseMode::Off));
+    s.buds.as_mut().unwrap().noise = Some(NoiseMode::Off);
+    assert_eq!(next_noise(&s), Some(NoiseMode::NoiseCancellation));
+    s.buds.as_mut().unwrap().noise = Some(NoiseMode::Transparency);
     assert_eq!(low_latency(&s), None);
-    // A mode they no longer offer is not shown as chosen
+    // A mode they no longer offer is not shown as chosen; the button
+    // starts from the first
     s.buds.as_mut().unwrap().noise = Some(NoiseMode::Adaptive);
     assert_eq!(noise_choices(&s).1, None);
+    assert_eq!(next_noise(&s), Some(NoiseMode::Off));
     // Another app controls them: the mode it set, only that one
     let b = s.buds.as_mut().unwrap();
     b.read_only = true;
@@ -615,6 +622,7 @@ fn earbuds_show_each_bud_and_their_noise_control() {
     assert_eq!(choices.len(), 1);
     assert_eq!(current, Some(NoiseMode::Adaptive));
     assert!(read_only_buds(&s));
+    assert_eq!(next_noise(&s), None);
     let b = s.buds.as_mut().unwrap();
     b.read_only = false;
     b.noise_modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];

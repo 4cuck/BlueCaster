@@ -38,9 +38,10 @@ Home shows a card for each saved audio device, with its state and battery. The c
 - **Link quality**: a small graph while the device streams.
 - **Earbud settings** (experimental; developer mode only until tested with real earbuds): your model's settings appear a few seconds after streaming starts.
   - The battery of each earbud and of the case.
-  - **Noise control** with the modes your model has (**Off**, **Noise cancellation**, **Transparency**, **Adaptive**).
-  - **Equalizer**: the earbuds' own presets. Where the earbuds have adjustable bands, **Custom** and the gear button open a slider for each band. These are the earbuds' own settings, separate from BlueCaster's equalizer.
-  - **Connect to two devices at once**. Some earbuds restart when this setting changes. The stream then reconnects automatically.
+  - Buttons under the headphone icon (also in the sidebar and the tray flyout):
+    - **Noise control**: each click switches to the next mode your model supports (**Off**, **Noise cancellation**, **Transparency**, **Adaptive**), like the button on the earbuds.
+    - **Multipoint connection** (connect to two devices at once): turns the setting on or off. Some earbuds restart when this setting changes. The stream then reconnects automatically. The same switch is in **More settings** on Audio Devices.
+  - The earbuds' own equalizer is in the [Equalizer](#equalizer) dialog.
   - Supported makers: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme and TOZO. The details shown depend on what each model reports.
   - When another app on this PC controls the earbuds through BlueCaster, these settings show the values set in that app. To change them, use that app. BlueCaster takes over again when that app closes.
 - **Errors** show their cause and, where one exists, a button that fixes the problem (**Replace with WinUSB driver**, **Restart Bluetooth**, **Try again**, ...).
@@ -249,6 +250,12 @@ Warnings under **Input Source**:
 
 - Changes apply while the device streams, without reconnecting.
 - To keep boosts from clipping, BlueCaster lowers the level by the curve's highest boost. Raising a band therefore makes the rest quieter, rather than that band louder.
+
+**Headphone equalizer**, at the bottom of the dialog, controls the earbuds' own equalizer, with the same presets and bands as the maker's app. It appears while supported earbuds are streaming (see [Home](#home) for the makers).
+
+- The setting is saved on the earbuds, so it also applies when you listen on your phone.
+- Choose **Custom** to show a slider for each band.
+- BlueCaster's equalizer and the headphone equalizer add up. To fine-tune on the PC, set the headphone equalizer to a flat preset.
 
 #### All audio devices {#all-audio-devices}
 
