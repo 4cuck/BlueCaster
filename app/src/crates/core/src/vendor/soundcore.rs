@@ -397,7 +397,8 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
 }
 
 /// Noise control ([`super::Vendor::control`])
-pub const CONTROL: Control = Control { places: control_places, protocol: |places| Box::new(Noise::new(model_of(places))) };
+pub const CONTROL: Control =
+    Control { places: control_places, protocol: |places| Box::new(Noise::new(model_of(places))) };
 
 /// The model's digits, from their own service among the places
 fn model_of(places: &[Place]) -> Option<u32> {
