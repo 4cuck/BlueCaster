@@ -27,6 +27,7 @@ mod request;
 mod resident;
 mod resync;
 mod rfcomm;
+mod gatt;
 mod rules;
 mod server;
 mod service_host;
