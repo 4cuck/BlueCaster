@@ -19,7 +19,8 @@
 //!
 //! - 0x0309 reads the firmware string, `<model>_<yyyymmdd>_V<x.y.z>`;
 //! - 0x0338 reads LDAC (00 off, 01 on), 0x0339 writes it;
-//! - 0x0314 reads multipoint (00 off, 01 on). It is never written;
+//! - 0x0314 reads multipoint (00 off, 01 on). It is never written: only
+//!   the write that turns it on is known, so multipoint is not offered;
 //! - 0x0310 reads the noise mode (00 off, 01 noise cancelling, 02
 //!   transparency), 0x0311 writes it ([`CONTROL`]);
 //! - 0x0306, 0x0307 and 0x0323 read the left, right and case battery in
@@ -47,7 +48,8 @@
 //!
 //! While another app controls the earbuds, the mode and batteries are taken
 //! from the earbuds' answers to that app's reads, and the mode from their
-//! answer to its write too, which carries the new mode. Nothing is taken
+//! answer to its write too, which carries the new mode. Multipoint is shown
+//! from their answers to that app's multipoint reads. Nothing is taken
 //! until the earbuds answered that app's firmware read with a string of
 //! SoundPEATS' shape: before it, the earbuds may be another maker's.
 //!
@@ -572,6 +574,9 @@ struct Noise {
     left: Option<BudBattery>,
     right: Option<BudBattery>,
     case: Option<BudBattery>,
+    /// Multipoint as another app's read found it (never read or shown
+    /// while a stream runs: it cannot be offered)
+    multipoint: Option<bool>,
 }
 
 impl Noise {
@@ -625,7 +630,8 @@ impl Noise {
     }
 
     fn take(&mut self, p: &Packet, now: Instant) {
-        const COMMANDS: [u16; 6] = [FIRMWARE_READ, NOISE_READ, NOISE_WRITE, LEFT_READ, RIGHT_READ, CASE_READ];
+        const COMMANDS: [u16; 7] =
+            [FIRMWARE_READ, NOISE_READ, NOISE_WRITE, LEFT_READ, RIGHT_READ, CASE_READ, MULTIPOINT_READ];
         let Some((command, r)) = COMMANDS.iter().find_map(|&c| reply(p, c).map(|r| (c, r))) else { return };
         if self.pending.is_some_and(|(q, ..)| q.command() == command) {
             self.pending = None;
@@ -693,6 +699,11 @@ impl Noise {
             LEFT_READ => self.left = battery(r),
             RIGHT_READ => self.right = battery(r),
             CASE_READ => self.case = battery(r),
+            MULTIPOINT_READ => {
+                if let Some(on) = switch_value(r) {
+                    self.multipoint = Some(on);
+                }
+            }
             _ => {}
         }
     }
@@ -753,6 +764,7 @@ impl Protocol for Noise {
         out.status.left = self.left;
         out.status.right = self.right;
         out.status.case = self.case;
+        out.status.multipoint = self.multipoint;
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -1146,6 +1158,43 @@ mod tests {
             assert_eq!(see(&mut n, true, &hex(bytes)), (Some(Off), Some(100), Some(95)), "{bytes}");
         }
         assert_eq!(n.deadline(), None);
+    }
+
+    #[test]
+    fn another_apps_multipoint_reads_show_multipoint() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        // Before the firmware string: not taken
+        n.observe(&hex("FF 03 00 02 00 0A 83 14 00 01"), true, &mut out);
+        assert_eq!(out.status.multipoint, None);
+        n.observe(&firmware_answer("S5_20250605_V0.4.9"), true, &mut out);
+        // The app's read alone tells nothing; the captured answer: off
+        n.observe(&hex("FF 04 00 00 00 0A 03 14"), false, &mut out);
+        assert_eq!(out.status.multipoint, None);
+        n.observe(&hex("FF 03 00 02 00 0A 83 14 00 00"), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        // The app's write (no answer known), then its read-back: on
+        n.observe(&hex("FF 04 00 01 00 0A 03 15 01"), false, &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        n.observe(&hex("FF 03 00 02 00 0A 83 14 00 01"), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        // Refused, a value not known, the write's command: no change
+        for bytes in ["FF 03 00 01 00 0A 83 14 01", "FF 03 00 02 00 0A 83 14 00 02", "FF 03 00 02 00 0A 83 15 00 00"] {
+            n.observe(&hex(bytes), true, &mut out);
+            assert_eq!(out.status.multipoint, Some(true), "{bytes}");
+        }
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn multipoint_not_offered_while_streaming() {
+        let (mut n, mut out) = started("FF 03 00 02 00 0A 83 10 00 01");
+        // Even an answer to a multipoint read nobody sent
+        n.received(&hex("FF 03 00 02 00 0A 83 14 00 01"), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        n.set_multipoint(false, &mut out);
+        assert!(out.take_sent().is_empty());
     }
 
     #[test]

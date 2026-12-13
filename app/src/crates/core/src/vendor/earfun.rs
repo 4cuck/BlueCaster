@@ -21,9 +21,9 @@
 //! does not bring the codec is set back by the generic switch. BlueCaster has
 //! no aptX Lossless: 0x13 is only read and set back.
 //!
-//! The earbuds have a restart command too. It is never sent: a codec change
-//! is expected to restart them by itself. Multipoint and the LE Audio switch
-//! are never written.
+//! The earbuds have a restart command too. It is not sent for a codec change,
+//! which is expected to restart them by itself; only right after a multipoint
+//! write (below). The LE Audio switch is never written.
 //!
 //! EarFun's company id in a Device ID record is assumed, not seen: their
 //! record may name the chip's maker instead, and then only developer mode's
@@ -43,11 +43,20 @@
 //! read again every 30 seconds. Battery levels are not read: their scale is
 //! not known.
 //!
+//! Multipoint is read with 0x0326 (00 off, 01 on) after the noise settings,
+//! and offered once it reads as one of those. It is written with 0x0327,
+//! followed in the same send by the restart command (0x0308): the new value
+//! takes effect only after a restart, so the earbuds drop their connections
+//! and reconnect. The write is sent once; the new value shows once a read
+//! after the restart (or a read-back, if the channel stays open) gives it.
+//! Multipoint is read again with the noise settings every 30 seconds.
+//!
 //! While another app controls the earbuds, the mode is taken from the
-//! earbuds' answers to that app's reads of both settings. Noise cancelling
-//! shows as adaptive only once the noise cancelling mode was read as one of
-//! the adaptive ones. Write answers carry no value and are passed over, as
-//! are the app's own requests.
+//! earbuds' answers to that app's reads of both settings, and multipoint from
+//! their answers to its multipoint reads. Noise cancelling shows as adaptive
+//! only once the noise cancelling mode was read as one of the adaptive ones.
+//! Write answers carry no value and are passed over, as are the app's own
+//! requests.
 //!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
@@ -342,6 +351,10 @@ const AMBIENT_WRITE: u16 = 0x0314;
 const AMBIENT_READ: u16 = 0x0315;
 const ANC_WRITE: u16 = 0x033A;
 const ANC_READ: u16 = 0x033B;
+const MULTIPOINT_WRITE: u16 = 0x0327;
+const MULTIPOINT_READ: u16 = 0x0326;
+/// Sent only right after a multipoint write, which needs it
+const RESTART: u16 = 0x0308;
 
 /// The ambient sound setting
 const AMBIENT_OFF: u8 = 0x00;
@@ -362,6 +375,9 @@ const READ_TRIES: u8 = 2;
 const READ_BACK: Duration = Duration::from_secs(1);
 /// Between reads of the settings (no notice of a change is known)
 const REFRESH: Duration = Duration::from_secs(30);
+/// From a multipoint write to its read-back, should the channel outlast the
+/// restart
+const MULTIPOINT_BACK: Duration = Duration::from_secs(6);
 
 fn is_adaptive(anc: Option<u8>) -> bool {
     matches!(anc, Some(ANC_EAR_ADAPTIVE | ANC_ADAPTIVE))
@@ -389,6 +405,11 @@ struct Noise {
     asked: Option<NoiseMode>,
     read_back: Option<Instant>,
     refresh: Option<Instant>,
+    /// Multipoint once read as on or off
+    multipoint: Option<bool>,
+    /// Multipoint written, until its read-back: not written again meanwhile
+    multipoint_asked: Option<bool>,
+    multipoint_back: Option<Instant>,
 }
 
 impl Noise {
@@ -440,6 +461,26 @@ impl Noise {
         let modes = self.modes();
         out.status.noise = if modes.is_empty() { None } else { self.mode() };
         out.status.noise_modes = modes;
+        out.status.multipoint = self.multipoint;
+    }
+
+    /// Multipoint as an answer to its read gives it
+    fn take_multipoint(&mut self, r: Reply) {
+        match r {
+            Reply::Value(v @ 0..=1) => {
+                let on = v == 1;
+                if self.multipoint != Some(on) {
+                    tracing::info!("EarFun: multipoint {}", if on { "on" } else { "off" });
+                }
+                self.multipoint = Some(on);
+                if self.multipoint_asked == Some(on) {
+                    // Confirmed: no read-back
+                    self.multipoint_asked = None;
+                    self.multipoint_back = None;
+                }
+            }
+            r => tracing::info!("EarFun: {MULTIPOINT_READ:#06X} answered {r:?}"),
+        }
     }
 
     fn take(&mut self, p: &Packet, now: Instant) {
@@ -479,6 +520,12 @@ impl Noise {
             }
             // Answered: read it back now
             (AMBIENT_WRITE | ANC_WRITE, _) => self.read_back = Some(now),
+            (MULTIPOINT_READ, r) => self.take_multipoint(r),
+            (MULTIPOINT_WRITE, Reply::Refused(status)) => {
+                tracing::warn!("EarFun: the earbuds refused the multipoint write (status {status:#04X})");
+                self.multipoint_back = Some(now);
+            }
+            // Answered: the restart follows
             _ => {}
         }
         let after = self.mode();
@@ -499,6 +546,7 @@ impl Protocol for Noise {
     fn start(&mut self, out: &mut Out) {
         let now = Instant::now();
         self.read_all();
+        self.queue(MULTIPOINT_READ);
         self.refresh = Some(now + REFRESH);
         self.pump(now, out);
         self.show(out);
@@ -547,6 +595,24 @@ impl Protocol for Noise {
         self.read_back = Some(Instant::now() + READ_BACK);
     }
 
+    /// Writes multipoint and restarts the earbuds, which it needs; once only
+    /// until read back
+    fn set_multipoint(&mut self, on: bool, out: &mut Out) {
+        if self.multipoint.is_none() || self.multipoint_asked.is_some() {
+            return;
+        }
+        if self.multipoint == Some(on) {
+            tracing::info!("EarFun: multipoint {} already", if on { "on" } else { "off" });
+            return;
+        }
+        let mut frame = packet(MULTIPOINT_WRITE, &[u8::from(on)]);
+        frame.extend(packet(RESTART, &[]));
+        out.send(frame);
+        tracing::info!("EarFun: multipoint written, the earbuds restart");
+        self.multipoint_asked = Some(on);
+        self.multipoint_back = Some(Instant::now() + MULTIPOINT_BACK);
+    }
+
     /// Only the earbuds' answers to reads tell the mode: a request, or a
     /// write's answer, does not
     fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
@@ -558,15 +624,20 @@ impl Protocol for Noise {
             match (command, reply(&p, command)) {
                 (AMBIENT_READ, Some(Reply::Value(v))) if v <= AMBIENT_TRANSPARENCY => self.ambient = Some(v),
                 (ANC_READ, Some(Reply::Value(v))) if v <= ANC_LAST => self.anc = Some(v),
+                (MULTIPOINT_READ, Some(Reply::Value(v @ 0..=1))) => self.multipoint = Some(v == 1),
                 // Refused, empty, unknown values, other commands
                 _ => {}
             }
         }
         out.status.noise = self.mode();
+        out.status.multipoint = self.multipoint;
     }
 
     fn deadline(&self) -> Option<Instant> {
-        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.read_back, self.refresh].into_iter().flatten().min()
+        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.read_back, self.multipoint_back, self.refresh]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -585,11 +656,21 @@ impl Protocol for Noise {
             self.read_back = None;
             self.read_all();
         }
+        if self.multipoint_back.is_some_and(|t| t <= now) {
+            // Read back; a new write may follow, whatever it gives
+            self.multipoint_back = None;
+            self.multipoint_asked = None;
+            self.queue(MULTIPOINT_READ);
+        }
         if self.refresh.is_some_and(|t| t <= now) {
             // Earbuds that never answered are not asked again
-            self.refresh = self.offered.then_some(now + REFRESH);
+            let known = self.offered || self.multipoint.is_some();
+            self.refresh = known.then_some(now + REFRESH);
             if self.offered {
                 self.read_all();
+            }
+            if self.multipoint.is_some() {
+                self.queue(MULTIPOINT_READ);
             }
         }
         self.pump(now, out);
@@ -695,6 +776,8 @@ mod tests {
         n.received(&hex(ambient), &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
         n.received(&hex(anc), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
         assert!(out.take_sent().is_empty());
         (n, out)
     }
@@ -773,13 +856,124 @@ mod tests {
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
         n.timer(t + READ_WAIT * 2, &mut out);
         n.timer(t + READ_WAIT * 3, &mut out);
-        out.take_sent();
+        // Then multipoint's, twice
+        assert_eq!(out.take_sent().last(), Some(&hex("FF 04 00 00 00 0A 03 26")));
+        n.timer(t + READ_WAIT * 4, &mut out);
+        n.timer(t + READ_WAIT * 5, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
         assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.multipoint, None);
         n.timer(t + REFRESH * 2, &mut out);
         assert!(out.take_sent().is_empty());
         assert_eq!(n.deadline(), None);
         n.set_noise(Off, &mut out);
+        n.set_multipoint(true, &mut out);
         assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn multipoint_packets() {
+        assert_eq!(packet(MULTIPOINT_READ, &[]), hex("FF 04 00 00 00 0A 03 26"));
+        let mut off = packet(MULTIPOINT_WRITE, &[0]);
+        off.extend(packet(RESTART, &[]));
+        assert_eq!(off, hex("FF 04 00 01 00 0A 03 27 00 FF 04 00 00 00 0A 03 08"));
+    }
+
+    #[test]
+    fn multipoint_read_and_written_with_a_restart() {
+        let (mut n, mut out) = started("FF 04 00 02 00 0A 83 15 00 00", "FF 04 00 02 00 0A 83 3B 00 02");
+        assert_eq!(out.status.multipoint, Some(false));
+        // Off already: nothing sent
+        n.set_multipoint(false, &mut out);
+        assert!(out.take_sent().is_empty());
+        // The write and the restart in one send; nothing shown yet
+        n.set_multipoint(true, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 27 01 FF 04 00 00 00 0A 03 08")]);
+        assert_eq!(out.status.multipoint, Some(false));
+        // Never sent twice while waiting
+        n.set_multipoint(true, &mut out);
+        n.set_multipoint(false, &mut out);
+        assert!(out.take_sent().is_empty());
+        // Its answer changes nothing
+        n.received(&hex("FF 04 00 01 00 0A 83 27 00"), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.multipoint, Some(false));
+        // The channel outlived the restart: read back
+        let at = n.deadline().unwrap();
+        n.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 26 00 01"), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        // After a restart: a fresh protocol reads it at start
+        let (_, out) = started("FF 04 00 02 00 0A 83 15 00 00", "FF 04 00 02 00 0A 83 3B 00 02");
+        assert_eq!(out.status.multipoint, Some(false));
+    }
+
+    #[test]
+    fn a_refused_multipoint_write_is_read_back() {
+        let (mut n, mut out) = started("FF 04 00 02 00 0A 83 15 00 00", "FF 04 00 02 00 0A 83 3B 00 02");
+        n.set_multipoint(true, &mut out);
+        out.take_sent();
+        n.received(&hex("FF 04 00 01 00 0A 83 27 05"), &mut out);
+        let at = n.deadline().unwrap();
+        assert!(at <= Instant::now());
+        n.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        // May be asked for again
+        n.set_multipoint(true, &mut out);
+        assert_eq!(out.take_sent().len(), 1);
+    }
+
+    #[test]
+    fn multipoint_only_once_read() {
+        // Noise control answered, multipoint refused or not known
+        for answer in ["FF 04 00 01 00 0A 83 26 01", "FF 04 00 02 00 0A 83 26 00 02", "FF 04 00 00 00 0A 83 26"] {
+            let mut n = Noise::default();
+            let mut out = Out::default();
+            n.start(&mut out);
+            n.received(&hex("FF 04 00 02 00 0A 83 15 00 00"), &mut out);
+            n.received(&hex("FF 04 00 02 00 0A 83 3B 00 02"), &mut out);
+            out.take_sent();
+            n.received(&hex(answer), &mut out);
+            assert_eq!(out.status.multipoint, None, "{answer}");
+            assert!(!out.status.noise_modes.is_empty());
+            n.set_multipoint(true, &mut out);
+            assert!(out.take_sent().is_empty(), "{answer}");
+        }
+        // Multipoint without noise control: read again every 30 seconds
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        n.received(&hex("FF 04 00 01 00 0A 83 15 01"), &mut out);
+        n.received(&hex("FF 04 00 01 00 0A 83 3B 01"), &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 26 00 01"), &mut out);
+        out.take_sent();
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.multipoint, Some(true));
+        let at = n.deadline().unwrap();
+        n.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
+    }
+
+    #[test]
+    fn another_apps_multipoint_reads_show_multipoint() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        // The app's write and restart, the write's answer: nothing
+        watch(&mut n, &mut out, &[(false, "FF 04 00 01 00 0A 03 27 01 FF 04 00 00 00 0A 03 08")]);
+        watch(&mut n, &mut out, &[(true, "FF 04 00 01 00 0A 83 27 00")]);
+        assert_eq!(out.status.multipoint, None);
+        // The earbuds' answer to its read
+        watch(&mut n, &mut out, &[(false, "FF 04 00 00 00 0A 03 26"), (true, "FF 04 00 02 00 0A 83 26 00 01")]);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert_eq!(out.status.noise, None);
+        // Refused or a value not known: no change
+        watch(&mut n, &mut out, &[(true, "FF 04 00 01 00 0A 83 26 01"), (true, "FF 04 00 02 00 0A 83 26 00 03")]);
+        assert_eq!(out.status.multipoint, Some(true));
+        watch(&mut n, &mut out, &[(true, "FF 04 00 02 00 0A 83 26 00 00")]);
+        assert_eq!(out.status.multipoint, Some(false));
     }
 
     /// Feeds another app's traffic: `(from_earbuds, bytes)` in order
