@@ -43,7 +43,7 @@ For each fact:
 
 - Vendor-specific values (register addresses, magic values, undocumented
   command codes) never appear in the code. The tester enters them under
-  Developer > Debug.
+  Developer > Adapters.
 - An undocumented command or register write stays in its own module. That module is:
   - **opt-in**: off while its field is empty
   - **limited to its vendor**

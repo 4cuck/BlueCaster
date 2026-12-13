@@ -315,7 +315,7 @@ Adapters shows your USB Bluetooth adapters, and sets up their driver and firmwar
 
 #### Adapters BlueCaster cannot use {#unsupported-adapters}
 
-An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its driver. Its WinUSB and firmware buttons are disabled. With **Developer > Features > Chip tools and unsupported adapters** on, you can assign WinUSB anyway and read the chip's details for a report (see [Chip](advanced#developer-chip)).
+An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its driver. Its WinUSB and firmware buttons are disabled. With **Chip tools and unsupported adapters** on under **Tools > Choose tools**, you can assign WinUSB anyway and read the chip's details for a report (see [Chip](advanced#developer-chip)).
 
 #### Bluetooth and Wi-Fi {#adapter-bluetooth-wifi}
 

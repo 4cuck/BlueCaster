@@ -975,8 +975,8 @@ step 1, and run the newer one's setup in step 9. The version comes from
      - the window reconnects, and the agent's tray icon appears
      - headphones still play
    - Undo: step 11.
-3. **Turn on keyboards and mice and add one.** Turn on **Developer >
-   Features > Tools > Peripherals** (code, both check boxes, the wait).
+3. **Turn on keyboards and mice and add one.** Open **Tools > Choose
+   tools** and turn on **Peripherals** (code, both check boxes, the wait).
    Then turn on keyboards and mice on **Tools > Peripherals** (one UAC
    prompt, no further confirmation). Add a Bluetooth
    keyboard and a mouse. Type in Notepad.

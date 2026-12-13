@@ -125,7 +125,7 @@ Files in `app/src/crates/bt-host/src/le/`:
   look-ahead + prefill x frame + the CIS transport latency + the presentation
   delay.
 - **Audio Devices**: the channels of an LE Audio device (`ui/le_channels.rs`).
-- **Developer > TWS** (`screens/tws.rs`).
+- **Tools > TWS** (`screens/tws.rs`).
 
 ### Files in the config folder
 
@@ -409,7 +409,7 @@ database is fixed once att_server runs.
 
 ### Developer overrides
 
-Developer > Debug > LE Audio stream (developer mode, issue #86) overrides
+Developer > Stream > LE Audio stream (developer mode, issue #86) overrides
 some of these values. Use it to see how a controller behaves with other
 values, without a new build. The values are read when the next stream is set
 up.
@@ -555,16 +555,16 @@ Status and profile:
     BIS;
   - one more per underrun, up to 4 more;
   - 16 at most, dropping the oldest beyond that.
-- Developer > Debug's jitter buffer margin (0-7 frames) replaces the 3 for the
+- Developer > Stream > LE Audio stream's jitter buffer margin (0-7 frames) replaces the 3 for the
   next stream, through `bt_host::set_buffer_margin`. Each frame adds one frame
   of latency.
-- Developer > Debug's "Shrink the jitter buffer back after dropouts"
+- Developer > Stream > LE Audio stream's "Shrink the jitter buffer back after dropouts"
   (`bt_host::set_buffer_trim`) is off by default and applies from the next
   stream. Once the queue has held at least the first prefill for 6000 sets
   in a row, the queue drops its oldest set and buffers one set fewer. This
   undoes what underruns added and clears what builds up when the audio clock
   runs ahead of the controller's clock.
-- Developer > Debug's "Frames sent ahead" (1 to 4, `bt_host::set_send_lead`)
+- Developer > Stream > LE Audio stream's "Frames sent ahead" (1 to 4, `bt_host::set_send_lead`)
   replaces the CIS sender's lead of 2 sets. Each set less is one frame less
   delay and one frame less room for a late timer. A running stream follows the
   new lead; the queue depth and the prefill are sized when a stream starts.
@@ -617,7 +617,7 @@ source through `pipeline::channels::Channels::source`.
 
 ### TWS matrix mixer
 
-- Developer mode, Developer > TWS. IPC: `tws.mix`, `tws.mix_set`,
+- Developer mode, Tools > TWS. IPC: `tws.mix`, `tws.mix_set`,
   `tws.mix_preset_save`, `tws.mix_preset_delete`.
 - It is the Auracast [matrix mixer](#matrix-mixer) for the two outputs FL FR
   of a stream to a device.
@@ -658,10 +658,10 @@ Details:
     x ISO interval in SDU intervals + 5, at least 4.
   - A controller holds a PDU the peer did not acknowledge until its flush
     point, so with FT 10 an SDU can stay ~100 ms.
-  - MediaTek controllers keep 12, or Developer > Debug "ISO packets queued
+  - MediaTek controllers keep 12, or Developer > Adapters "ISO packets queued
     per CIS".
   - MediaTek controllers get vendor command FD98 56 01 after HCI init
-    (Developer > Debug's typed command replaces it). An MT7922 and an
+    (Developer > Adapters' typed command replaces it). An MT7922 and an
     MT7925 completed no ISO packet without it; another MT7925 played either
     way (issues #674, #86).
 - **Standing queue**: a controller that starts sending late finds the queue
@@ -1032,7 +1032,7 @@ as an assistant.
 
 ### Starting a broadcast
 
-- **Window**: the Developer screen's Auracast tab. It sets the name, password,
+- **Window**: Tools > Auracast. It sets the name, password,
   high / medium / standard quality, the channels, the source and the volume.
   IPC: `stream.start_broadcast`, refused with `developer.off` unless developer
   mode is on.
@@ -1614,7 +1614,7 @@ hold the LE keys of classic devices (issue #86).
   - The sound of a set then moves to the other side (seen with WF-1000XM6 at
     a buffer margin of 0-1).
   - `iso_send.rs` realigns such a CIS (details below).
-  - Developer > Debug's "Realign a CIS that plays a frame behind" turns the
+  - Developer > Stream > LE Audio stream's "Realign a CIS that plays a frame behind" turns the
     realignment off (`bt_host::set_realign_off`), at once.
 - **Capture**: LE Audio does not support application capture. It does
   support system loopback, virtual devices and the test tone.
@@ -1628,7 +1628,7 @@ hold the LE keys of classic devices (issue #86).
 
 - `iso_send.rs` compares the CIS's low (10th percentile) completion delays
   every 500 ms by default, with at least 25 completions per CIS. Turning
-  off **Resync earbuds faster** in Developer > Debug changes this to 2 s
+  off **Resync earbuds faster** in Developer > Stream > LE Audio stream changes this to 2 s
   and 50 completions for all devices. Switching during playback starts a
   fresh window and resets both confirmation counts. The standing queue
   check still runs every 2 s.

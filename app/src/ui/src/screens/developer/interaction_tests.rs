@@ -34,6 +34,17 @@ fn type_into(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, d: &E
     });
 }
 
+/// Shows Stream > LE Audio
+fn le_audio(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, d: &Entity<Developer>) {
+    tab(h, cx, w, d, Tab::Stream);
+    h.on(cx, w, |_, cx| {
+        d.update(cx, |d, cx| {
+            d.stream_part = StreamPart::LeAudio;
+            cx.notify();
+        })
+    });
+}
+
 fn shown(d: &Entity<Developer>, cx: &TestAppContext, n: Num) -> String {
     cx.read(|cx| d.read(cx).input(n).read(cx).value().to_string())
 }
@@ -45,7 +56,7 @@ fn settings(h: &Harness) -> serde_json::Value {
 #[gpui_kit::test]
 fn numbers_take_digits_only_and_are_held_to_their_range(cx: &mut TestAppContext) {
     let (mut h, w, d) = open(cx);
-    tab(&mut h, cx, w, &d, Tab::Codecs);
+    tab(&mut h, cx, w, &d, Tab::Stream);
     type_into(&mut h, cx, w, &d, Num::QueueWait, "9x9-9.9");
     assert_eq!(shown(&d, cx, Num::QueueWait), "9999");
     assert!(h.calls("settings.set").is_empty(), "saved while typing");
@@ -65,7 +76,7 @@ fn numbers_take_digits_only_and_are_held_to_their_range(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn the_mediatek_fields_and_le_audio_values(cx: &mut TestAppContext) {
     let (mut h, w, d) = open(cx);
-    tab(&mut h, cx, w, &d, Tab::Debug);
+    tab(&mut h, cx, w, &d, Tab::Adapter);
     type_into(&mut h, cx, w, &d, Num::MtkPad, "99999");
     h.on(cx, w, |window, cx| window.press("enter", cx));
     assert_eq!(settings(&h)["dev_debug"]["mtk_iso_pad"], 4096);
@@ -76,12 +87,7 @@ fn the_mediatek_fields_and_le_audio_values(cx: &mut TestAppContext) {
     type_into(&mut h, cx, w, &d, Num::MtkRegister, " 40 01 0000abcd 00000001 ");
     h.on(cx, w, |window, cx| window.press("enter", cx));
     assert_eq!(settings(&h)["dev_debug"]["mtk_register"], "40 01 0000ABCD 00000001");
-    h.on(cx, w, |_, cx| {
-        d.update(cx, |d, cx| {
-            d.debug_part = DebugPart::LeAudio;
-            cx.notify();
-        })
-    });
+    le_audio(&mut h, cx, w, &d);
     type_into(&mut h, cx, w, &d, Num::LeLatencyPToC, "100");
     h.on(cx, w, |window, cx| window.press("enter", cx));
     assert_eq!(settings(&h)["dev_debug"]["le_latency_p_to_c_ms"], 100);
@@ -113,13 +119,7 @@ fn the_mediatek_fields_and_le_audio_values(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn fast_realign_defaults_on_and_can_be_turned_off(cx: &mut TestAppContext) {
     let (mut h, w, d) = open(cx);
-    tab(&mut h, cx, w, &d, Tab::Debug);
-    h.on(cx, w, |_, cx| {
-        d.update(cx, |d, cx| {
-            d.debug_part = DebugPart::LeAudio;
-            cx.notify();
-        })
-    });
+    le_audio(&mut h, cx, w, &d);
 
     assert!(cx.read(|cx| d.read(cx).settings(cx).unwrap().le_fast_realign));
     assert!(shows(&mut h, cx, w, "lc3-fast-realign"));
@@ -144,7 +144,7 @@ fn the_log_note_is_held_to_200_characters(cx: &mut TestAppContext) {
 fn the_tws_tab_reads_the_earbuds_mixer_while_it_is_shown(cx: &mut TestAppContext) {
     let (mut h, w, d) = open(cx);
     assert!(!h.methods().iter().any(|m| m == "tws.mix"));
-    h.on(cx, w, |window, cx| d.update(cx, |d, cx| d.select_tool(Tool::Tws, window, cx)));
+    h.on(cx, w, |window, cx| d.update(cx, |d, cx| d.select_tool(Some(Tool::Tws), window, cx)));
     // Chosen, but not shown before Tools is
     assert!(cx.read(|cx| d.read(cx).tws.is_none()));
     tab(&mut h, cx, w, &d, Tab::Tools);
@@ -158,11 +158,11 @@ fn the_tws_tab_reads_the_earbuds_mixer_while_it_is_shown(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn a_tool_turned_off_in_features_leaves_tools(cx: &mut TestAppContext) {
     let (mut h, w, d) = open(cx);
-    h.on(cx, w, |window, cx| d.update(cx, |d, cx| d.select_tool(Tool::Tws, window, cx)));
+    h.on(cx, w, |window, cx| d.update(cx, |d, cx| d.select_tool(Some(Tool::Tws), window, cx)));
     tab(&mut h, cx, w, &d, Tab::Tools);
     h.settle(cx);
     assert!(cx.read(|cx| d.read(cx).tws.is_some()));
-    // Features > TWS off: Tools shows its first tool, and TWS is gone
+    // TWS turned off: Tools shows its first tool, and TWS is gone
     h.edit(cx, |s| s["settings"]["dev_features"]["tws"] = json!(false));
     assert_eq!(cx.read(|cx| d.read(cx).shown_tool(cx)), Some(Tool::Hid));
     assert!(cx.read(|cx| d.read(cx).tws.is_none()));
@@ -171,25 +171,20 @@ fn a_tool_turned_off_in_features_leaves_tools(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_pc_audio_link_has_its_switch_and_its_tool_only_while_on(cx: &mut TestAppContext) {
     let (mut h, w, d) = open(cx);
-    // Its switch among the tools of Features
-    h.on(cx, w, |_, cx| {
-        d.update(cx, |d, cx| {
-            d.feature_group = "ui.dev.tools";
-            cx.notify();
-        })
-    });
+    // Its switch with the other tools' on Tools
+    h.on(cx, w, |window, cx| d.update(cx, |d, cx| d.select_tool(None, window, cx)));
+    tab(&mut h, cx, w, &d, Tab::Tools);
     assert!(shows(&mut h, cx, w, "dev-feature-pc-link"));
     h.on(cx, w, |window, cx| window.click("dev-feature-pc-link", cx));
     h.settle(cx);
     assert_eq!(settings(&h)["dev_features"]["pc_link"], false);
     // Off: no tool of its own
-    h.on(cx, w, |window, cx| d.update(cx, |d, cx| d.select_tool(Tool::PcLink, window, cx)));
-    tab(&mut h, cx, w, &d, Tab::Tools);
+    h.on(cx, w, |window, cx| d.update(cx, |d, cx| d.select_tool(Some(Tool::PcLink), window, cx)));
     assert!(cx.read(|cx| d.read(cx).pc_link.is_none()));
     assert_ne!(cx.read(|cx| d.read(cx).shown_tool(cx)), Some(Tool::PcLink));
     // On: its tool shows while chosen
     h.edit(cx, |s| s["settings"]["dev_features"]["pc_link"] = json!(true));
-    h.on(cx, w, |window, cx| d.update(cx, |d, cx| d.select_tool(Tool::PcLink, window, cx)));
+    h.on(cx, w, |window, cx| d.update(cx, |d, cx| d.select_tool(Some(Tool::PcLink), window, cx)));
     assert_eq!(cx.read(|cx| d.read(cx).shown_tool(cx)), Some(Tool::PcLink));
     assert!(cx.read(|cx| d.read(cx).pc_link.is_some()));
     assert!(!shows(&mut h, cx, w, "pc-link-host"), "off: no address");
@@ -221,8 +216,8 @@ fn shows(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, id: &str)
 fn the_search_shows_a_line_of_another_tab_that_works_in_place(cx: &mut TestAppContext) {
     let (mut h, w, d) = open(cx);
     assert!(shows(&mut h, cx, w, "dev-feature-crossfeed") && shows(&mut h, cx, w, "dev-reset-all"));
-    assert!(!shows(&mut h, cx, w, "dev-keep-bitrate"), "a line of Codecs");
-    // Two words, in another case, found in Codecs' line; the tabs go
+    assert!(!shows(&mut h, cx, w, "dev-keep-bitrate"), "a line of Stream");
+    // Two words, in another case, found in Stream's line; the tabs go
     search(&mut h, cx, w, &d, "SLOW bit");
     assert!(shows(&mut h, cx, w, "dev-keep-bitrate"));
     assert!(!shows(&mut h, cx, w, "dev-reset-all") && !shows(&mut h, cx, w, "dev-feature-crossfeed"));
@@ -248,12 +243,12 @@ fn the_search_reads_section_titles_and_finds_fields_vendors_and_nothing(cx: &mut
         s["vendors"] = json!([{"id": "oppo", "name": "OPPO", "options": ["every_connection"]}]);
     });
     tab(&mut h, cx, w, &d, Tab::Logging);
-    // A section's title finds its every line: Debug's MediaTek
+    // A section's title finds its every line: Adapters' MediaTek
     search(&mut h, cx, w, &d, "mediatek");
     for id in ["dev-mtk-iso-bulk", "dev-mtk-command-before-reset"] {
         assert!(shows(&mut h, cx, w, id), "{id}");
     }
-    assert!(!shows(&mut h, cx, w, "dev-le-realign"), "LE Audio is another part of Debug");
+    assert!(!shows(&mut h, cx, w, "dev-le-realign"), "LE Audio is on Stream");
     // A field found works in place
     search(&mut h, cx, w, &d, "send queue");
     type_into(&mut h, cx, w, &d, Num::QueueWait, "300");
@@ -288,4 +283,39 @@ fn showing_unsupported_features_rewrites_the_state_and_off_reads_the_cores_again
     h.settle(cx);
     assert_eq!(h.calls("state.snapshot").len(), asked + 1);
     assert_eq!(le_audio(cx), before);
+}
+
+#[gpui_kit::test]
+fn the_tools_page_offers_its_switches_with_no_tool_on(cx: &mut TestAppContext) {
+    let (mut h, w, d) = open(cx);
+    h.edit(cx, |s| {
+        s["settings"]["dev_features"] = json!({});
+        s["settings"]["hid_host"] = json!(false);
+    });
+    h.on(cx, w, |window, cx| d.update(cx, |d, cx| d.select_tab(Tab::Tools, window, cx)));
+    assert_eq!(cx.read(|cx| d.read(cx).shown_tool(cx)), None);
+    assert!(shows(&mut h, cx, w, "dev-feature-tws"));
+    h.on(cx, w, |window, cx| window.click("dev-feature-tws", cx));
+    assert_eq!(settings(&h)["dev_features"]["tws"], true);
+}
+
+#[gpui_kit::test]
+fn each_topic_has_its_tab(cx: &mut TestAppContext) {
+    let (mut h, w, d) = open(cx);
+    // Features: every group at once
+    for id in ["dev-feature-crossfeed", "dev-feature-tray-battery", "dev-include-alphas"] {
+        assert!(shows(&mut h, cx, w, id), "{id}");
+    }
+    tab(&mut h, cx, w, &d, Tab::Stream);
+    assert!(shows(&mut h, cx, w, "dev-feature-developer-codecs") && !shows(&mut h, cx, w, "dev-packet-dump"));
+    tab(&mut h, cx, w, &d, Tab::Adapter);
+    for id in ["dev-feature-realtek-package-patch", "dev-adapter-filter", "dev-mtk-iso-bulk"] {
+        assert!(shows(&mut h, cx, w, id), "{id}");
+    }
+    tab(&mut h, cx, w, &d, Tab::Logging);
+    assert!(shows(&mut h, cx, w, "dev-packet-dump"));
+    tab(&mut h, cx, w, &d, Tab::Debug);
+    for id in ["dev-assume-supported", "dev-feature-services", "dev-feature-pairing-keys", "dev-keys-compare"] {
+        assert!(shows(&mut h, cx, w, id), "{id}");
+    }
 }

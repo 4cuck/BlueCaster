@@ -25,23 +25,25 @@ Des outils pour tester des appareils, régler la liaison et vérifier ce que Blu
 
 **Paramètres > Mode développeur** s'applique sans redémarrage. Le mode développeur ajoute :
 
-- l'écran [Développeur](#developer)
+- les écrans [Développeur](#developer) et **Outils**
 - la **Structure des trames** SBC dans les réglages du codec (voir [Options des codecs](#developer-codec-options))
 - plus de détails dans le journal
 
-Pour les éléments suivants, il faut aussi activer leur interrupteur dans **Développeur > Fonctionnalités** :
+Les éléments suivants ont aussi chacun leur propre interrupteur :
 
-- le codec **Opus (PipeWire)** : **Codec Opus (PipeWire)**
-- l'étiquette **Services** dans **Périphériques audio** et ses clés d'association : **Afficher les services** et **Afficher les clés d'association** (voir [Services et clés d'association](#shared-pairing))
-- **Lire les infos de la puce** dans **Adaptateur** : **Outils de la puce et adaptateurs non pris en charge** (voir [Puce](#developer-chip))
+- le codec **Opus (PipeWire)** : **Codec Opus (PipeWire)** dans **Développeur > Flux > Réglages des codecs**
+- l'étiquette **Services** dans **Périphériques audio** et ses clés d'association : **Afficher les services** et **Afficher les clés d'association** dans **Développeur > Débogage** (voir [Services et clés d'association](#shared-pairing))
+- **Lire les infos de la puce** dans **Adaptateur** : **Outils de la puce et adaptateurs non pris en charge** dans **Outils > Choisir les outils** (voir [Puce](#developer-chip))
 
 ## Développeur {#developer}
 
-L'écran **Développeur** sert à tester des appareils et à résoudre des problèmes. Certains de ses réglages ne fonctionnent qu'avec certains appareils. L'écran a quatre onglets : **Fonctionnalités**, **Codecs**, **Journalisation** et **Débogage**. Les outils activés dans **Fonctionnalités** s'affichent sur l'écran **Outils**.
+L'écran **Développeur** sert à tester des appareils et à résoudre des problèmes. Certains de ses réglages ne fonctionnent qu'avec certains appareils. L'écran a cinq onglets : **Fonctionnalités**, **Flux**, **Adaptateur**, **Journalisation** et **Débogage**.
+
+En mode développeur, le menu affiche aussi l'écran **Outils**. Choisissez les outils qu'il propose dans **Outils > Choisir les outils**.
 
 ### Fonctionnalités {#developer-app-settings}
 
-**Fonctionnalités** active ou désactive chaque fonctionnalité pour développeurs. Une fonctionnalité désactivée est masquée et n'est pas utilisée.
+L'onglet **Fonctionnalités** regroupe ses interrupteurs sous **Audio**, **Affichage** et **Mises à jour**. Une fonctionnalité désactivée est masquée et n'est pas utilisée.
 
 | Réglage | Rôle | Par défaut |
 |:--------|:-----|:-----------|
@@ -50,13 +52,14 @@ L'écran **Développeur** sert à tester des appareils et à résoudre des probl
 | **Masquer l'avertissement sur les périphériques audio virtuels** | Retire l'avertissement signalant qu'un câble de VB-Audio manque (voir [Câbles virtuels](usage#virtual-cables)) | Désactivé |
 | **Inclure les versions alpha dans les mises à jour** | Propose aussi les versions alpha : des builds publiées entre deux bêtas, par exemple avec la prise en charge d'une nouvelle puce, plus fréquentes et moins testées | Activé dans les versions alpha |
 
-Les autres interrupteurs activent des fonctionnalités décrites sur cette page : Crossfeed, Combiné, Opus (PipeWire), les services et les clés d'association, les outils de la puce et chaque outil de l'écran **Outils**.
+L'onglet propose aussi **Crossfeed** (voir [Crossfeed](#crossfeed)) et **Afficher le niveau de batterie sur l'icône de la zone de notification** (voir [Zone de notification et volet](usage#tray)).
 
 ### Réglages des codecs {#developer-codec-settings}
 
-Dans l'onglet **Codecs**, sous **Réglages des codecs** :
+Dans l'onglet **Flux**, sous **Réglages des codecs** :
 
-- Des interrupteurs pour comprendre pourquoi un appareil reste muet : bit marqueur RTP, journalisation des premiers paquets média, configuration AAC et options de l'encodeur.
+- **Codec Opus (PipeWire)** : ajoute la carte **Opus (PipeWire)** dans **Codecs** (voir [Opus (PipeWire)](#opus-pipewire)).
+- Des interrupteurs pour comprendre pourquoi un appareil reste muet : bit marqueur RTP, configuration AAC et options de l'encodeur.
 - La **Taille max. des paquets média** de chaque appareil enregistré (voir [Taille max. des paquets média](#max-packet)).
 - **Utiliser les réglages de chaque codec quand il est choisi automatiquement** : avec la sélection automatique activée, le **…** d'une carte de codec s'ouvre sans désactiver la sélection automatique. Le codec choisi automatiquement se connecte alors avec ces réglages au lieu de ceux d'Auto.
 - **Adapter la fréquence et la profondeur de bits à la sortie du PC** : une fréquence d'échantillonnage ou une profondeur de bits réglée sur Auto suit le format du périphérique de sortie dans les paramètres de son de Windows, au lieu de 48 kHz.
@@ -79,7 +82,7 @@ Tous ces réglages sont désactivés par défaut et s'appliquent au démarrage d
 
 ### Fabricants {#developer-vendors}
 
-Dans l'onglet **Codecs**, **Fabricants** définit si BlueCaster utilise les protocoles propres aux écouteurs : Huawei pour LDAC et la faible latence, OPPO pour le Hi-Res, vivo pour LE Audio, AirPods pour la batterie et le contrôle du bruit (voir [Codecs](usage#codecs)).
+Dans l'onglet **Flux**, **Fabricants** définit si BlueCaster utilise les protocoles propres aux écouteurs : Huawei pour LDAC et la faible latence, OPPO pour le Hi-Res, vivo pour LE Audio, AirPods pour la batterie et le contrôle du bruit (voir [Codecs](usage#codecs)).
 
 - Chaque fabricant a un **Protocole du fabricant** :
   - **Automatique** (par défaut) : les écouteurs qui s'identifient comme des appareils de ce fabricant, quel que soit leur nom
@@ -97,23 +100,31 @@ Dans l'onglet **Codecs**, **Fabricants** définit si BlueCaster utilise les prot
 - Les modifications s'appliquent au démarrage du flux suivant. Tant que l'un de ces réglages est modifié, un bandeau le signale, et **Tout désactiver** les réinitialise.
 - Ces réglages ne sont pas utilisés tant que le mode développeur est désactivé.
 
+### Adaptateur {#developer-adapters}
+
+- **Mode combiné pour éviter les canaux Wi-Fi** (voir [Combiné](#afh-blend)).
+- **Utiliser le firmware du pilote de l'adaptateur pour les puces Realtek autres que RTL8761B**.
+- **Afficher les appareils qui ne sont pas des adaptateurs Bluetooth** : pour un adaptateur absent de la liste **Adaptateur**.
+- **MediaTek LE Audio** : des expériences pour les adaptateurs MediaTek.
+
 ### Journalisation {#developer-logging}
 
 - La durée de conservation des fichiers journaux (7 jours par défaut).
 - La limite de taille quotidienne (100 Mo par défaut).
 - Une journalisation détaillée permanente : sans limite de 24 heures ou d'1 heure, et active dès le démarrage du cœur.
 - La ligne d'état du flux, toutes les 10 secondes.
+- **Journaliser les premiers paquets** : écrit dans le journal la taille, l'horodatage et les premiers octets de chaque paquet.
 - **Ajouter un marqueur** : écrit une ligne numérotée dans le journal, pour retrouver ce moment plus tard.
 
 Désactiver le mode développeur rétablit les valeurs par défaut.
 
 ### Test avec récepteur pair {#developer-receiver}
 
-Un outil de l'écran **Outils**, disponible quand **Développeur > Fonctionnalités > Test avec récepteur pair** est activé. L'outil diffuse vers le récepteur de mesure sur un autre PC et compare ce qui a été envoyé avec ce qui est arrivé (voir [Test avec récepteur pair](#receiver)).
+Pour utiliser cet outil, activez **Test avec récepteur pair** dans **Outils > Choisir les outils**. L'outil diffuse vers le récepteur de mesure sur un autre PC et compare ce qui a été envoyé avec ce qui est arrivé (voir [Test avec récepteur pair](#receiver)).
 
 ### Puce {#developer-chip}
 
-- Un outil de l'écran **Outils**, disponible quand **Développeur > Fonctionnalités > Outils de la puce et adaptateurs non pris en charge** est activé.
+- Pour utiliser cet outil, activez **Outils de la puce et adaptateurs non pris en charge** dans **Outils > Choisir les outils**.
 - Exécute un script de puce sur un adaptateur sous WinUSB : des requêtes à la puce, saisies ou chargées depuis un fichier.
 - L'outil s'adresse à ceux qui ajoutent la prise en charge d'une puce (voir [Ajouter la prise en charge d'une puce](chip-support#chip-scripts)).
 - Les lignes susceptibles de modifier la puce ne s'exécutent qu'après un clic sur **Les exécuter**.
@@ -126,8 +137,13 @@ Avec le même interrupteur activé, **Adaptateur** propose aussi :
 
 ### Débogage {#developer-debug}
 
-Des expériences, toutes désactivées par défaut. Sous **Clés d'association et Windows** :
+Des expériences, toutes désactivées par défaut.
 
+- **Afficher les services** (voir [Services et clés d'association](#shared-pairing)).
+
+Sous **Clés d'association et Windows** :
+
+- **Afficher les clés d'association** (voir [Clés d'association](#pairing-keys)).
 - **Copier aussi les clés LE dans Windows lors de la restauration du pilote d'origine** : lors de **Restaurer le pilote d'origine**, écrit les clés LE de BlueCaster (Long Term Key, EDIV, Rand, taille de clé, Identity Resolving Key) dans Windows.
   - Cela ne concerne que les appareils dont Windows garde déjà des clés LE pour cet adaptateur.
   - Les anciennes clés de Windows sont sauvegardées dans `pairing\replaced_windows_keys.json`, lisible uniquement par votre utilisateur Windows.
@@ -157,7 +173,7 @@ L’option **Horodatée par la source** se trouve dans les réglages d’aptX Ad
 
 ### Opus (PipeWire) {#opus-pipewire}
 
-- La carte **Opus (PipeWire)** correspond au codec Opus 05 de PipeWire, destiné aux récepteurs PipeWire. La carte ne s'affiche que si **Développeur > Fonctionnalités > Codec Opus (PipeWire)** est activé.
+- La carte **Opus (PipeWire)** correspond au codec Opus 05 de PipeWire, destiné aux récepteurs PipeWire. La carte ne s'affiche que si **Développeur > Flux > Réglages des codecs > Codec Opus (PipeWire)** est activé.
 - BlueCaster n'utilise Opus 05 que si vous le choisissez, quelle que soit la place de sa carte. Si cet interrupteur est désactivé, Opus 05 n'est pas utilisé, même s'il est choisi.
 
 #### Détails sur Opus 05 {#opus-05}
@@ -252,7 +268,7 @@ Si BlueCaster se ferme de manière inattendue, le périphérique reste coupé. R
 
 **Taille max. des paquets média** fixe la quantité maximale de données audio dans chaque paquet Bluetooth, de 679 à 1679 octets. Les appareils audio qui ont besoin d'une autre valeur peuvent ainsi avoir chacun la leur.
 
-- Réglez-la dans **Développeur > Codecs > Réglages des codecs**, un champ par appareil enregistré, ou avec `--max-packet <bytes>` en mode CLI.
+- Réglez-la dans **Développeur > Flux > Réglages des codecs**, un champ par appareil enregistré, ou avec `--max-packet <bytes>` en mode CLI.
 - La limite propre à l'appareil audio (MTU) s'applique toujours elle aussi, et BlueCaster utilise la plus petite des deux.
 - Les modifications s'appliquent à partir de la connexion suivante.
 - La valeur reste enregistrée, mais n'est pas utilisée tant que le mode développeur est désactivé. La valeur par défaut s'applique alors.
@@ -265,7 +281,7 @@ Si BlueCaster se ferme de manière inattendue, le périphérique reste coupé. R
 
 ## Limite de la file d'envoi {#send-queue-limit}
 
-**Développeur > Codecs > Réglages des codecs > Limite de la file d'envoi** fixe la durée pendant laquelle un paquet média peut attendre dans la file d'envoi avant d'être abandonné : de 50 à 2000 ms (vide = 100 ms).
+**Développeur > Flux > Réglages des codecs > Limite de la file d'envoi** fixe la durée pendant laquelle un paquet média peut attendre dans la file d'envoi avant d'être abandonné : de 50 à 2000 ms (vide = 100 ms).
 
 - Cette limite n'ajoute elle-même aucun délai, et sur une bonne liaison, aucun paquet ne s'en approche. La limite ne réduit pas le délai sur une bonne liaison (voir [Latence](usage#latency)).
 - La limite ne compte que lorsque la radio se bloque. Une limite plus courte échange alors une coupure dans le son contre moins de délai ensuite.
@@ -340,7 +356,7 @@ En mode développeur, la fiche de l'appareil affiche aussi **Fabricant indiqué*
 
 ### Combiné {#afh-blend}
 
-Avec **Développeur > Fonctionnalités > Mode combiné pour éviter les canaux Wi-Fi** activé, **Éviter les canaux Wi-Fi** propose aussi **Combiné**, avec **Légère**, **Moyenne** ou **Forte**. Combiné évite ce qu'Auto évite, plus les canaux Bluetooth où deux indices signalent des interférences :
+Avec **Développeur > Adaptateur > Mode combiné pour éviter les canaux Wi-Fi** activé, **Éviter les canaux Wi-Fi** propose aussi **Combiné**, avec **Légère**, **Moyenne** ou **Forte**. Combiné évite ce qu'Auto évite, plus les canaux Bluetooth où deux indices signalent des interférences :
 
 - Les réseaux Wi-Fi captés à moins de 11 MHz, pris en compte à partir de -90 dBm, et pleinement à -50 dBm.
 - La fréquence à laquelle l'adaptateur lui-même a écarté le canal dans ses cartes de canaux récentes.
@@ -399,7 +415,7 @@ La vue de qualité de liaison montre ce que BlueCaster envoie. Pour voir ce qui 
 
 Inutile de quitter quoi que ce soit au préalable : la fenêtre utilise le BlueCaster en cours d'exécution.
 
-1. Activez **Développeur > Fonctionnalités > Test avec récepteur pair**, puis ouvrez **Outils > Test avec récepteur pair**.
+1. Ouvrez **Outils > Choisir les outils** et activez **Test avec récepteur pair**, puis ouvrez **Outils > Test avec récepteur pair**.
 2. Laissez **Récepteur** vide pour trouver le récepteur sur le réseau local, ou saisissez son adresse. **Connecter** se connecte à ses statistiques.
 3. Choisissez le codec, ses réglages et la source (**Signal de test** ou **Audio système**). Si nécessaire, réglez le MTU L2CAP et le tampon de lecture que propose le récepteur.
 4. Cliquez sur **Démarrer**. Le test vérifie chaque étape et affiche ce que ce PC a envoyé à côté de ce que le récepteur a compté.
@@ -420,14 +436,14 @@ Remarques :
 
 ## Services et clés d'association {#shared-pairing}
 
-Avec **Développeur > Fonctionnalités > Afficher les services** activé, un appareil enregistré a une étiquette **Services** dans **Périphériques audio**.
+Avec **Développeur > Débogage > Afficher les services** activé, un appareil enregistré a une étiquette **Services** dans **Périphériques audio**.
 
 - Pour une entrée LE Audio, l'étiquette liste les services GATT que l'appareil avait à sa dernière connexion, sans clés.
 - Pour un appareil classique, l'étiquette affiche les clés d'association (si **Afficher les clés d'association** est activé) et la liste des services.
 
 ### Clés d'association {#pairing-keys}
 
-Avec **Développeur > Fonctionnalités > Afficher les clés d'association** activé, la section **Clés d'association** vient en premier, repliée jusqu'à ce que vous cliquiez dessus. C'est un tableau **Nom** / **Valeur**, comme les services :
+Avec **Développeur > Débogage > Afficher les clés d'association** activé, la section **Clés d'association** vient en premier, repliée jusqu'à ce que vous cliquiez dessus. C'est un tableau **Nom** / **Valeur**, comme les services :
 
 | Nom | Valeur |
 |:-----|:------|

@@ -365,7 +365,7 @@ Manche Ohrhörer bieten einen Codec oder eine Bitrate erst an, nachdem die App d
 | **Huawei / Honor** | Ein Profil LDAC verlangt und die Ohrhörer LDAC nicht aufführen. Nie bei Automatisch | Schaltet den Modus „Klangqualität zuerst“ der Ohrhörer ein und verbindet sich neu. Erscheint LDAC danach immer noch nicht, schaltet das Modul den Modus bei Ohrhörern, bei denen er vorher aus war, wieder aus |
 | **OPPO** | LHDC V5 streamt (gewählt oder durch Automatisch) | Fordert einmal Hi-Res an und verbindet sich einmal neu, um zu lesen, was die Ohrhörer danach aufführen. Das Ergebnis wird bei den Codecs des Geräts (`device_codecs.json`) gespeichert, bis `device.forget_codecs` es löscht |
 
-Auf der Registerkarte Hersteller im Entwicklermodus legen Sie fest, wann jedes Modul läuft (Automatisch, Immer, Nie). Dort finden Sie auch die eigenen Optionen des Herstellers.
+Unter Entwickler > Stream > Hersteller legen Sie fest, wann jedes Modul läuft (Automatisch, Immer, Nie). Dort finden Sie auch die eigenen Optionen des Herstellers.
 
 ### Kopplungen (`link_keys`, `win-sys::bt_keys`)
 

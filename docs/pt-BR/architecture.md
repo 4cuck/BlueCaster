@@ -365,7 +365,7 @@ Alguns fones de ouvido só oferecem um codec ou uma taxa de bits depois que o ap
 | **Huawei / Honor** | Um perfil solicita LDAC e os fones não o informam. Nunca no Automático | Ativa o modo "qualidade de som em primeiro lugar" dos fones e conecta novamente. Se o LDAC ainda não aparecer, o módulo desativa o modo outra vez nos fones em que o modo estava desativado |
 | **OPPO** | Há uma transmissão com LHDC V5 (escolhido ou pelo Automático) | Solicita Hi-Res aos fones uma vez e reconecta uma vez para ler o que eles passam a informar. O resultado é registrado com os codecs do dispositivo (`device_codecs.json`) até que `device.forget_codecs` o apague |
 
-A guia Fabricantes do modo de desenvolvedor define quando cada módulo é executado (Automático, Sempre, Nunca) e oferece as opções próprias do fabricante.
+Desenvolvedor > Transmissão > Fabricantes define quando cada módulo é executado (Automático, Sempre, Nunca) e oferece as opções próprias do fabricante.
 
 ### Pareamentos (`link_keys`, `win-sys::bt_keys`) {#pairings-link_keys-win-sysbt_keys}
 

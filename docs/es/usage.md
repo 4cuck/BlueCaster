@@ -316,7 +316,7 @@ Adaptador muestra sus adaptadores Bluetooth USB y configura su controlador y su 
 
 #### Adaptadores que BlueCaster no puede usar {#unsupported-adapters}
 
-Un adaptador que BlueCaster no puede usar (algunos modelos de MediaTek y Qualcomm) conserva su controlador. Sus botones de WinUSB y de firmware aparecen desactivados. Con **Desarrollador > Funciones > Herramientas del chip y adaptadores no compatibles** activado, puede asignarle WinUSB de todos modos y leer los datos del chip para un informe (consulte [Chip](advanced#developer-chip)).
+Un adaptador que BlueCaster no puede usar (algunos modelos de MediaTek y Qualcomm) conserva su controlador. Sus botones de WinUSB y de firmware aparecen desactivados. Con **Herramientas del chip y adaptadores no compatibles** activado en **Herramientas > Elegir herramientas**, puede asignarle WinUSB de todos modos y leer los datos del chip para un informe (consulte [Chip](advanced#developer-chip)).
 
 #### Bluetooth y Wi-Fi {#adapter-bluetooth-wifi}
 

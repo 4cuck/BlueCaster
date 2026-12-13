@@ -25,23 +25,25 @@ Herramientas para probar dispositivos, ajustar el enlace y comprobar lo que env�
 
 **Configuración > Modo de desarrollador** se aplica sin reiniciar. El modo de desarrollador añade:
 
-- la pantalla [Desarrollador](#developer)
+- las pantallas [Desarrollador](#developer) y **Herramientas**
 - la **Estructura de las tramas** de SBC en los ajustes del códec (consulte [Opciones de códec](#developer-codec-options))
 - más detalles en el registro
 
-Estos elementos necesitan además su interruptor activado en **Desarrollador > Funciones**:
+Estos elementos necesitan además su propio interruptor:
 
-- el códec **Opus (PipeWire)**: **Códec Opus (PipeWire)**
-- la etiqueta **Servicios** de **Dispositivos de audio** y sus claves de emparejamiento: **Mostrar servicios** y **Mostrar claves de emparejamiento** (consulte [Servicios y claves de emparejamiento](#shared-pairing))
-- **Leer datos del chip** en **Adaptador**: **Herramientas del chip y adaptadores no compatibles** (consulte [Chip](#developer-chip))
+- el códec **Opus (PipeWire)**: **Códec Opus (PipeWire)** en **Desarrollador > Transmisión > Ajustes de códec**
+- la etiqueta **Servicios** de **Dispositivos de audio** y sus claves de emparejamiento: **Mostrar servicios** y **Mostrar claves de emparejamiento** en **Desarrollador > Depuración** (consulte [Servicios y claves de emparejamiento](#shared-pairing))
+- **Leer datos del chip** en **Adaptador**: **Herramientas del chip y adaptadores no compatibles** en **Herramientas > Elegir herramientas** (consulte [Chip](#developer-chip))
 
 ## Desarrollador {#developer}
 
-La pantalla **Desarrollador** sirve para probar dispositivos y resolver problemas. Algunos de sus ajustes solo funcionan con ciertos dispositivos. La pantalla tiene cuatro pestañas: **Funciones**, **Códecs**, **Registro** y **Depuración**. Las herramientas que active en **Funciones** aparecen en la pantalla **Herramientas**.
+La pantalla **Desarrollador** sirve para probar dispositivos y resolver problemas. Algunos de sus ajustes solo funcionan con ciertos dispositivos. La pantalla tiene cinco pestañas: **Funciones**, **Transmisión**, **Adaptador**, **Registro** y **Depuración**.
+
+En el modo de desarrollador, el menú muestra además la pantalla **Herramientas**. Las herramientas que ofrece se eligen en **Herramientas > Elegir herramientas**.
 
 ### Funciones {#developer-app-settings}
 
-**Funciones** activa o desactiva cada función de desarrollador. Una función desactivada queda oculta y no se usa.
+La pestaña **Funciones** agrupa sus interruptores en **Audio**, **Visualización** y **Actualizaciones**. Una función desactivada queda oculta y no se usa.
 
 | Ajuste | Qué hace | Predeterminado |
 |:-------|:---------|:---------------|
@@ -50,13 +52,14 @@ La pantalla **Desarrollador** sirve para probar dispositivos y resolver problema
 | **Ocultar el aviso de dispositivos de audio virtuales** | Quita el aviso de que falta un cable de VB-Audio (consulte [Cables virtuales](usage#virtual-cables)) | Desactivado |
 | **Incluir versiones alfa al buscar actualizaciones** | Ofrece también versiones alfa: compilaciones entre dos betas, por ejemplo con compatibilidad con chips nuevos, que salen más a menudo y se prueban menos | Activado en las versiones alfa |
 
-Los demás interruptores activan funciones que se describen en esta página: Crossfeed, Combinado, Opus (PipeWire), los servicios y las claves de emparejamiento, las herramientas del chip y cada herramienta de la pantalla **Herramientas**.
+La pestaña también incluye **Crossfeed** (consulte [Crossfeed](#crossfeed)) y **Mostrar el nivel de batería en el icono de la bandeja** (consulte [Bandeja y panel desplegable](usage#tray)).
 
 ### Ajustes de códec {#developer-codec-settings}
 
-En la pestaña **Códecs**, en **Ajustes de códec**:
+En la pestaña **Transmisión**, en **Ajustes de códec**:
 
-- Interruptores para averiguar por qué un dispositivo no suena: bit marcador RTP, registro de los primeros paquetes multimedia, configuración de AAC y opciones del codificador.
+- **Códec Opus (PipeWire)**: añade la tarjeta **Opus (PipeWire)** a **Códecs** (consulte [Opus (PipeWire)](#opus-pipewire)).
+- Interruptores para averiguar por qué un dispositivo no suena: bit marcador RTP, configuración de AAC y opciones del codificador.
 - El **Tamaño máx. de paquete multimedia** de cada dispositivo guardado (consulte [Tamaño máximo del paquete multimedia](#max-packet)).
 - **Usar los ajustes de cada códec al elegir el códec automáticamente**: con la selección automática activada, el **…** de una tarjeta de códec se abre sin desactivarla. El códec que elige la selección automática se conecta entonces con esos ajustes en lugar de los predeterminados.
 - **Igualar la frecuencia y la profundidad de bits a la salida del PC**: una frecuencia de muestreo o profundidad de bits en Automático sigue el formato del dispositivo de salida en la configuración de sonido de Windows, en lugar de usar 48 kHz.
@@ -79,7 +82,7 @@ Todos estos ajustes están desactivados de forma predeterminada y se aplican al 
 
 ### Fabricantes {#developer-vendors}
 
-En la pestaña **Códecs**, **Fabricantes** define si BlueCaster usa los protocolos propios de los auriculares: Huawei para LDAC y baja latencia, OPPO para Hi-Res, vivo para LE Audio y AirPods para la batería y el control de ruido (consulte [Códecs](usage#codecs)).
+En la pestaña **Transmisión**, **Fabricantes** define si BlueCaster usa los protocolos propios de los auriculares: Huawei para LDAC y baja latencia, OPPO para Hi-Res, vivo para LE Audio y AirPods para la batería y el control de ruido (consulte [Códecs](usage#codecs)).
 
 - Cada fabricante tiene **Protocolo del fabricante**:
   - **Automático** (el valor predeterminado): auriculares que indican ese fabricante, sea cual sea su nombre
@@ -97,23 +100,31 @@ En la pestaña **Códecs**, **Fabricantes** define si BlueCaster usa los protoco
 - Los cambios se aplican al iniciarse la siguiente transmisión. Mientras haya algún ajuste cambiado, un aviso lo indica, y **Desactivar todo** los restablece.
 - Estos ajustes no se usan mientras el modo de desarrollador está desactivado.
 
+### Adaptador {#developer-adapters}
+
+- **Modo combinado para evitar canales Wi-Fi** (consulte [Combinado](#afh-blend)).
+- **Cargar el firmware desde el controlador del adaptador en chips Realtek que no sean RTL8761B**.
+- **Mostrar dispositivos que no sean adaptadores Bluetooth**: para un adaptador que no aparece en la lista de **Adaptador**.
+- **MediaTek LE Audio**: experimentos para adaptadores MediaTek.
+
 ### Registro {#developer-logging}
 
 - Cuánto tiempo se conservan los archivos de registro (7 días de forma predeterminada).
 - El límite de tamaño diario (100 MB de forma predeterminada).
 - Un registro detallado permanente: sin el límite de 24 horas o 1 hora, y activo desde que se inicia el núcleo.
 - La línea de estado de la transmisión, cada 10 segundos.
+- **Registrar los primeros paquetes**: escribe en el registro el tamaño, la marca de tiempo y los primeros bytes de cada paquete.
 - **Añadir marcador**: escribe una línea numerada en el registro para que pueda encontrar ese momento más tarde.
 
 Al desactivar el modo de desarrollador se restablecen los valores predeterminados.
 
 ### Prueba con receptor par {#developer-receiver}
 
-Es una herramienta de la pantalla **Herramientas** y aparece con **Desarrollador > Funciones > Prueba con receptor par** activado. La herramienta transmite al receptor de medición de otro PC y compara lo que se envió con lo que llegó (consulte [Prueba con receptor par](#receiver)).
+Para usar esta herramienta, active **Prueba con receptor par** en **Herramientas > Elegir herramientas**. La herramienta transmite al receptor de medición de otro PC y compara lo que se envió con lo que llegó (consulte [Prueba con receptor par](#receiver)).
 
 ### Chip {#developer-chip}
 
-- Es una herramienta de la pantalla **Herramientas** y aparece con **Desarrollador > Funciones > Herramientas del chip y adaptadores no compatibles** activado.
+- Para usar esta herramienta, active **Herramientas del chip y adaptadores no compatibles** en **Herramientas > Elegir herramientas**.
 - Ejecuta un script de chip en un adaptador con WinUSB: solicitudes al chip, escritas o cargadas desde un archivo.
 - La herramienta es para quien quiera añadir compatibilidad con un chip (consulte [Añadir compatibilidad con chips](chip-support#chip-scripts)).
 - Las líneas que pueden cambiar el chip solo se ejecutan después de hacer clic en **Permitir ejecutarlas**.
@@ -126,8 +137,13 @@ Con el mismo interruptor activado, **Adaptador** ofrece también:
 
 ### Depuración {#developer-debug}
 
-Experimentos, todos desactivados de forma predeterminada. En **Claves de emparejamiento y Windows**:
+Experimentos, todos desactivados de forma predeterminada.
 
+- **Mostrar servicios** (consulte [Servicios y claves de emparejamiento](#shared-pairing)).
+
+En **Claves de emparejamiento y Windows**:
+
+- **Mostrar claves de emparejamiento** (consulte [Claves de emparejamiento](#pairing-keys)).
 - **Copiar también las claves LE a Windows al restaurar el controlador original**: al hacer clic en **Restaurar el controlador original**, escribe en Windows las claves LE de BlueCaster (Long Term Key, EDIV, Rand, tamaño de clave, Identity Resolving Key).
   - Solo para los dispositivos de los que Windows ya guarda claves LE en ese adaptador.
   - Las claves antiguas de Windows se guardan en `pairing\replaced_windows_keys.json`, que solo puede leer su usuario de Windows.
@@ -157,7 +173,7 @@ El interruptor **Temporizado por la fuente** está en los ajustes de aptX Adapti
 
 ### Opus (PipeWire) {#opus-pipewire}
 
-- La tarjeta **Opus (PipeWire)** es el códec Opus 05 de PipeWire, para receptores PipeWire. La tarjeta solo aparece con **Desarrollador > Funciones > Códec Opus (PipeWire)** activado.
+- La tarjeta **Opus (PipeWire)** es el códec Opus 05 de PipeWire, para receptores PipeWire. La tarjeta solo aparece con **Desarrollador > Transmisión > Ajustes de códec > Códec Opus (PipeWire)** activado.
 - BlueCaster solo usa Opus 05 si lo elige, esté donde esté su tarjeta. Con ese interruptor desactivado, Opus 05 no se usa aunque esté elegido.
 
 #### Detalles de Opus 05 {#opus-05}
@@ -252,7 +268,7 @@ Si BlueCaster se cierra de forma inesperada, el dispositivo queda silenciado. Qu
 
 **Tamaño máx. de paquete multimedia** fija el límite de datos de audio de cada paquete Bluetooth, de 679 a 1679 bytes. Los dispositivos de audio que necesitan otro valor pueden tener cada uno el suyo.
 
-- Se ajusta en **Desarrollador > Códecs > Ajustes de códec**, con un campo por dispositivo guardado, o con `--max-packet <bytes>` en el modo CLI.
+- Se ajusta en **Desarrollador > Transmisión > Ajustes de códec**, con un campo por dispositivo guardado, o con `--max-packet <bytes>` en el modo CLI.
 - El límite propio del dispositivo de audio (MTU) también se aplica siempre, y BlueCaster usa el menor de los dos.
 - Los cambios se aplican a partir de la siguiente conexión.
 - El valor queda guardado, pero no se usa mientras el modo de desarrollador está desactivado. En ese caso se aplica el valor predeterminado.
@@ -265,7 +281,7 @@ Si BlueCaster se cierra de forma inesperada, el dispositivo queda silenciado. Qu
 
 ## Límite de la cola de envío {#send-queue-limit}
 
-**Desarrollador > Códecs > Ajustes de códec > Límite de la cola de envío** define cuánto tiempo puede esperar un paquete multimedia en la cola de envío antes de descartarse: de 50 a 2000 ms (vacío = 100 ms).
+**Desarrollador > Transmisión > Ajustes de códec > Límite de la cola de envío** define cuánto tiempo puede esperar un paquete multimedia en la cola de envío antes de descartarse: de 50 a 2000 ms (vacío = 100 ms).
 
 - El límite no añade retardo por sí mismo, y con un buen enlace ningún paquete se acerca a él. Tampoco reduce el retardo con un buen enlace (consulte [Latencia](usage#latency)).
 - El límite solo importa cuando la radio se detiene. Entonces, un límite más corto cambia un corte en el sonido por menos retardo después.
@@ -340,7 +356,7 @@ En el modo de desarrollador, la tarjeta del dispositivo también muestra **Fabri
 
 ### Combinado {#afh-blend}
 
-Con **Desarrollador > Funciones > Modo combinado para evitar canales Wi-Fi** activado, **Evitar canales Wi-Fi** ofrece además **Combinado**, con **Suave**, **Medio** o **Estricto**. Combinado evita lo mismo que Automático y, además, los canales Bluetooth en los que dos señales indican interferencias:
+Con **Desarrollador > Adaptador > Modo combinado para evitar canales Wi-Fi** activado, **Evitar canales Wi-Fi** ofrece además **Combinado**, con **Suave**, **Medio** o **Estricto**. Combinado evita lo mismo que Automático y, además, los canales Bluetooth en los que dos señales indican interferencias:
 
 - Las redes Wi-Fi que se detectan a menos de 11 MHz. Cuentan a partir de -90 dBm, y por completo a -50 dBm.
 - La frecuencia con la que el propio adaptador ha dejado fuera el canal en sus mapas de canales recientes.
@@ -399,7 +415,7 @@ La vista de calidad del enlace muestra lo que envía BlueCaster. Para ver lo que
 
 No hace falta cerrar nada antes: la ventana usa el BlueCaster que ya está en ejecución.
 
-1. Active **Desarrollador > Funciones > Prueba con receptor par** y, después, abra **Herramientas > Prueba con receptor par**.
+1. Abra **Herramientas > Elegir herramientas** y active **Prueba con receptor par**. Después, abra **Herramientas > Prueba con receptor par**.
 2. Deje **Receptor** vacío para buscar el receptor en la red local, o escriba su dirección. **Conectar** se conecta a sus estadísticas.
 3. Elija el códec, sus ajustes y la fuente (**Tono de prueba** o **Audio del sistema**). Si hace falta, ajuste la MTU de L2CAP y el búfer de reproducción que ofrece el receptor.
 4. Haga clic en **Iniciar**. La prueba comprueba cada paso y muestra lo que envió este PC junto a lo que contó el receptor.
@@ -420,14 +436,14 @@ Notas:
 
 ## Servicios y claves de emparejamiento {#shared-pairing}
 
-Con **Desarrollador > Funciones > Mostrar servicios** activado, un dispositivo guardado tiene una etiqueta **Servicios** en **Dispositivos de audio**.
+Con **Desarrollador > Depuración > Mostrar servicios** activado, un dispositivo guardado tiene una etiqueta **Servicios** en **Dispositivos de audio**.
 
 - En una entrada LE Audio, la etiqueta muestra los servicios GATT que tenía el dispositivo en su última conexión, sin claves.
 - En un dispositivo clásico, la etiqueta abre las claves de emparejamiento (con **Mostrar claves de emparejamiento** activado) y la lista de servicios.
 
 ### Claves de emparejamiento {#pairing-keys}
 
-Con **Desarrollador > Funciones > Mostrar claves de emparejamiento** activado, la sección **Claves de emparejamiento** aparece primero, plegada hasta que haga clic en ella. Es una tabla de **Nombre** / **Valor** como la de los servicios:
+Con **Desarrollador > Depuración > Mostrar claves de emparejamiento** activado, la sección **Claves de emparejamiento** aparece primero, plegada hasta que haga clic en ella. Es una tabla de **Nombre** / **Valor** como la de los servicios:
 
 | Nombre | Valor |
 |:-------|:------|

@@ -316,7 +316,7 @@ BlueCaster 也會持續記錄部分資料，即使問題只發生過一次，事
 
 #### BlueCaster 無法使用的介面卡 {#unsupported-adapters}
 
-BlueCaster 無法使用的介面卡（部分 MediaTek 與 Qualcomm 型號）會保留原本的驅動程式，其 WinUSB 與韌體按鈕也會停用。開啟 **開發者 > 功能 > 晶片工具與不支援的介面卡** 後，仍可為其指派 WinUSB，並讀取晶片的詳細資訊以便回報（請參閱 [晶片](advanced#developer-chip)）。
+BlueCaster 無法使用的介面卡（部分 MediaTek 與 Qualcomm 型號）會保留原本的驅動程式，其 WinUSB 與韌體按鈕也會停用。在 **工具 > 選擇工具** 中開啟 **晶片工具與不支援的介面卡** 後，仍可為其指派 WinUSB，並讀取晶片的詳細資訊以便回報（請參閱 [晶片](advanced#developer-chip)）。
 
 #### 藍牙與 Wi-Fi {#adapter-bluetooth-wifi}
 

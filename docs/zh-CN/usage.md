@@ -316,7 +316,7 @@ BlueCaster 还会持续记录一些数据，这样即使问题只发生过一次
 
 #### BlueCaster 无法使用的适配器 {#unsupported-adapters}
 
-BlueCaster 无法使用的适配器（部分 MediaTek 和 Qualcomm 型号）会保留其驱动程序，其 WinUSB 和固件按钮处于禁用状态。开启**开发者 > 功能 > 芯片工具和不支持的适配器**后，仍可以为其分配 WinUSB，并读取芯片信息用于报告（请参阅[芯片](advanced#developer-chip)）。
+BlueCaster 无法使用的适配器（部分 MediaTek 和 Qualcomm 型号）会保留其驱动程序，其 WinUSB 和固件按钮处于禁用状态。在**工具 > 选择工具**中开启**芯片工具和不支持的适配器**后，仍可以为其分配 WinUSB，并读取芯片信息用于报告（请参阅[芯片](advanced#developer-chip)）。
 
 #### 蓝牙与 Wi-Fi {#adapter-bluetooth-wifi}
 
