@@ -42,7 +42,7 @@ Home shows a card for each saved audio device, with its state and battery. The c
     - **Noise control**: each click switches to the next mode your model supports (**Off**, **Noise cancellation**, **Transparency**, **Adaptive**), like the button on the earbuds.
     - **Multipoint connection** (connect to two devices at once): turns the setting on or off. Some earbuds restart when this setting changes. The stream then reconnects automatically. The same switch is in **More settings** on Audio Devices.
   - The earbuds' own equalizer is in the [Equalizer](#equalizer) dialog.
-  - Supported makers: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme and TOZO. The details shown depend on what each model reports.
+  - Supported makers: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, and newer OnePlus and OPPO models. The details shown depend on what each model reports.
   - BlueCaster doesn't recognize SoundPEATS, Moondrop, 1MORE or TOZO earbuds automatically. Set the maker to **Always** under [Vendors](advanced#developer-vendors), then reconnect the earbuds.
   - When another app on this PC controls the earbuds through BlueCaster, these settings show the values set in that app. To change them, use that app. BlueCaster takes over again when that app closes.
 - **Errors** show their cause and, where one exists, a button that fixes the problem (**Replace with WinUSB driver**, **Restart Bluetooth**, **Try again**, ...).

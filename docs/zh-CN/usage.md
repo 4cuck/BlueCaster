@@ -43,7 +43,7 @@ nav_order: 2
     - **噪声控制**：每次点击都会切换到你的型号支持的下一个模式（**关闭**、**降噪**、**通透模式**、**自适应**），与耳塞上的按键作用相同。
     - **多点连接**（同时连接两台设备）：点击即可开启或关闭此设置。部分耳塞在更改此设置后会重启。之后串流会自动重新连接。“音频设备”页面的**其他设置**中也有同一开关。
   - 耳塞自带的均衡器位于[均衡器](#equalizer)对话框中。
-  - 支持的厂商：Apple（AirPods）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、UGREEN、EarFun、SoundPEATS、Moondrop、realme 和 TOZO。显示哪些信息取决于各型号报告的内容。
+  - 支持的厂商：Apple（AirPods）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、UGREEN、EarFun、SoundPEATS、Moondrop、realme、TOZO，以及 OnePlus 和 OPPO 的较新型号。显示哪些信息取决于各型号报告的内容。
   - BlueCaster 无法自动识别 SoundPEATS、Moondrop、1MORE 和 TOZO 耳塞。请在[厂商](advanced#developer-vendors)中将该厂商设为**始终**，然后重新连接耳塞。
   - 当这台电脑上的其他应用通过 BlueCaster 控制耳塞时，这些设置显示该应用中设置的值。要更改这些设置，请使用该应用。该应用关闭后，BlueCaster 会重新接管控制。
 - **错误**：显示原因；如果有解决办法，还会显示相应的按钮（**替换为 WinUSB 驱动程序**、**重启蓝牙**、**重试**等）。

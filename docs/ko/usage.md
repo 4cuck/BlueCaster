@@ -43,7 +43,7 @@ nav_order: 2
     - **소음 제어**: 클릭할 때마다 사용 중인 모델이 지원하는 다음 모드로 바뀝니다(**끔**, **소음 차단**, **주변음 허용**, **적응형**). 이어폰의 버튼과 같은 방식입니다.
     - **멀티포인트 연결**(기기 2대 동시 연결): 클릭하면 설정이 켜지거나 꺼집니다. 일부 이어폰은 이 설정을 바꾸면 다시 시작됩니다. 그 후 스트리밍은 자동으로 다시 연결됩니다. 같은 스위치가 오디오 장치 화면의 **기타 설정**에도 있습니다.
   - 이어폰 자체의 이퀄라이저는 [이퀄라이저](#equalizer) 대화 상자에서 설정합니다.
-  - 지원 제조사: Apple(AirPods), Sony, Samsung, Google(Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO. 표시되는 정보는 각 모델이 보고하는 내용에 따라 다릅니다.
+  - 지원 제조사: Apple(AirPods), Sony, Samsung, Google(Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, OnePlus와 OPPO의 최신 모델. 표시되는 정보는 각 모델이 보고하는 내용에 따라 다릅니다.
   - SoundPEATS, Moondrop, 1MORE, TOZO 이어폰은 자동으로 인식되지 않습니다. [제조사](advanced#developer-vendors)에서 해당 제조사를 **항상**으로 설정한 다음 이어폰을 다시 연결하세요.
   - 이 PC의 다른 앱이 BlueCaster를 통해 이어폰을 제어하는 동안에는 이 설정들에 그 앱에서 설정한 값이 표시됩니다. 설정을 바꾸려면 그 앱을 사용하세요. 그 앱이 종료되면 BlueCaster가 다시 제어합니다.
 - **오류**에는 원인이 표시되고, 해결 방법이 있으면 문제를 해결하는 버튼(**WinUSB 드라이버로 교체**, **Bluetooth 다시 시작**, **다시 시도** 등)도 표시됩니다.
