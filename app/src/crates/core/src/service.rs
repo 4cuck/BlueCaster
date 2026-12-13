@@ -819,8 +819,14 @@ pub(crate) struct Inner {
     scanning: AtomicBool,
     /// The LE Audio stream being sent (le_stream)
     le_stream: Mutex<Option<crate::le_stream::LeStreamDetails>>,
-    /// The AirPods control channel of the stream, while it runs
-    apple: Mutex<Option<crate::vendor::apple::Session>>,
+    /// The control channel of earbuds with noise control (AirPods, or a
+    /// vendor's [`crate::vendor::control::Control`]), while their stream runs
+    earbuds: Mutex<Option<Box<dyn crate::vendor::control::Earbuds>>>,
+    /// Earbuds another app (an IPC client's rfcomm.open) opened an RFCOMM
+    /// channel to during their stream: BlueCaster's own control channel
+    /// stays closed until that stream ends, so the two never talk to the
+    /// earbuds' control service at once
+    external_control: Mutex<Option<[u8; 6]>>,
     /// Huawei earbuds that report low latency, while their stream runs:
     /// the stack and their address, for a change from Home
     huawei: Mutex<Option<(Arc<BtHost>, [u8; 6])>>,
@@ -2096,12 +2102,58 @@ impl Inner {
     /// running one ends first)
     pub fn start_apple(&self, host: Arc<BtHost>, device: [u8; 6]) {
         let session = crate::vendor::apple::Session::start(host, device, self.event_sender());
-        *self.apple.lock().unwrap_or_else(|e| e.into_inner()) = session;
+        *self.earbuds.lock().unwrap_or_else(|e| e.into_inner()) =
+            session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>);
     }
 
-    /// Ends the AirPods control channel, if one runs
-    pub fn stop_apple(&self) {
-        self.apple.lock().unwrap_or_else(|e| e.into_inner()).take();
+    /// Opens a vendor's control channel of the stream to `device` (a
+    /// running one ends first)
+    pub fn start_earbuds_control(
+        &self,
+        control: &'static crate::vendor::control::Control,
+        host: Arc<BtHost>,
+        device: [u8; 6],
+    ) {
+        if *self.external_control.lock().unwrap_or_else(|e| e.into_inner()) == Some(device) {
+            tracing::info!("earbuds control: another app uses their control service, left to it");
+            return;
+        }
+        let session = crate::vendor::control::Session::start(control, host, device, self.event_sender());
+        let old = std::mem::replace(
+            &mut *self.earbuds.lock().unwrap_or_else(|e| e.into_inner()),
+            session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>),
+        );
+        drop(old);
+    }
+
+    /// Ends the earbuds' control channel, if one runs
+    pub fn stop_earbuds(&self) {
+        let old = self.earbuds.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(old);
+    }
+
+    /// The stream to the earbuds ended: their control channel closes, and
+    /// the next stream may open it again
+    pub fn end_earbuds(&self) {
+        self.stop_earbuds();
+        self.external_control.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    /// Another app opens an RFCOMM channel to `device`: BlueCaster's own
+    /// control channel to it closes first (it may be the same service, which
+    /// takes one client), and stays closed for the rest of the stream
+    pub fn yield_earbuds_control(&self, device: [u8; 6]) {
+        let first = self.external_control.lock().unwrap_or_else(|e| e.into_inner()).replace(device) != Some(device);
+        let old = {
+            let mut earbuds = self.earbuds.lock().unwrap_or_else(|e| e.into_inner());
+            if earbuds.as_ref().is_some_and(|e| e.rfcomm()) { earbuds.take() } else { None }
+        };
+        if old.is_some() {
+            tracing::info!("earbuds control: another app opens a channel to the earbuds, closing ours");
+        } else if first {
+            tracing::info!("earbuds control: another app opens a channel to the earbuds, ours stays closed");
+        }
+        drop(old);
     }
 
     /// Huawei earbuds of the stream report low latency `on`: Home shows it,
@@ -2436,7 +2488,8 @@ impl Service {
             broadcast_adapter: Mutex::new(String::new()),
             scanning: AtomicBool::new(false),
             le_stream: Mutex::new(None),
-            apple: Mutex::new(None),
+            earbuds: Mutex::new(None),
+            external_control: Mutex::new(None),
             huawei: Mutex::new(None),
             sink: Default::default(),
             multi_out: Default::default(),
@@ -2701,13 +2754,19 @@ impl Service {
     /// Asks the connected earbuds for a listening mode; false: none
     /// connected, or not a mode they offer
     pub fn set_noise_control(&self, mode: ipc::NoiseMode) -> bool {
-        self.inner.apple.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.set_noise(mode))
+        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.set_noise(mode))
+    }
+
+    /// An IPC client opens an RFCOMM channel to `device` (rfcomm.open):
+    /// BlueCaster's own control channel to it closes first
+    pub fn yield_earbuds_control(&self, device: [u8; 6]) {
+        self.inner.yield_earbuds_control(device);
     }
 
     /// Asks the connected earbuds for their next listening mode (a shortcut
     /// key); None: no earbuds with noise control connected
     pub fn cycle_noise_control(&self) -> Option<ipc::NoiseMode> {
-        self.inner.apple.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.cycle_noise())
+        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.cycle_noise())
     }
 
     /// Sets the connected Huawei earbuds' low latency; Home shows what they

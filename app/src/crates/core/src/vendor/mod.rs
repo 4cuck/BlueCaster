@@ -13,11 +13,16 @@
 //! its module and its entry here are all it needs, the stream asks for the
 //! codec through it ([`crate::stream`]). [`APP_HINTS`] lists the makers whose
 //! app may hide a codec, for the hint shown when one falls back.
+//!
+//! A maker whose earbuds have noise control over their own control service
+//! adds a [`control::Control`]: the stream keeps that channel open while it
+//! runs, and Home, the tray and the shortcut keys set the mode through it.
 
 pub mod apple;
 pub mod audio_technica;
 pub mod cambridge;
 mod channel;
+pub mod control;
 pub mod earfun;
 pub mod edifier;
 pub mod fiio;
@@ -39,6 +44,8 @@ use std::sync::RwLock;
 use bt_host::{BtHost, DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB};
 use codec::CodecKind;
 use serde::{Deserialize, Serialize};
+
+pub use channel::Place;
 
 /// What a maker's codec switch did ([`CodecSwitch::ask`])
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +94,9 @@ pub struct Vendor {
     /// Its setting that makes the headphones offer a codec, asked for by
     /// any stream that wants one of its codecs
     pub switch: Option<CodecSwitch>,
+    /// Its earbuds' noise control (and batteries), kept open while a stream
+    /// to them runs
+    pub control: Option<control::Control>,
     /// Its protocol was not tried with real headphones: used only while
     /// developer mode is on
     pub untested: bool,
@@ -124,6 +134,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: None,
+        control: None,
         untested: false,
     },
     // Huawei, and Honor (the same protocol)
@@ -135,6 +146,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: None,
+        control: None,
         untested: false,
     },
     Vendor {
@@ -153,6 +165,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[OPPO_EVERY_CONNECTION],
         switch: None,
+        control: None,
         untested: false,
     },
     // vivo, and iQOO (the same protocol)
@@ -166,6 +179,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[VIVO_EVERY_CONNECTION],
         switch: None,
+        control: None,
         untested: false,
     },
     // Sony: LDAC with the connection mode that favours sound quality. Their
@@ -179,6 +193,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[],
         switch: Some(sony::SWITCH),
+        control: None,
         untested: true,
     },
     // Nothing, and CMF: LDAC or LHDC V5 with the app's hi-res codec setting
@@ -190,6 +205,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[],
         switch: Some(nothing::SWITCH),
+        control: None,
         untested: true,
     },
     // Anker's Soundcore: LDAC turned on as in their app. The service's last
@@ -202,6 +218,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[],
         switch: Some(soundcore::SWITCH),
+        control: None,
         untested: true,
     },
     // EarFun: LDAC or the aptX family, as their codec setting chooses. Their
@@ -215,6 +232,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(earfun::SWITCH),
+        control: None,
         untested: true,
     },
     // Panasonic's Technics: LDAC with the connection mode that includes it.
@@ -228,6 +246,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(technics::SWITCH),
+        control: None,
         untested: true,
     },
     // Edifier: LDAC turned on as in their app. Their control service is their
@@ -240,6 +259,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[],
         switch: Some(edifier::SWITCH),
+        control: None,
         untested: true,
     },
     // Audio-Technica: LDAC with the app's codec preference (models on a
@@ -253,6 +273,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(audio_technica::SWITCH),
+        control: None,
         untested: true,
     },
     // UGREEN: LDAC with the app's Hi-Res setting. Their control service is
@@ -265,6 +286,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(ugreen::SWITCH),
+        control: None,
         untested: true,
     },
     // FiiO's receivers: the codec list of their app, which turns off every
@@ -278,6 +300,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(fiio::SWITCH),
+        control: None,
         untested: true,
     },
     // Cambridge Audio: LDAC added to the earbuds' codec list as in their app
@@ -292,6 +315,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(cambridge::SWITCH),
+        control: None,
         untested: true,
     },
     // No Device ID and no service of their own known for these: only
@@ -307,6 +331,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(soundpeats::SWITCH),
+        control: None,
         untested: true,
     },
     // QCY: LDAC with the app's LDAC setting, over Bluetooth LE; found by
@@ -319,6 +344,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(qcy::SWITCH),
+        control: None,
         untested: true,
     },
     // Moondrop: LDAC with the app's codec setting; their feature list must
@@ -331,6 +357,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(moondrop::SWITCH),
+        control: None,
         untested: true,
     },
 ];

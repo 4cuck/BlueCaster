@@ -193,13 +193,20 @@ impl Channels {
                 true
             })
         };
-        let (out, inner, client) = (self.out.clone(), self.inner.clone(), self.client.clone());
+        let (out, inner, client, state) =
+            (self.out.clone(), self.inner.clone(), self.client.clone(), self.state.clone());
         tokio::spawn(async move {
             let opened = {
                 let host = host.clone();
-                tokio::task::spawn_blocking(move || host.rfcomm_open(addr, uuid, sink))
-                    .await
-                    .unwrap_or(Err(RfcommError::NoAnswer))
+                tokio::task::spawn_blocking(move || {
+                    // The earbuds' control service takes one client:
+                    // BlueCaster's own noise control steps aside for the app
+                    // that asks (EncoDeck, #194)
+                    state.service.yield_earbuds_control(addr);
+                    host.rfcomm_open(addr, uuid, sink)
+                })
+                .await
+                .unwrap_or(Err(RfcommError::NoAnswer))
             };
             let opened = match opened {
                 Ok(o) => o,
