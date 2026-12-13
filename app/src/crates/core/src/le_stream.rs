@@ -1032,19 +1032,6 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             ids = new_link(ids)?;
             r = host.le_start_stream(ids.clone(), asked.clone(), &le_silence_set);
         }
-        // LC3 LL's 7.5 ms presets failed: 10 ms frames first
-        if let Err(e) = &r
-            && host.le_short_frames_failed()
-            && how != SetUp::Rejoin
-            && !stopped()
-        {
-            tracing::warn!("LE Audio: {}", short_frames_failed_line(e));
-            host.le_stop_stream();
-            short_frames_refused.set(true);
-            asked = ask(asked.conversational);
-            ids = new_link(ids)?;
-            r = host.le_start_stream(ids.clone(), asked.clone(), &le_silence_set);
-        }
         // Two CIS to one device failed: a preset that fits one
         if let Err(e) = &r
             && host.le_split_failed()
@@ -1054,6 +1041,20 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             tracing::warn!("LE Audio: {}", split_failed_line(e));
             host.le_stop_stream();
             one_cis.set(true);
+            asked = ask(asked.conversational);
+            ids = new_link(ids)?;
+            r = host.le_start_stream(ids.clone(), asked.clone(), &le_silence_set);
+        }
+        // LC3 LL's 7.5 ms presets failed (after one CIS was tried, where
+        // that was the cause): 10 ms frames first
+        if let Err(e) = &r
+            && host.le_short_frames_failed()
+            && how != SetUp::Rejoin
+            && !stopped()
+        {
+            tracing::warn!("LE Audio: {}", short_frames_failed_line(e));
+            host.le_stop_stream();
+            short_frames_refused.set(true);
             asked = ask(asked.conversational);
             ids = new_link(ids)?;
             r = host.le_start_stream(ids.clone(), asked.clone(), &le_silence_set);
