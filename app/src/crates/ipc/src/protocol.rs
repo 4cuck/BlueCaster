@@ -1023,6 +1023,10 @@ pub struct BudsStatus {
     /// noise control
     #[serde(default)]
     pub noise_modes: Vec<NoiseMode>,
+    /// Another app controls the earbuds (over the RFCOMM passthrough):
+    /// `noise` is what it set, as the earbuds reported it; nothing is offered
+    #[serde(default)]
+    pub noise_read_only: bool,
     /// Where the buds are, the one that holds the link first; empty while
     /// unknown
     #[serde(default)]

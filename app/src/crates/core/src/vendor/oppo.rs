@@ -30,9 +30,9 @@ const PLACES: [Place; 3] =
     [Place::Service(OWN_SERVICE), Place::Service("00001107-D102-11E1-9B23-00025B00A5A5"), Place::Channel(15)];
 
 const START: u8 = 0xAA;
-const ANSWER: u16 = 0x8000;
-const CAPABILITIES_READ: u16 = 0x0100;
-const PRODUCT_READ: u16 = 0x0103;
+pub(super) const ANSWER: u16 = 0x8000;
+pub(super) const CAPABILITIES_READ: u16 = 0x0100;
+pub(super) const PRODUCT_READ: u16 = 0x0103;
 const FEATURES_READ: u16 = 0x010D;
 const CODEC_READ: u16 = 0x0114;
 const FEATURE_WRITE: u16 = 0x0403;
@@ -69,7 +69,7 @@ pub enum Taken {
     LinkClosed,
 }
 
-fn packet(command: u16, sequence: u8, payload: &[u8]) -> Vec<u8> {
+pub(super) fn packet(command: u16, sequence: u8, payload: &[u8]) -> Vec<u8> {
     let mut p = vec![START];
     let mut length = 7 + payload.len();
     loop {
@@ -91,10 +91,10 @@ fn packet(command: u16, sequence: u8, payload: &[u8]) -> Vec<u8> {
 
 /// A packet read
 #[derive(Debug, PartialEq, Eq)]
-struct Answer {
-    command: u16,
-    sequence: u8,
-    payload: Vec<u8>,
+pub(super) struct Answer {
+    pub(super) command: u16,
+    pub(super) sequence: u8,
+    pub(super) payload: Vec<u8>,
 }
 
 impl Answer {
@@ -112,14 +112,14 @@ impl Answer {
 
 /// Cuts the bytes received into packets
 #[derive(Default)]
-struct Packets {
+pub(super) struct Packets {
     buf: Vec<u8>,
     /// The pieces of a long message so far
     pieces: Vec<u8>,
 }
 
 impl Packets {
-    fn feed(&mut self, data: &[u8]) -> Vec<Answer> {
+    pub(super) fn feed(&mut self, data: &[u8]) -> Vec<Answer> {
         self.buf.extend_from_slice(data);
         let mut out = Vec::new();
         loop {
@@ -168,7 +168,7 @@ fn length_at(buf: &[u8]) -> Option<(usize, usize)> {
 }
 
 /// Bit `n` of the capabilities read
-fn capability(caps: &[u8], n: usize) -> bool {
+pub(super) fn capability(caps: &[u8], n: usize) -> bool {
     caps.get(1 + n / 8).is_some_and(|byte| byte & (1 << (n % 8)) != 0)
 }
 

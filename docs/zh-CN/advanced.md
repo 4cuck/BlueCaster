@@ -82,7 +82,7 @@ nav_order: 2.3
 
 ### 厂商 {#developer-vendors}
 
-在**流传输**选项卡上，**厂商**用于设置 BlueCaster 是否使用耳塞自己的协议：华为用于 LDAC，OPPO 用于 Hi-Res，vivo 用于 LE Audio，AirPods 用于电池和噪声控制（请参阅[编解码器](usage#codecs)）。
+在**流传输**选项卡上，**厂商**用于设置 BlueCaster 是否使用耳塞自己的协议：华为用于 LDAC 和低延迟，OPPO 用于 Hi-Res，vivo 用于 LE Audio，AirPods 和许多其他耳塞用于电池和噪声控制（请参阅[编解码器](usage#codecs)）。
 
 - 每个厂商都有**厂商协议**设置：
   - **自动**（默认）：报告自己由该厂商制造的耳塞，与名称无关
@@ -530,7 +530,7 @@ LE 密钥的来源：
 |:-------|:------------|
 | `-d <addr>` | 耳机 / 接收器的蓝牙地址（`AA:BB:CC:DD:EE:FF`；默认：与 Windows 配对的第一台音频设备） |
 | `--device-name <name>` | 设备名称，与 `-d` 一起使用，作用与已保存设备的名称相同 |
-| `--noise-control <mode>` | AirPods：耳机支持此噪声控制模式（`off`、`anc`、`transparency`、`adaptive`）后即切换到该模式 |
+| `--noise-control <mode>` | 支持噪声控制的耳塞：耳塞支持此噪声控制模式（`off`、`anc`、`transparency`、`adaptive`）后即切换到该模式 |
 | `-l` | 列出与 Windows 配对的蓝牙设备并退出 |
 | `-u <adapter>` | 有多个使用 WinUSB 的适配器时要使用的 USB 适配器：实例 ID、设备路径或 `VID:PID`（例如 `0bda:8771`） |
 | `-c <codec>` | `ldac`、`aptxhd`、`aptxll`、`aptx`、`aptxad`、`aac`、`sbcxq`、`sbc`、`lhdcv5`、`opus`、`opus05`、`ssc`、`faststream`、`auto`（默认：`auto`） |

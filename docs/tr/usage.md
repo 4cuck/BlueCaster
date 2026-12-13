@@ -37,7 +37,9 @@ Giriş ekranında kayıtlı her ses cihazı için durumunu ve pil düzeyini gös
   - Bir codec seçmek otomatik seçimi kapatır. Otomatik seçimi Codec'ler ekranından yeniden açabilirsiniz.
   - Seçtiğinizden farklı bir codec kullanılıyorsa codec satırı kısa bir süre nedenini gösterir, örneğin **aptX Adaptive (Opus desteklenmiyor)**. Ardından bir uyarı işareti kalır. Nedeni görmek için işaretin üzerine gelin.
 - **Bağlantı kalitesi**: Akış sırasında küçük bir grafik.
-- **AirPods** (deneysel; gerçek AirPods ile test edilene kadar yalnızca geliştirici modunda): Her kulaklığın ve kutunun pil düzeyi, ayrıca modelinizdeki modlarla **Gürültü denetimi** (**Kapalı**, **Gürültü engelleme**, **Şeffaflık**, **Uyarlamalı**). Bu bilgiler akış başladıktan birkaç saniye sonra görünür.
+- **Kulaklık pili ve gürültü denetimi** (deneysel; gerçek kulak içi kulaklıklarla test edilene kadar yalnızca geliştirici modunda): Her kulaklığın ve kutunun pil düzeyi, ayrıca modelinizdeki modlarla **Gürültü denetimi** (**Kapalı**, **Gürültü engelleme**, **Şeffaflık**, **Uyarlamalı**). Bu bilgiler akış başladıktan birkaç saniye sonra görünür.
+  - Desteklenen üreticiler: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme ve TOZO. Gösterilen bilgiler, her modelin bildirdiklerine bağlıdır.
+  - Bu bilgisayardaki başka bir uygulama kulaklıkları BlueCaster üzerinden denetlerken **Gürültü denetimi**, o uygulamada ayarlanan modu gösterir. Modu değiştirmek için o uygulamayı kullanın. O uygulama kapandığında denetim yeniden BlueCaster'a geçer.
 - **Hatalar** nedenlerini ve varsa sorunu gideren bir düğmeyi gösterir (**WinUSB sürücüsüyle değiştir**, **Bluetooth'u yeniden başlat**, **Yeniden dene**, ...).
 - Kartların üstündeki **bildirimler** siz kapatana kadar görünür: Windows'ta başka bir Bluetooth bağdaştırıcısı etkin veya OPPO kulak içi kulaklıklar Hi-Res'i açtı (bkz. [OPPO Hi-Res](#oppo-hi-res)).
 
@@ -335,7 +337,7 @@ BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek ve Qualcom
 | Sekme | Ayarlar |
 |:------|:--------|
 | Genel | Görünüm: Dil, tema (Sistem / Açık / Koyu)<br>Başlangıç: **Windows ile başlat** ve **Bildirim alanında başlat** (bkz. [Windows ile başlatma](#autostart)), **Bildirim alanına küçült** ve **Bildirim alanı penceresini açan yer** (bkz. [Bildirim alanı ve pencere](#tray))<br>Bildirimler: **Bir cihaz bağlandığında bildir** (varsayılan olarak açık); **Pil azaldığında bildir**: **%20 altında** (varsayılan), **%10 altında**, **%5 altında** veya **Hiçbir zaman**, her bağlantıda bir kez |
-| Kısayollar | **Bağlan veya bağlantıyı kes**, **Sonraki cihaza geç**, **Mikrofonu sessize al veya sesini aç** ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) için kısayollar. **Gürültü denetimi** altında AirPods için **Sonraki mod** ve her mod için bir kısayol bulunur. Kısayol atamak için kısayolun düğmesini seçip tuşlara basın: Ctrl, Alt, Shift veya Win ile birlikte bir harf, rakam, F1–F24, Boşluk, ok tuşu, Insert, Delete, Home, End, Page Up veya Page Down. Kısayollar oyunlar dahil her uygulamada çalışır. Başka bir uygulama bir kısayolu zaten kullanıyorsa, bu durum o kısayolun satırında belirtilir. |
+| Kısayollar | **Bağlan veya bağlantıyı kes**, **Sonraki cihaza geç**, **Mikrofonu sessize al veya sesini aç** ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) için kısayollar. **Gürültü denetimi** altında gürültü denetimi olan kulaklıklar için **Sonraki mod** ve her mod için bir kısayol bulunur. Kısayol atamak için kısayolun düğmesini seçip tuşlara basın: Ctrl, Alt, Shift veya Win ile birlikte bir harf, rakam, F1–F24, Boşluk, ok tuşu, Insert, Delete, Home, End, Page Up veya Page Down. Kısayollar oyunlar dahil her uygulamada çalışır. Başka bir uygulama bir kısayolu zaten kullanıyorsa, bu durum o kısayolun satırında belirtilir. |
 | Güncelleştirmeler | **Güncelleştirmeleri denetle**, **Başlangıçta güncelleştirmeleri denetle**, **Güncelleştirme denetimine ön sürümleri dahil et**, **Şimdi güncelleştir** (bkz. [Güncelleştirmeler](#updates)) |
 | Gelişmiş | **Geliştirici modu** (bkz. [Gelişmiş özellikler ve geliştirici modu](advanced#developer-mode)), **Ayarlar klasörünü aç**, **Kurulumu başlat**, **Yedekle**, **Geri yükle**, **Tüm ayarları sıfırla** |
 
@@ -354,7 +356,7 @@ BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek ve Qualcom
 BlueCaster, pencere açık olsun ya da olmasın bildirim alanında çalışmaya devam eder.
 
 - Bildirim alanı penceresini açmak için bildirim alanı simgesine **sol tıklayın**. Pencere cihazı ve durumunu, **Bağlan** / **Bağlantıyı kes**'i, ses düzeyini, cihaz değiştiriciyi, codec'i, bağlantı kalitesini ve **BlueCaster'ı aç**'ı gösterir. Pencereyi gizlemek için Esc tuşuna basın veya başka bir yere tıklayın.
-- Menü için **sağ tıklayın**: **BlueCaster'ı aç**, ilk 10 cihaz (bağlamak için bir cihaza tıklayın), AirPods'a akış yapılırken AirPods **Gürültü denetimi** modları, **Bağlantıyı kes** ve **Çıkış**.
+- Menü için **sağ tıklayın**: **BlueCaster'ı aç**, ilk 10 cihaz (bağlamak için bir cihaza tıklayın), gürültü denetimi olan kulaklıklara akış yapılırken **Gürültü denetimi** modları, **Bağlantıyı kes** ve **Çıkış**.
 - Geliştirici modunda **Geliştirici > Özellikler > Bildirim alanı simgesinde pil düzeyini göster** ayarını açarsanız, bildirim alanı simgesi akış yapılan cihazın pil düzeyini sayı olarak gösterir. Pil düzeyini bildirmeyen cihazlarda BlueCaster simgesi değişmez.
 
 ### Pencerenin açıldığı yer {#flyout-position}

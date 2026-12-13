@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use bt_host::{BtHost, L2capCloseReason, L2capError, L2capEvent};
 use ipc::{BudBattery, BudsStatus, EarState, NoiseMode};
 
+use super::control::{Earbuds, next_noise_mode};
 use crate::service::ServiceEvent;
 
 /// The control protocol's PSM
@@ -444,9 +445,10 @@ impl Session {
             }
         }
     }
+}
 
-    /// Asks for a listening mode; false: not one the earbuds offer now
-    pub fn set_noise(&self, mode: NoiseMode) -> bool {
+impl Earbuds for Session {
+    fn set_noise(&self, mode: NoiseMode) -> bool {
         let offered = self
             .status
             .lock()
@@ -456,9 +458,7 @@ impl Session {
         offered && self.tx.send(Msg::Noise(mode)).is_ok()
     }
 
-    /// Asks for the listening mode after the one in force, in the order
-    /// the earbuds offer them (a shortcut key); None: no noise control now
-    pub fn cycle_noise(&self) -> Option<NoiseMode> {
+    fn cycle_noise(&self) -> Option<NoiseMode> {
         let next = {
             let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
             let s = status.as_ref()?;
@@ -467,13 +467,6 @@ impl Session {
         self.tx.send(Msg::Noise(next)).ok()?;
         Some(next)
     }
-}
-
-/// The mode after `now` in `modes`, round; the first one while `now` is
-/// unknown or not offered
-fn next_noise_mode(modes: &[NoiseMode], now: Option<NoiseMode>) -> Option<NoiseMode> {
-    let i = now.and_then(|n| modes.iter().position(|&m| m == n)).map_or(0, |i| i + 1);
-    modes.get(i % modes.len().max(1)).copied()
 }
 
 impl Drop for Session {

@@ -30,15 +30,37 @@
 //! "Always" uses the protocol. As the serial port service is common, nothing
 //! is written to a device that does not answer the read in EarFun's format.
 //!
+//! Noise control ([`CONTROL`]) uses two settings on the same service. The
+//! ambient sound setting (read 0x0315, written 0x0314): 00 off, 01 noise
+//! cancelling, 02 transparency. The noise cancelling mode (read 0x033B,
+//! written 0x033A): 02 strong, 03 balanced, 01 wind, and two adaptive ones,
+//! 00 and 04. Off, noise cancelling and transparency are offered once the
+//! ambient setting reads as one of its values; adaptive (written as 04) once
+//! the noise cancelling mode reads as one of its values too. Noise
+//! cancelling asked for from an adaptive mode writes strong. A write is sent
+//! once and read back; an answer with a status other than 0 drops that mode.
+//! No notice of a change made on the earbuds is known, so both settings are
+//! read again every 30 seconds. Battery levels are not read: their scale is
+//! not known.
+//!
+//! While another app controls the earbuds, the mode is taken from the
+//! earbuds' answers to that app's reads of both settings. Noise cancelling
+//! shows as adaptive only once the noise cancelling mode was read as one of
+//! the adaptive ones. Write answers carry no value and are passed over, as
+//! are the app's own requests.
+//!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
+use ipc::NoiseMode;
 
 use super::channel::{Channel, Place, Received};
+use super::control::{Control, Out, Protocol};
 use super::{Asked, CodecSwitch};
 
 /// The serial port service
@@ -305,6 +327,276 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     link.write_codec(before)
 }
 
+/// Noise control while a stream runs ([`super::Vendor::control`])
+pub const CONTROL: Control = Control { places, protocol };
+
+fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+    PLACES.to_vec()
+}
+
+fn protocol(_: &[super::Place]) -> Box<dyn Protocol> {
+    Box::new(Noise::default())
+}
+
+const AMBIENT_WRITE: u16 = 0x0314;
+const AMBIENT_READ: u16 = 0x0315;
+const ANC_WRITE: u16 = 0x033A;
+const ANC_READ: u16 = 0x033B;
+
+/// The ambient sound setting
+const AMBIENT_OFF: u8 = 0x00;
+const AMBIENT_ANC: u8 = 0x01;
+const AMBIENT_TRANSPARENCY: u8 = 0x02;
+/// The noise cancelling mode: the two adaptive ones, and strong. Balanced
+/// (03) and wind (01) show as noise cancelling.
+const ANC_EAR_ADAPTIVE: u8 = 0x00;
+const ANC_STRONG: u8 = 0x02;
+const ANC_ADAPTIVE: u8 = 0x04;
+const ANC_LAST: u8 = 0x04;
+
+/// How long the answer to a read is waited for
+const READ_WAIT: Duration = Duration::from_millis(1500);
+/// How often a read is sent when no answer comes
+const READ_TRIES: u8 = 2;
+/// From a write to its read-back
+const READ_BACK: Duration = Duration::from_secs(1);
+/// Between reads of the settings (no notice of a change is known)
+const REFRESH: Duration = Duration::from_secs(30);
+
+fn is_adaptive(anc: Option<u8>) -> bool {
+    matches!(anc, Some(ANC_EAR_ADAPTIVE | ANC_ADAPTIVE))
+}
+
+/// Noise control's state on one channel
+#[derive(Default)]
+struct Noise {
+    packets: Packets,
+    /// Reads still to send, one at a time
+    reads: VecDeque<u16>,
+    /// The read sent: its command, when, and how often
+    pending: Option<(u16, Instant, u8)>,
+    /// The ambient setting once read as one of its values: noise control
+    /// is offered
+    offered: bool,
+    ambient: Option<u8>,
+    /// The noise cancelling mode once read as one of its values: adaptive
+    /// is offered
+    adaptive: bool,
+    anc: Option<u8>,
+    /// Modes the earbuds refused
+    refused: Vec<NoiseMode>,
+    /// The mode written last, until an answer or its read-back
+    asked: Option<NoiseMode>,
+    read_back: Option<Instant>,
+    refresh: Option<Instant>,
+}
+
+impl Noise {
+    fn queue(&mut self, command: u16) {
+        if self.pending.is_none_or(|(c, ..)| c != command) && !self.reads.contains(&command) {
+            self.reads.push_back(command);
+        }
+    }
+
+    /// Sends the next read unless one is waiting for its answer
+    fn pump(&mut self, now: Instant, out: &mut Out) {
+        if self.pending.is_none()
+            && let Some(command) = self.reads.pop_front()
+        {
+            out.send(packet(command, &[]));
+            self.pending = Some((command, now, 1));
+        }
+    }
+
+    fn read_all(&mut self) {
+        self.queue(AMBIENT_READ);
+        if self.adaptive || !self.offered {
+            self.queue(ANC_READ);
+        }
+    }
+
+    fn mode(&self) -> Option<NoiseMode> {
+        match self.ambient? {
+            AMBIENT_OFF => Some(NoiseMode::Off),
+            AMBIENT_TRANSPARENCY => Some(NoiseMode::Transparency),
+            _ if is_adaptive(self.anc) => Some(NoiseMode::Adaptive),
+            _ => Some(NoiseMode::NoiseCancellation),
+        }
+    }
+
+    fn modes(&self) -> Vec<NoiseMode> {
+        if !self.offered {
+            return Vec::new();
+        }
+        let mut modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];
+        if self.adaptive {
+            modes.push(NoiseMode::Adaptive);
+        }
+        modes.retain(|m| !self.refused.contains(m));
+        modes
+    }
+
+    fn show(&self, out: &mut Out) {
+        let modes = self.modes();
+        out.status.noise = if modes.is_empty() { None } else { self.mode() };
+        out.status.noise_modes = modes;
+    }
+
+    fn take(&mut self, p: &Packet, now: Instant) {
+        if p.vendor != VENDOR {
+            return;
+        }
+        let command = p.command & !ANSWER;
+        if self.pending.is_some_and(|(c, ..)| c == command) {
+            self.pending = None;
+        }
+        let Some(r) = reply(p, command) else { return };
+        let before = self.mode();
+        match (command, r) {
+            (AMBIENT_READ, Reply::Value(v)) if v <= AMBIENT_TRANSPARENCY => {
+                if !self.offered {
+                    tracing::info!("EarFun: noise control found");
+                }
+                self.offered = true;
+                self.ambient = Some(v);
+            }
+            (ANC_READ, Reply::Value(v)) if v <= ANC_LAST => {
+                self.adaptive = true;
+                self.anc = Some(v);
+            }
+            (AMBIENT_READ | ANC_READ, r) => {
+                tracing::info!("EarFun: {command:#06X} answered {r:?}");
+                if command == AMBIENT_READ {
+                    self.ambient = None;
+                }
+            }
+            (AMBIENT_WRITE | ANC_WRITE, Reply::Refused(status)) => {
+                tracing::warn!("EarFun: the earbuds refused {:?} (status {status:#04X})", self.asked);
+                if let Some(m) = self.asked.take() {
+                    self.refused.push(m);
+                }
+                self.read_back = Some(now);
+            }
+            // Answered: read it back now
+            (AMBIENT_WRITE | ANC_WRITE, _) => self.read_back = Some(now),
+            _ => {}
+        }
+        let after = self.mode();
+        if after != before && self.offered {
+            tracing::info!("EarFun: noise mode {after:?}");
+            if after == self.asked {
+                self.asked = None;
+            }
+        }
+    }
+}
+
+impl Protocol for Noise {
+    fn name(&self) -> &'static str {
+        "EarFun"
+    }
+
+    fn start(&mut self, out: &mut Out) {
+        let now = Instant::now();
+        self.read_all();
+        self.refresh = Some(now + REFRESH);
+        self.pump(now, out);
+        self.show(out);
+    }
+
+    fn received(&mut self, data: &[u8], out: &mut Out) {
+        let now = Instant::now();
+        for p in self.packets.feed(data) {
+            self.take(&p, now);
+        }
+        if self.read_back.is_some_and(|t| t <= now) {
+            self.read_back = None;
+            self.read_all();
+        }
+        self.pump(now, out);
+        self.show(out);
+    }
+
+    fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
+        if !self.modes().contains(&mode) {
+            return;
+        }
+        if self.mode() == Some(mode) {
+            tracing::info!("EarFun: {mode:?} in force already");
+            return;
+        }
+        let mut writes = Vec::new();
+        match mode {
+            NoiseMode::Off => writes.push((AMBIENT_WRITE, AMBIENT_OFF)),
+            NoiseMode::Transparency => writes.push((AMBIENT_WRITE, AMBIENT_TRANSPARENCY)),
+            NoiseMode::NoiseCancellation | NoiseMode::Adaptive => {
+                if self.ambient != Some(AMBIENT_ANC) {
+                    writes.push((AMBIENT_WRITE, AMBIENT_ANC));
+                }
+                let adaptive = mode == NoiseMode::Adaptive;
+                if self.adaptive && is_adaptive(self.anc) != adaptive {
+                    writes.push((ANC_WRITE, if adaptive { ANC_ADAPTIVE } else { ANC_STRONG }));
+                }
+            }
+        }
+        // Each write once: never sent again
+        for (command, value) in writes {
+            out.send(packet(command, &[value]));
+        }
+        self.asked = Some(mode);
+        self.read_back = Some(Instant::now() + READ_BACK);
+    }
+
+    /// Only the earbuds' answers to reads tell the mode: a request, or a
+    /// write's answer, does not
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for p in self.packets.feed(data) {
+            let command = p.command & !ANSWER;
+            match (command, reply(&p, command)) {
+                (AMBIENT_READ, Some(Reply::Value(v))) if v <= AMBIENT_TRANSPARENCY => self.ambient = Some(v),
+                (ANC_READ, Some(Reply::Value(v))) if v <= ANC_LAST => self.anc = Some(v),
+                // Refused, empty, unknown values, other commands
+                _ => {}
+            }
+        }
+        out.status.noise = self.mode();
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.read_back, self.refresh].into_iter().flatten().min()
+    }
+
+    fn timer(&mut self, now: Instant, out: &mut Out) {
+        if let Some((command, at, tries)) = self.pending
+            && at + READ_WAIT <= now
+        {
+            if tries < READ_TRIES {
+                out.send(packet(command, &[]));
+                self.pending = Some((command, now, tries + 1));
+            } else {
+                tracing::info!("EarFun: no answer to {command:#06X}");
+                self.pending = None;
+            }
+        }
+        if self.read_back.is_some_and(|t| t <= now) {
+            self.read_back = None;
+            self.read_all();
+        }
+        if self.refresh.is_some_and(|t| t <= now) {
+            // Earbuds that never answered are not asked again
+            self.refresh = self.offered.then_some(now + REFRESH);
+            if self.offered {
+                self.read_all();
+            }
+        }
+        self.pump(now, out);
+        self.show(out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +673,192 @@ mod tests {
         assert_eq!(value_name(APTX_LOSSLESS), Some("aptX Lossless"));
         assert_eq!(value_name(STABLE), Some("stable connection"));
         assert_eq!(value_name(0x02), None);
+    }
+
+    use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
+
+    #[test]
+    fn noise_packets() {
+        assert_eq!(packet(AMBIENT_WRITE, &[AMBIENT_ANC]), hex("FF 04 00 01 00 0A 03 14 01"));
+        assert_eq!(packet(ANC_WRITE, &[ANC_STRONG]), hex("FF 04 00 01 00 0A 03 3A 02"));
+        assert_eq!(packet(AMBIENT_READ, &[]), hex("FF 04 00 00 00 0A 03 15"));
+        assert_eq!(packet(ANC_READ, &[]), hex("FF 04 00 00 00 0A 03 3B"));
+    }
+
+    /// A protocol past its first reads: ambient `ambient`, mode `anc`
+    fn started(ambient: &str, anc: &str) -> (Noise, Out) {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        assert!(out.status.noise_modes.is_empty());
+        n.received(&hex(ambient), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
+        n.received(&hex(anc), &mut out);
+        assert!(out.take_sent().is_empty());
+        (n, out)
+    }
+
+    #[test]
+    fn modes_read_and_written() {
+        let (mut n, mut out) = started("FF 04 00 02 00 0A 83 15 00 00", "FF 04 00 02 00 0A 83 3B 00 02");
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
+        assert_eq!(out.status.noise, Some(Off));
+        // Adaptive: noise cancelling on, then its adaptive mode
+        n.set_noise(Adaptive, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 14 01"), hex("FF 04 00 01 00 0A 03 3A 04")]);
+        assert_eq!(out.status.noise, Some(Off));
+        // Answered: read back, in one piece and then two answers together
+        n.received(&hex("FF 04 00 01 00 0A 83 14 00 FF 04 00 01 00 0A 83 3A 00"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
+        assert_eq!(out.status.noise, Some(Anc));
+        for b in hex("FF 04 00 02 00 0A 83 3B 00 04") {
+            n.received(&[b], &mut out);
+        }
+        assert_eq!(out.status.noise, Some(Adaptive));
+        // Back to noise cancelling: only the mode, strong
+        n.set_noise(Anc, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 3A 02")]);
+        // In force already: nothing sent
+        n.set_noise(Adaptive, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn a_refused_mode_is_dropped() {
+        let (mut n, mut out) = started("FF 04 00 02 00 0A 83 15 00 01", "FF 04 00 02 00 0A 83 3B 00 03");
+        assert_eq!(out.status.noise, Some(Anc));
+        n.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 14 02")]);
+        n.received(&hex("FF 04 00 01 00 0A 83 14 01"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Adaptive]);
+        assert_eq!(out.status.noise, Some(Anc));
+        out.take_sent();
+        // No longer offered: not written
+        n.set_noise(Transparency, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn without_the_mode_setting_no_adaptive() {
+        let (mut n, mut out) = started("FF 04 00 02 00 0A 83 15 00 02", "FF 04 00 01 00 0A 83 3B 01");
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.status.noise, Some(Transparency));
+        n.set_noise(Anc, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 14 01")]);
+        // No answer: read back after a moment, then every 30 seconds
+        let at = n.deadline().unwrap();
+        n.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 01"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        n.timer(at + REFRESH, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+    }
+
+    #[test]
+    fn silent_earbuds_get_no_noise_control() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        assert_eq!(out.take_sent().len(), 1);
+        let t = n.deadline().unwrap();
+        n.timer(t, &mut out);
+        // The read sent again, once
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        n.timer(t + READ_WAIT, &mut out);
+        // Given up; the mode read follows, and gets nothing either
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
+        n.timer(t + READ_WAIT * 2, &mut out);
+        n.timer(t + READ_WAIT * 3, &mut out);
+        out.take_sent();
+        assert!(out.status.noise_modes.is_empty());
+        n.timer(t + REFRESH * 2, &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(n.deadline(), None);
+        n.set_noise(Off, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    /// Feeds another app's traffic: `(from_earbuds, bytes)` in order
+    fn watch(n: &mut Noise, out: &mut Out, traffic: &[(bool, &str)]) {
+        for &(from_earbuds, bytes) in traffic {
+            n.observe(&hex(bytes), from_earbuds, out);
+        }
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn another_apps_reads_show_the_mode() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        // The app's reads, then the answers, in pieces between its next requests
+        let ambient = hex("FF 04 00 02 00 0A 83 15 00 01");
+        let anc = hex("FF 04 00 02 00 0A 83 3B 00 00");
+        n.observe(&hex("FF 04 00 00 00 0A 03 15 FF 04 00 00 00 0A 03 3B"), false, &mut out);
+        n.observe(&ambient[..5], true, &mut out);
+        n.observe(&hex("FF 04 00 00 00 0A 03 06"), false, &mut out);
+        assert_eq!(out.status.noise, None);
+        n.observe(&ambient[5..], true, &mut out);
+        // Noise cancelling on, its mode not read yet
+        assert_eq!(out.status.noise, Some(Anc));
+        n.observe(&anc[..3], true, &mut out);
+        n.observe(&hex("FF 04 00 01"), false, &mut out);
+        n.observe(&anc[3..], true, &mut out);
+        n.observe(&hex("00 0A 03 14 02"), false, &mut out);
+        assert_eq!(out.status.noise, Some(Adaptive));
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+        // The app's write and its answer: no change until the read-back
+        watch(&mut n, &mut out, &[(true, "FF 04 00 01 00 0A 83 14 00")]);
+        assert_eq!(out.status.noise, Some(Adaptive));
+        watch(&mut n, &mut out, &[(false, "FF 04 00 00 00 0A 03 15"), (true, "FF 04 00 02 00 0A 83 15 00 02")]);
+        assert_eq!(out.status.noise, Some(Transparency));
+        // A change made on the earbuds, seen at the app's next read
+        watch(&mut n, &mut out, &[(true, "FF 04 00 02 00 0A 83 15 00 00")]);
+        assert_eq!(out.status.noise, Some(Off));
+    }
+
+    #[test]
+    fn another_apps_traffic_that_tells_nothing() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        // Requests alone, write answers, other settings, the mode without
+        // the ambient setting
+        watch(
+            &mut n,
+            &mut out,
+            &[
+                (false, "FF 04 00 01 00 0A 03 14 01"),
+                (false, "FF 04 00 02 00 0A 83 15 00 01"),
+                (true, "FF 04 00 01 00 0A 83 14 00"),
+                (true, "FF 04 00 02 00 0A 83 2F 00 08"),
+                (true, "FF 04 00 02 00 0A 83 3B 00 02"),
+            ],
+        );
+        assert_eq!(out.status.noise, None);
+        watch(&mut n, &mut out, &[(true, "FF 04 00 02 00 0A 83 15 00 02")]);
+        assert_eq!(out.status.noise, Some(Transparency));
+        // Garbage, refusals, values not known, another vendor: no change
+        watch(
+            &mut n,
+            &mut out,
+            &[
+                (true, "41 54 0D 0A FF FF 05 00 12 34"),
+                (true, "FF 04 00 01 00 0A 83 15 01"),
+                (true, "FF 04 00 02 00 0A 83 15 00 07"),
+                (true, "FF 04 00 02 00 1D 83 15 00 00"),
+                (true, "FF 04 00 02 00 0A 83 3B 00 09"),
+            ],
+        );
+        assert_eq!(out.status.noise, Some(Transparency));
+        for b in 0..=255u8 {
+            n.observe(&[b, 0xFF, b], b % 2 == 0, &mut out);
+        }
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(out.status.left.is_none());
     }
 }

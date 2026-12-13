@@ -21,6 +21,11 @@ noise?: NoiseMode | null,
  */
 noise_modes: Array<NoiseMode>, 
 /**
+ * Another app controls the earbuds (over the RFCOMM passthrough):
+ * `noise` is what it set, as the earbuds reported it; nothing is offered
+ */
+noise_read_only: boolean, 
+/**
  * Where the buds are, the one that holds the link first; empty while
  * unknown
  */

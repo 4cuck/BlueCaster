@@ -834,7 +834,9 @@ LOG_CHECKS = {
     'sony-ldac-v1': SONY_CLEAN + [('sink.log', SONY_V1_SQ, 1), ('sink.log', 'Sony control: 0C 940100', 1),
                                   ('bluecaster.log', 'Sony: no Device ID from the device, their own service listed', 1),
                                   ('bluecaster.log', 'Sony: protocol V1 0x4010', 1)],
-    'sony-ldac-mode-on': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, False)],
+    # The mode is set already: nothing written (the noise control session
+    # opens the service all the same)
+    'sony-ldac-mode-on': [('sink.log', 'Sony control: 0C e8', False), ('bluecaster.log', SONY_HINT, False)],
     'sony-restart': SONY_CLEAN + RESTARTED + [('sink.log', SONY_V2_SQ, 1), ('sink.log', 'Sony control: 0C 98000001', 1),
                                   ('sink.log', 'Sony control: restarting for connection mode 0', 1),
                                   ('bluecaster.log', 'Sony: the headphones ask to confirm the change (alert 00): yes', 1)],
@@ -849,7 +851,7 @@ LOG_CHECKS = {
     'sony-developer-off': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, True),
                            ('bluecaster.log', 'Sony: its protocol is used only in developer mode', 1)],
     'nothing-ldac': NOTHING_CLEAN + [('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_STANDARD, False),
-                                     ('sink.log', 'Nothing control: F001 ', 1),
+                                     ('sink.log', 'Nothing control: F001 ', True),
                                      ('bluecaster.log', 'Nothing: model B171, hi-res codec standard (0)', 1),
                                      ('bluecaster.log', 'Nothing: hi-res codec set to LDAC', 1),
                                      ('bluecaster.log', NOTHING_HINT, False)],
@@ -858,7 +860,8 @@ LOG_CHECKS = {
     'nothing-ldac-no-device-id': NOTHING_CLEAN + [
         ('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_LHDC, False),
         ('bluecaster.log', 'Nothing: no Device ID from the device, their own service listed', 1)],
-    'nothing-ldac-mode-on': [('sink.log', 'Nothing control', False), ('bluecaster.log', NOTHING_HINT, False)],
+    'nothing-ldac-mode-on': [('sink.log', NOTHING_LDAC, False), ('sink.log', NOTHING_STANDARD, False),
+                             ('bluecaster.log', NOTHING_HINT, False)],
     'nothing-restart': NOTHING_CLEAN + RESTARTED + [('sink.log', NOTHING_LDAC, 1),
                                         ('sink.log', 'Nothing control: accepting connections again', 1),
                                         ('bluecaster.log', 'Nothing: connecting again for LDAC', 1)],
@@ -887,8 +890,9 @@ LOG_CHECKS = {
     'soundcore-ldac-no-device-id': SOUNDCORE_CLEAN + [
         ('sink.log', SOUNDCORE_ON, 1),
         ('bluecaster.log', 'Soundcore: no Device ID from the device, their own service listed', 1),
-        ('bluecaster.log', 'Soundcore: their own service, model digits B3947', 1)],
-    'soundcore-ldac-mode-on': [('sink.log', 'Soundcore control', False), ('bluecaster.log', SOUNDCORE_HINT, False)],
+        ('bluecaster.log', 'Soundcore: their own service, model digits B3947', True)],
+    'soundcore-ldac-mode-on': [('sink.log', SOUNDCORE_ON, False), ('sink.log', SOUNDCORE_OFF, False),
+                               ('bluecaster.log', SOUNDCORE_HINT, False)],
     'soundcore-restart': SOUNDCORE_CLEAN + RESTARTED + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
                                             ('sink.log', 'Soundcore control: restarting for LDAC 1', 1),
                                             ('bluecaster.log', 'Soundcore: the control channel closed at the write', 1)],
@@ -912,7 +916,8 @@ LOG_CHECKS = {
                     ('bluecaster.log', EARFUN_HINT, False)],
     'earfun-aptx': [('sink.log', EARFUN_APTX, 1), ('sink.log', EARFUN_LDAC, False),
                     ('bluecaster.log', 'EarFun: codec setting is LDAC', 1)],
-    'earfun-ldac-mode-on': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, False)],
+    'earfun-ldac-mode-on': [('sink.log', EARFUN_LDAC, False), ('sink.log', EARFUN_APTX, False),
+                            ('bluecaster.log', EARFUN_HINT, False)],
     'earfun-restart': RESTARTED + [('sink.log', EARFUN_LDAC, 1), ('sink.log', 'EarFun control: restarting for codec setting 08', 1),
                        ('bluecaster.log', 'EarFun: codec setting LDAC written, the earbuds restart', 1)],
     'earfun-no-mode': [('sink.log', 'EarFun control: 000A/032F', 1), ('sink.log', 'EarFun control: 000A/032E', False),
@@ -923,7 +928,7 @@ LOG_CHECKS = {
     'earfun-other-vendor': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, False)],
     'earfun-developer-off': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, True),
                              ('bluecaster.log', 'EarFun: its protocol is used only in developer mode', 1)],
-    'earfun-always-not-earfun': [('sink.log', 'Huawei control: ', 1),
+    'earfun-always-not-earfun': [('sink.log', 'Huawei control: ', True),
                                  ('bluecaster.log', 'EarFun: no answer to the codec read', 1)],
     'oppo-renamed': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2),
                      ('bluecaster.log', 'OPPO: Device ID 1:079A:0001 (theirs)', 1)],
@@ -956,10 +961,10 @@ LOG_CHECKS = {
                                  ('sink.log', 'AirPods: listening mode 4 refused', 1),
                                  ('bluecaster.log', 'AirPods: asked for Adaptive, they keep Off', 1),
                                  ('bluecaster.log', 'noise control Off of Off/NoiseCancellation/Transparency,', True)],
-    'airpods-other-vendor': [('sink.log', 'AirPods:', False), ('bluecaster.log', 'Buds:', False)],
+    'airpods-other-vendor': [('sink.log', 'AirPods:', False), ('bluecaster.log', r'(?m)^Buds:', False)],
     'airpods-renamed': AIRPODS_UP,
     'airpods-pnp-only': AIRPODS_UP + [('bluecaster.log', 'AirPods: Device ID 1:004C:2014 (theirs)', 1)],
-    'airpods-developer-off': [('sink.log', 'AirPods:', False), ('bluecaster.log', 'Buds:', False)],
+    'airpods-developer-off': [('sink.log', 'AirPods:', False), ('bluecaster.log', r'(?m)^Buds:', False)],
     'huawei-renamed': [('sink.log', QUALITY_ON, True), ('bluecaster.log', 'Huawei: Device ID 1:027D:0001 (theirs)', True)],
     'oppo-always': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, 1), ('bluecaster.log', 'remote name of', False)],
     'oppo-never': [('sink.log', 'OPPO control', False), ('bluecaster.log', ENCODED_400, True)],
@@ -2074,6 +2079,24 @@ LINK_CASES = {
                            r'refused in \d+ ms: rfcomm.service_reserved', True),
         ('bluecaster.log', r'rfcomm.open of [^\n]*' + SINK_ADDRESS, False),
     ]),
+    # Sony headphones' noise control (vendor::control), developer mode: read
+    # once the stream runs, noise cancelling asked for over the IPC
+    'sony-noise': (['--sony', 'on', '--sony-nc'] + SONY_SINK, ['--duration', '14', '--ipc'], [
+        ('bluecaster.log', r'Sony: control channel open for noise control', True),
+        ('sink.log', r'Sony control: 0C 6617', True),
+        ('sink.log', r'Sony control: noise control 0101000000', True),
+    ]),
+    # Another app (an IPC client) opens the same service: BlueCaster's
+    # channel closes first, the app's traffic shows the mode read only, and
+    # BlueCaster's control comes back when the app disconnects
+    'sony-noise-other-app': (['--sony', 'on', '--sony-nc'] + SONY_SINK, ['--duration', '22', '--ipc'], [
+        ('bluecaster.log', r'Sony: control channel open for noise control.*'
+                           r'another app opens a channel to the earbuds, closing ours.*'
+                           r'Sony: watching the other app.s channel.*'
+                           r'the other app has gone, BlueCaster controls the earbuds again.*'
+                           r'Sony: control channel open for noise control', True),
+        ('sink.log', r'Sony control: noise control 0101000000', True),
+    ]),
 }
 # Dual-mode pairing cases (issue #86): sink options, BlueCaster runs ('le' or
 # 'classic'), whether the last LE pairing leaves a link key, and patterns
@@ -2329,6 +2352,7 @@ def main_scan(args):
 
 
 ECHO_UUID = '5D6A7B8C-0E1F-4A2B-9C3D-4E5F60718293'   # emu_sink.py EchoService.UUID
+SONY_V2_UUID = '956C7B26-D49A-4BA8-B03F-B17D393CB6E2'  # emu_sink.py SonyHeadphones.UUIDS
 
 
 class IpcClient:
@@ -2524,7 +2548,86 @@ def buttons_client(instance, log):
 
 # Link cases with an IPC client beside the run: case -> function(instance,
 # log) -> failures, on a thread of its own from the start of bluecaster-core
-LINK_CLIENTS = {'rfcomm': rfcomm_client, 'avrcp-keys': buttons_client}
+def sony_command(seq, payload):
+    """A command frame of Sony's control protocol (emu_sink.sony_frame)"""
+    body = bytes([0x0C, seq]) + struct.pack('>I', len(payload)) + payload
+    body += bytes([sum(body) & 0xFF])
+    out = b'\x3E'
+    for b in body:
+        out += bytes([0x3D, b & 0xEF]) if b in (0x3C, 0x3D, 0x3E) else bytes([b])
+    return out + b'\x3C'
+
+
+def logged(instance_log, pattern, timeout):
+    """True once BlueCaster's log has a line that matches (the --cli core
+    sends no stream events: its earbuds' status is in its "Buds:" lines)"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if re.search(pattern, read_text(instance_log)):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def noise_client(instance, log):
+    """The 'sony-noise' case's client: BlueCaster's own noise control of
+    Sony headphones, asked for noise cancelling"""
+    failures = []
+    bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
+    c = IpcClient(instance, 'emu-noise/1', log)
+    try:
+        if not logged(bc_log, r'Buds: .*noise control Off of Off/NoiseCancellation/Transparency', 40):
+            return ['no noise control offered']
+        _, error = c.request('stream.set_noise_control', {'mode': 'noise_cancellation'})
+        if error:
+            failures.append(f'stream.set_noise_control: {error}')
+        if not logged(bc_log, r'Buds: .*noise control NoiseCancellation of ', 10):
+            failures.append('noise cancelling never shown')
+    finally:
+        c.close()
+    return failures
+
+
+def other_app_client(instance, log):
+    """The 'sony-noise-other-app' case's client: another app that opens the
+    headphones' control service itself. BlueCaster's own channel closes, the
+    mode the app sets shows read only, and BlueCaster controls them again
+    once the app disconnects."""
+    import base64
+    failures = []
+    bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
+    c = IpcClient(instance, 'emu-other-app/1', log)
+    try:
+        if not logged(bc_log, r'Buds: .*noise control Off of ', 40):
+            return ['BlueCaster never offered noise control']
+        opened, error = c.request('rfcomm.open', {'address': SINK_ADDRESS, 'uuid': SONY_V2_UUID})
+        if error:
+            return [f'rfcomm.open of the control service: {error}']
+        channel = opened['channel_id']
+        seq = 0
+        for payload in (b'\x00\x00', b'\x06\x00', b'\x66\x17', b'\x68\x17\x01\x01\x00\x00\x00'):
+            _, error = c.request('rfcomm.send', {'channel_id': channel,
+                                                 'data': base64.b64encode(sony_command(seq, payload)).decode()})
+            if error:
+                failures.append(f'rfcomm.send: {error}')
+            seq ^= 1
+            time.sleep(0.4)
+        if not logged(bc_log, r'Buds: [^\n]*noise control NoiseCancellation \(set in another app\)', 10):
+            failures.append('the mode the other app set never showed read only')
+        _, error = c.request('stream.set_noise_control', {'mode': 'off'})
+        if not error:
+            failures.append('stream.set_noise_control taken while the other app controls them')
+    finally:
+        c.close()
+    if not logged(bc_log, r'the other app has gone.*\n.*[\s\S]*Buds: .*noise control NoiseCancellation of ', 15):
+        failures.append('BlueCaster never controlled them again')
+    return failures
+
+
+LINK_CLIENTS = {'rfcomm': rfcomm_client, 'avrcp-keys': buttons_client, 'sony-noise': noise_client,
+                'sony-noise-other-app': other_app_client}
+# The settings.json a link case starts with
+LINK_SETTINGS = {'sony-noise': {'debug_mode': True}, 'sony-noise-other-app': {'debug_mode': True}}
 
 
 def run_link_case(args, case, port):
@@ -2545,6 +2648,10 @@ def run_link_case(args, case, port):
         # installed core's, nor another run's
         env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'), BLUECASTER_LOG='debug',
                    BLUECASTER_INSTANCE=f'emu-{case}-{port}')
+        if case in LINK_SETTINGS:
+            os.makedirs(env['BLUECASTER_CONFIG_DIR'])
+            with open(os.path.join(env['BLUECASTER_CONFIG_DIR'], 'settings.json'), 'w', encoding='utf-8') as f:
+                json.dump(LINK_SETTINGS[case], f)
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             proc = subprocess.Popen(
                 [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS]

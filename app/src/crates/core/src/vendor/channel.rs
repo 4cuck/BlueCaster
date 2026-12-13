@@ -7,7 +7,8 @@ use std::time::Instant;
 use bt_host::{BtHost, RfcommError, RfcommEvent, RfcommOpened, RfcommSink};
 
 /// Where a control service is looked for, tried in order
-pub(super) enum Place {
+#[derive(Debug, Clone, Copy)]
+pub enum Place {
     Service(&'static str),
     Channel(u8),
     /// A service UUID read from the device's SDP records (big endian)
@@ -33,37 +34,12 @@ pub(super) struct Channel<'a> {
 
 impl<'a> Channel<'a> {
     pub(super) fn open(host: &'a BtHost, addr: [u8; 6], vendor: &'static str, places: &[Place]) -> Option<Channel<'a>> {
-        let mut opened = Err(RfcommError::ServiceNotFound);
-        for place in places {
-            if !matches!(opened, Err(RfcommError::ServiceNotFound | RfcommError::Refused(_))) {
-                break;
-            }
-            opened = match *place {
-                Place::Service(uuid) => {
-                    let Some(uuid) = bt_host::parse_uuid(uuid) else { continue };
-                    Channel::connect(host, vendor, |sink| host.rfcomm_open(addr, uuid, sink))
-                }
-                Place::Uuid(uuid) => Channel::connect(host, vendor, |sink| host.rfcomm_open(addr, uuid, sink)),
-                Place::Channel(channel) => {
-                    Channel::connect(host, vendor, |sink| host.rfcomm_open_channel(addr, channel, sink))
-                }
-            };
-        }
-        opened
-            .inspect_err(|e| {
-                tracing::info!("{vendor}: no control channel ({e:?}), the earbuds' mode stays as it is");
-            })
-            .ok()
-    }
-
-    fn connect(
-        host: &'a BtHost,
-        vendor: &'static str,
-        open: impl FnOnce(RfcommSink) -> Result<RfcommOpened, RfcommError>,
-    ) -> Result<Channel<'a>, RfcommError> {
         let (tx, events) = mpsc::channel();
-        let opened = open(Box::new(move |_, event| tx.send(event).is_ok()))?;
-        Ok(Channel { host, id: opened.id, events, vendor, closed: false })
+        let id = open_id(host, addr, vendor, places, false, || {
+            let tx = tx.clone();
+            Box::new(move |_, event| tx.send(event).is_ok())
+        })?;
+        Some(Channel { host, id, events, vendor, closed: false })
     }
 
     /// False: not sent, and the channel counts as closed
@@ -94,6 +70,45 @@ impl<'a> Channel<'a> {
             }
         }
     }
+}
+
+/// Opens the channel at the first place that has one; its events go to the
+/// sink `sink` makes. The channel's id; None: no channel (logged).
+/// `refused_ends`: a refused open tries no further place (the service may
+/// be another app's at the moment: never open a second one beside it).
+pub(super) fn open_id(
+    host: &BtHost,
+    addr: [u8; 6],
+    vendor: &'static str,
+    places: &[Place],
+    refused_ends: bool,
+    sink: impl Fn() -> RfcommSink,
+) -> Option<u32> {
+    let mut opened = Err(RfcommError::ServiceNotFound);
+    for place in places {
+        let go_on = match opened {
+            Err(RfcommError::ServiceNotFound) => true,
+            Err(RfcommError::Refused(_)) => !refused_ends,
+            _ => false,
+        };
+        if !go_on {
+            break;
+        }
+        opened = match *place {
+            Place::Service(uuid) => {
+                let Some(uuid) = bt_host::parse_uuid(uuid) else { continue };
+                host.rfcomm_open(addr, uuid, sink())
+            }
+            Place::Uuid(uuid) => host.rfcomm_open(addr, uuid, sink()),
+            Place::Channel(channel) => host.rfcomm_open_channel(addr, channel, sink()),
+        };
+    }
+    opened
+        .inspect_err(|e| {
+            tracing::info!("{vendor}: no control channel ({e:?}), the earbuds' mode stays as it is");
+        })
+        .ok()
+        .map(|o: RfcommOpened| o.id)
 }
 
 impl Drop for Channel<'_> {

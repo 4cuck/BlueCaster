@@ -24,6 +24,21 @@
 //! anyway, and set back when the codec does not appear. Their dual
 //! connection switch is never written (the hint tells the user).
 //!
+//! While a stream runs, the same channel carries noise control ([`CONTROL`])
+//! and each bud's battery. The session starts as the app starts it, then
+//! the model, the batteries and the listening mode are read. The mode
+//! written is the strongest noise cancelling level, adaptive, transparency
+//! or off; any level reported counts as noise cancellation. The modes
+//! offered are known for a few model codes; other models that report a
+//! mode are offered every one, and a mode they do not take goes. Nothing is
+//! offered until the earbuds report a mode. A write's acknowledgement only
+//! means it arrived, so the mode is read back before it is shown.
+//!
+//! While another app controls the earbuds over a channel of its own, its
+//! traffic is only watched ([`Protocol::observe`]): the mode and the
+//! batteries come from what the earbuds answer or report. A mode write they
+//! take leaves the mode unknown until they report the new one.
+//!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -32,8 +47,10 @@ use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
+use ipc::{BudBattery, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
+use super::control::{Control, Out, Protocol};
 use super::{Asked, CodecSwitch};
 
 /// The control service (RFCOMM)
@@ -45,7 +62,7 @@ pub const SWITCH: CodecSwitch = CodecSwitch { codecs: &[CodecKind::Ldac, CodecKi
 
 const START: u8 = 0x55;
 /// The control word the host sends: CRC present, a headset, status 0
-const CONTROL: u16 = 0x0160;
+const HOST_CONTROL: u16 = 0x0160;
 const CONTROL_CRC: u16 = 0x0020;
 /// The status in an answer: 0 = accepted
 const CONTROL_STATUS: u16 = 0x001F;
@@ -88,7 +105,7 @@ fn crc16(bytes: &[u8]) -> u16 {
 /// A frame the host sends, with the CRC
 fn frame(command: u16, seq: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = vec![START];
-    out.extend(CONTROL.to_le_bytes());
+    out.extend(HOST_CONTROL.to_le_bytes());
     out.extend(command.to_le_bytes());
     out.extend((payload.len() as u16).to_le_bytes());
     out.push(seq);
@@ -403,9 +420,342 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     write(&mut link, before)
 }
 
+/// Noise control and the buds' batteries ([`super::Vendor::control`])
+pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: |_| Box::new(Noise::new()) };
+
+const BATTERY_READ: u16 = 0xC007;
+/// The batteries, sent on their own when they change
+const BATTERY_PUSH: u16 = 0xE001;
+const NOISE_READ: u16 = 0xC01E;
+const NOISE_WRITE: u16 = 0xF00F;
+/// The listening mode, sent on their own when it changes on the earbuds
+const NOISE_PUSH: u16 = 0xE003;
+/// The noise read's payload as the official app sends it; some earbuds may
+/// want none
+const NOISE_READ_APP: &[u8] = &[0x03];
+
+/// The listening mode's values. Of the three noise cancelling levels the
+/// strongest is the one written.
+const ANC_HIGH: u8 = 0x01;
+const ANC_MID: u8 = 0x02;
+const ANC_LOW: u8 = 0x03;
+const ADAPTIVE: u8 = 0x04;
+const OFF: u8 = 0x05;
+const TRANSPARENCY: u8 = 0x07;
+/// The mode's group in a noise answer: `group, value, 00` each
+const NOISE_GROUP_MODE: u8 = 0x01;
+
+/// Battery places in a battery report
+const BATTERY_LEFT: u8 = 0x02;
+const BATTERY_RIGHT: u8 = 0x03;
+const BATTERY_CASE: u8 = 0x04;
+/// Headphones' one battery
+const BATTERY_SINGLE: u8 = 0x06;
+
+/// From a mode written to its read-back, and between read-backs (some
+/// earbuds report the old mode at first)
+const READ_BACK: Duration = Duration::from_secs(1);
+const READ_BACK_AGAIN: Duration = Duration::from_secs(2);
+const READ_BACKS: u8 = 2;
+
+const ALL_MODES: [NoiseMode; 4] =
+    [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency, NoiseMode::Adaptive];
+
+/// The listening modes of the models known, by the code they report; None
+/// for the others, which are offered every mode until they refuse one
+fn model_modes(model: u16) -> Option<&'static [NoiseMode]> {
+    match model {
+        // Ear (3a)
+        0xB190 => Some(&ALL_MODES),
+        // Ear (1): no adaptive noise cancelling
+        0xB181 => Some(&[NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]),
+        // Ear (stick), Ear (open): no noise control
+        0xB157 | 0xB174 => Some(&[]),
+        _ => None,
+    }
+}
+
+fn noise_value(mode: NoiseMode) -> u8 {
+    match mode {
+        NoiseMode::Off => OFF,
+        NoiseMode::NoiseCancellation => ANC_HIGH,
+        NoiseMode::Transparency => TRANSPARENCY,
+        NoiseMode::Adaptive => ADAPTIVE,
+    }
+}
+
+/// The mode in a noise answer or report; every noise cancelling level is
+/// noise cancellation
+fn noise_reported(payload: &[u8]) -> Option<NoiseMode> {
+    let [_, value, _] = *payload.as_chunks::<3>().0.iter().find(|g| g[0] == NOISE_GROUP_MODE)?;
+    match value {
+        ANC_HIGH | ANC_MID | ANC_LOW => Some(NoiseMode::NoiseCancellation),
+        ADAPTIVE => Some(NoiseMode::Adaptive),
+        OFF | 0x00 => Some(NoiseMode::Off),
+        TRANSPARENCY | 0xFE => Some(NoiseMode::Transparency),
+        _ => None,
+    }
+}
+
+/// A battery report: `count, (place, level) x count`; the level's bit 7 is
+/// charging, the rest the percentage
+fn batteries(payload: &[u8]) -> Vec<(u8, BudBattery)> {
+    let Some((&count, cells)) = payload.split_first() else { return Vec::new() };
+    cells
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .take(usize::from(count))
+        .filter(|&&[_, level]| level & 0x7F <= 100)
+        .map(|&[place, level]| (place, BudBattery { percent: level & 0x7F, charging: level & 0x80 != 0 }))
+        .collect()
+}
+
+/// A command as received: reports may come with bit 15 cleared too
+fn received_command(command: u16) -> u16 {
+    if command & 0xF000 == 0x6000 { command | 0x8000 } else { command }
+}
+
+/// A mode asked for, until the earbuds report it or not
+struct Pending {
+    mode: NoiseMode,
+    /// When it is read back next; None while that read runs
+    read_at: Option<Instant>,
+    reads: u8,
+}
+
+/// The noise control protocol on one channel ([`Protocol`])
+struct Noise {
+    frames: Frames,
+    seq: u8,
+    /// Requests not sent yet: one is sent at a time
+    queue: VecDeque<(u16, Vec<u8>)>,
+    /// The answer to the request sent, waited for until then
+    waiting: Option<(u16, Instant)>,
+    model: Option<u16>,
+    /// The earbuds reported a listening mode: they have noise control
+    heard: bool,
+    noise_read: &'static [u8],
+    /// Asked for and not taken: not offered again until reported
+    refused: Vec<NoiseMode>,
+    asked: Option<Pending>,
+}
+
+impl Noise {
+    fn new() -> Noise {
+        Noise {
+            frames: Frames::default(),
+            seq: 0,
+            queue: VecDeque::new(),
+            waiting: None,
+            model: None,
+            heard: false,
+            noise_read: NOISE_READ_APP,
+            refused: Vec::new(),
+            asked: None,
+        }
+    }
+
+    fn push(&mut self, command: u16, payload: &[u8]) {
+        self.queue.push_back((command, payload.to_vec()));
+    }
+
+    /// Sends the next request once the one before is answered or given up
+    fn send_next(&mut self, out: &mut Out) {
+        if self.waiting.is_some() {
+            return;
+        }
+        let Some((command, payload)) = self.queue.pop_front() else { return };
+        self.seq = next_seq(self.seq);
+        out.send(frame(command, self.seq, &payload));
+        self.waiting = Some((answer_to(command), Instant::now() + ANSWER_TIMEOUT));
+    }
+
+    fn update_modes(&self, out: &mut Out) {
+        let base = self.model.and_then(model_modes).unwrap_or(&ALL_MODES);
+        out.status.noise_modes = if !self.heard || base.is_empty() {
+            Vec::new()
+        } else {
+            ALL_MODES
+                .into_iter()
+                .filter(|m| (base.contains(m) || out.status.noise == Some(*m)) && !self.refused.contains(m))
+                .collect()
+        };
+    }
+
+    fn refuse(&mut self, mode: NoiseMode, out: &mut Out) {
+        tracing::info!("Nothing: {mode:?} not taken, no longer offered");
+        self.asked = None;
+        self.refused.push(mode);
+        self.update_modes(out);
+    }
+
+    fn on_frame(&mut self, f: &Frame, out: &mut Out) {
+        let command = received_command(f.command);
+        if self.waiting.is_some_and(|(c, _)| c == command) {
+            self.waiting = None;
+        }
+        let accepted = f.status() == 0;
+        match command {
+            c if c == answer_to(MODEL_READ) && accepted => {
+                self.model = model(&f.payload);
+                if let Some(m) = self.model {
+                    tracing::info!("Nothing: model {m:04X}");
+                }
+            }
+            c if c == answer_to(BATTERY_READ) && accepted => self.on_battery(&f.payload, out),
+            BATTERY_PUSH => self.on_battery(&f.payload, out),
+            c if c == answer_to(NOISE_READ) && accepted => self.on_noise(&f.payload, true, out),
+            NOISE_PUSH => self.on_noise(&f.payload, false, out),
+            c if c == answer_to(NOISE_WRITE) && !accepted => {
+                if let Some(a) = self.asked.take() {
+                    tracing::info!("Nothing: {:?} refused (status {:02X})", a.mode, f.status());
+                    self.refuse(a.mode, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_battery(&mut self, payload: &[u8], out: &mut Out) {
+        for (place, b) in batteries(payload) {
+            match place {
+                BATTERY_LEFT => out.status.left = Some(b),
+                BATTERY_RIGHT => out.status.right = Some(b),
+                BATTERY_CASE => out.status.case = Some(b),
+                // Headphones: shown as both sides
+                BATTERY_SINGLE => {
+                    out.status.left = Some(b);
+                    out.status.right = Some(b);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A mode reported; `read`: as the answer to a read (a read-back)
+    fn on_noise(&mut self, payload: &[u8], read: bool, out: &mut Out) {
+        let Some(mode) = noise_reported(payload) else { return };
+        if !self.heard {
+            self.heard = true;
+            tracing::info!("Nothing: noise control reported ({mode:?})");
+        }
+        if let Some(a) = self.asked.as_mut() {
+            if a.mode == mode {
+                tracing::info!("Nothing: {mode:?} in force");
+                self.asked = None;
+            } else if read && a.read_at.is_none() {
+                if a.reads < READ_BACKS {
+                    a.read_at = Some(Instant::now() + READ_BACK_AGAIN);
+                } else {
+                    let asked = a.mode;
+                    self.refuse(asked, out);
+                }
+            }
+        }
+        self.refused.retain(|m| *m != mode);
+        out.status.noise = Some(mode);
+        self.update_modes(out);
+    }
+}
+
+impl Protocol for Noise {
+    fn name(&self) -> &'static str {
+        "Nothing"
+    }
+
+    /// The session start as the app sends it, the model, the batteries and
+    /// the listening mode, one after another
+    fn start(&mut self, out: &mut Out) {
+        self.push(VERSION_READ, &[]);
+        self.push(ACTIVATE, &[]);
+        self.push(MODEL_READ, &[]);
+        self.push(BATTERY_READ, &[]);
+        self.push(NOISE_READ, self.noise_read);
+        self.send_next(out);
+    }
+
+    fn received(&mut self, data: &[u8], out: &mut Out) {
+        for f in self.frames.feed(data) {
+            self.on_frame(&f, out);
+        }
+        self.send_next(out);
+    }
+
+    fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
+        // A write not sent yet is replaced
+        self.queue.retain(|(c, _)| *c != NOISE_WRITE);
+        self.push(NOISE_WRITE, &[0x01, noise_value(mode), 0x00]);
+        self.asked = Some(Pending { mode, read_at: Some(Instant::now() + READ_BACK), reads: 0 });
+        self.send_next(out);
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        [self.waiting.map(|(_, t)| t), self.asked.as_ref().and_then(|a| a.read_at)].into_iter().flatten().min()
+    }
+
+    fn timer(&mut self, now: Instant, out: &mut Out) {
+        if let Some((command, until)) = self.waiting
+            && now >= until
+        {
+            self.waiting = None;
+            tracing::info!("Nothing: no answer to {:04X}", command | 0x8000);
+            if command == answer_to(NOISE_READ) {
+                if !self.heard && !self.noise_read.is_empty() {
+                    // Asked once more as other apps do, without the payload
+                    self.noise_read = &[];
+                    self.queue.push_front((NOISE_READ, Vec::new()));
+                } else if let Some(a) = self.asked.as_mut()
+                    && a.read_at.is_none()
+                {
+                    if a.reads < READ_BACKS {
+                        a.read_at = Some(now + READ_BACK_AGAIN);
+                    } else {
+                        tracing::info!("Nothing: {:?} not read back", a.mode);
+                        self.asked = None;
+                    }
+                }
+            }
+        }
+        if let Some(a) = self.asked.as_mut()
+            && a.read_at.is_some_and(|t| now >= t)
+        {
+            a.read_at = None;
+            a.reads += 1;
+            let payload = self.noise_read;
+            self.push(NOISE_READ, payload);
+        }
+        self.send_next(out);
+    }
+
+    /// The earbuds' answers and reports only: the app's requests tell
+    /// nothing the earbuds do not report themselves
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for f in self.frames.feed(data) {
+            let accepted = f.status() == 0;
+            match received_command(f.command) {
+                c if c == answer_to(BATTERY_READ) && accepted => self.on_battery(&f.payload, out),
+                BATTERY_PUSH => self.on_battery(&f.payload, out),
+                c if (c == answer_to(NOISE_READ) && accepted) || c == NOISE_PUSH => {
+                    if let Some(mode) = noise_reported(&f.payload) {
+                        out.status.noise = Some(mode);
+                    }
+                }
+                // Taken in, not yet applied: the new mode is shown once reported
+                c if c == answer_to(NOISE_WRITE) && accepted => out.status.noise = None,
+                _ => {}
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ipc::BudsStatus;
 
     fn hex(s: &str) -> Vec<u8> {
         s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
@@ -505,5 +855,237 @@ mod tests {
         assert_eq!(value_for(CodecKind::Ldac), Some(LDAC));
         assert_eq!(value_for(CodecKind::LhdcV5), Some(LHDC));
         assert_eq!(value_for(CodecKind::Aac), None);
+    }
+
+    /// A frame as the earbuds send it
+    fn answer(command: u16, seq: u8, payload: &[u8]) -> Vec<u8> {
+        let mut f = frame(command, seq, payload);
+        f.truncate(f.len() - 2);
+        f.extend(crc16(&f).to_le_bytes());
+        f
+    }
+
+    #[test]
+    fn noise_frames() {
+        assert_eq!(frame(NOISE_READ, 0x08, &[]), hex("55 60 01 1E C0 00 00 08 71 1B"));
+        assert_eq!(frame(NOISE_READ, 0x09, NOISE_READ_APP), hex("55 60 01 1E C0 01 00 09 03 9B 49"));
+        let write = |seq, mode| frame(NOISE_WRITE, seq, &[0x01, noise_value(mode), 0x00]);
+        assert_eq!(write(0x0A, NoiseMode::Transparency), hex("55 60 01 0F F0 03 00 0A 01 07 00 F8 53"));
+        assert_eq!(write(0x0B, NoiseMode::Off), hex("55 60 01 0F F0 03 00 0B 01 05 00 F8 CF"));
+        assert_eq!(write(0x0C, NoiseMode::NoiseCancellation), hex("55 60 01 0F F0 03 00 0C 01 01 00 FB 7B"));
+        assert_eq!(write(0xCB, NoiseMode::Transparency), hex("55 60 01 0F F0 03 00 CB 01 07 00 C5 AF"));
+        assert_eq!(frame(BATTERY_READ, 0x01, &[]), hex("55 60 01 07 C0 00 00 01 AC DF"));
+    }
+
+    #[test]
+    fn noise_and_battery_reports() {
+        let f = one(&hex("55 60 01 1E 40 06 00 0C 01 07 00 02 04 00 10 7A"));
+        assert_eq!(noise_reported(&f.payload), Some(NoiseMode::Transparency));
+        assert_eq!(noise_reported(&hex("01 01 00 02 01 00")), Some(NoiseMode::NoiseCancellation));
+        assert_eq!(noise_reported(&hex("02 01 00 01 03 00")), Some(NoiseMode::NoiseCancellation));
+        assert_eq!(noise_reported(&hex("01 04 00")), Some(NoiseMode::Adaptive));
+        assert_eq!(noise_reported(&hex("01 05 00")), Some(NoiseMode::Off));
+        assert_eq!(noise_reported(&hex("01 00 00")), Some(NoiseMode::Off));
+        assert_eq!(noise_reported(&hex("01 FE 00")), Some(NoiseMode::Transparency));
+        assert_eq!(noise_reported(&hex("01 09 00")), None);
+        assert_eq!(noise_reported(&hex("02 04 00")), None);
+        assert_eq!(noise_reported(&hex("01 07")), None);
+        let charging = BudBattery { percent: 100, charging: true };
+        assert_eq!(
+            batteries(&hex("03 02 E4 03 64 04 32")),
+            [
+                (BATTERY_LEFT, charging),
+                (BATTERY_RIGHT, BudBattery { percent: 100, charging: false }),
+                (BATTERY_CASE, BudBattery { percent: 50, charging: false })
+            ]
+        );
+        // Cut short, a level beyond 100, more cells than counted
+        assert_eq!(batteries(&hex("02 02 E4 03")).len(), 1);
+        assert!(batteries(&hex("01 02 7F")).is_empty());
+        assert_eq!(batteries(&hex("01 02 10 03 10")).len(), 1);
+        assert!(batteries(&[]).is_empty());
+        assert_eq!(received_command(0x6003), NOISE_PUSH);
+        assert_eq!(received_command(0x401E), 0x401E);
+    }
+
+    /// Drives the start: version, activation, model, batteries, mode
+    fn started(model: &[u8], mode: u8) -> (Noise, Out) {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [frame(VERSION_READ, 1, &[])]);
+        p.received(&answer(0x4001, 1, b"4.0"), &mut out);
+        assert_eq!(out.take_sent(), [frame(ACTIVATE, 2, &[])]);
+        p.received(&answer(0x7001, 2, &[]), &mut out);
+        assert_eq!(out.take_sent(), [frame(MODEL_READ, 3, &[])]);
+        p.received(&answer(0x401C, 3, model), &mut out);
+        assert_eq!(out.take_sent(), [frame(BATTERY_READ, 4, &[])]);
+        // Battery answer and noise answer in pieces
+        let mut both = answer(0x4007, 4, &hex("02 02 32 03 B2"));
+        let cut = both.len() + 5;
+        both.extend(answer(0x401E, 5, &[0x01, mode, 0x00, 0x02, 0x01, 0x00]));
+        let (a, b) = both.split_at(cut);
+        p.received(a, &mut out);
+        assert_eq!(out.status.left, Some(BudBattery { percent: 50, charging: false }));
+        assert_eq!(out.take_sent(), [frame(NOISE_READ, 5, NOISE_READ_APP)]);
+        p.received(b, &mut out);
+        assert_eq!(out.status.right, Some(BudBattery { percent: 50, charging: true }));
+        assert!(out.take_sent().is_empty());
+        assert_eq!(p.deadline(), None);
+        (p, out)
+    }
+
+    #[test]
+    fn a_mode_is_written_and_read_back() {
+        let (mut p, mut out) = started(&hex("90 B1"), TRANSPARENCY);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        assert_eq!(out.status.noise_modes, ALL_MODES);
+        p.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        assert_eq!(out.take_sent(), [frame(NOISE_WRITE, 6, &[0x01, ANC_HIGH, 0x00])]);
+        p.received(&answer(0x700F, 6, &[]), &mut out);
+        // Shown only once read back
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        let at = p.deadline().unwrap();
+        p.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [frame(NOISE_READ, 7, NOISE_READ_APP)]);
+        // A slow model: the old mode first, the new one at the next read
+        p.received(&answer(0x401E, 7, &hex("01 07 00 02 01 00")), &mut out);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [frame(NOISE_READ, 8, NOISE_READ_APP)]);
+        p.received(&answer(0x401E, 8, &hex("01 01 00 02 01 00")), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(p.deadline(), None);
+        // Changed on the earbuds, reported without a CRC
+        p.received(&hex("55 00 01 03 E0 03 00 00 01 04 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+    }
+
+    #[test]
+    fn a_refused_or_ignored_mode_goes() {
+        // A model not known: every mode offered
+        let (mut p, mut out) = started(&hex("99 B1"), OFF);
+        assert_eq!(out.status.noise_modes, ALL_MODES);
+        p.set_noise(NoiseMode::Adaptive, &mut out);
+        out.take_sent();
+        let mut refused = hex("55 61 01 0F 70 00 00 06");
+        refused.extend(crc16(&refused).to_le_bytes());
+        p.received(&refused, &mut out);
+        assert!(!out.status.noise_modes.contains(&NoiseMode::Adaptive));
+        assert_eq!(p.deadline(), None);
+        // Acknowledged but never taken: gone after two read-backs
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        p.received(&answer(0x700F, 7, &[]), &mut out);
+        for seq in [8, 9] {
+            p.timer(p.deadline().unwrap(), &mut out);
+            p.received(&answer(0x401E, seq, &hex("01 05 00")), &mut out);
+        }
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Reported from the earbuds: offered again
+        p.received(&answer(NOISE_PUSH, 1, &hex("01 07 00")), &mut out);
+        assert!(out.status.noise_modes.contains(&NoiseMode::Transparency));
+    }
+
+    #[test]
+    fn models_without_noise_control_or_no_answer() {
+        let (_, out) = started(&hex("57 B1"), OFF);
+        assert!(out.status.noise_modes.is_empty());
+        let (_, out) = started(&hex("81 B1"), ANC_LOW);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(out.status.noise_modes.len(), 3);
+        // Nothing answers: every request given up in turn, the noise read
+        // once more without its payload, nothing offered
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        let mut sent = out.take_sent();
+        while let Some(at) = p.deadline() {
+            p.timer(at, &mut out);
+            sent.extend(out.take_sent());
+        }
+        assert_eq!(sent.len(), 6);
+        assert_eq!(sent[5], frame(NOISE_READ, 6, &[]));
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status, BudsStatus::default());
+    }
+
+    /// An answer that refuses (status 1)
+    fn refusal(command: u16, seq: u8, payload: &[u8]) -> Vec<u8> {
+        let mut f = answer(command, seq, payload);
+        f[1] |= 0x01;
+        f.truncate(f.len() - 2);
+        f.extend(crc16(&f).to_le_bytes());
+        f
+    }
+
+    #[test]
+    fn another_apps_traffic_is_watched() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        // The app's requests, in pieces, between pieces of the earbuds'
+        // answers: neither direction disturbs the other
+        let app = [frame(BATTERY_READ, 1, &[]), frame(NOISE_READ, 2, NOISE_READ_APP)].concat();
+        let earbuds =
+            [answer(0x4007, 1, &hex("03 02 E4 03 64 04 32")), hex("55 60 01 1E 40 06 00 0C 01 07 00 02 04 00 10 7A")]
+                .concat();
+        for (a, e) in app.chunks(5).zip(earbuds.chunks(4)) {
+            p.observe(a, false, &mut out);
+            p.observe(e, true, &mut out);
+        }
+        for e in earbuds.chunks(4).skip(app.chunks(5).len()) {
+            p.observe(e, true, &mut out);
+        }
+        assert_eq!(out.status.left, Some(BudBattery { percent: 100, charging: true }));
+        assert_eq!(out.status.case, Some(BudBattery { percent: 50, charging: false }));
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // The app's write alone changes nothing; its acknowledgement leaves
+        // the mode unknown, the report brings it
+        p.observe(&frame(NOISE_WRITE, 3, &[0x01, ANC_HIGH, 0x00]), false, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        p.observe(&refusal(0x700F, 3, &[]), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        p.observe(&answer(0x700F, 3, &[]), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        p.observe(&answer(0x401E, 4, &hex("01 01 00 02 01 00")), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // Changed on the earbuds: a report without a CRC, and one with
+        // bit 15 cleared
+        p.observe(&hex("55 00 01 03 E0 03 00 00 01 04 00"), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        p.observe(&answer(0x6003, 5, &hex("01 05 00")), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // A battery report on its own
+        p.observe(&answer(BATTERY_PUSH, 6, &hex("01 03 21")), true, &mut out);
+        assert_eq!(out.status.right, Some(BudBattery { percent: 33, charging: false }));
+        // Nothing is ever sent, nothing offered
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn watching_ignores_what_it_cannot_place() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.observe(&hex("55 60 01 1E 40 06 00 0C 01 07 00 02 04 00 10 7A"), true, &mut out);
+        let before = out.status.clone();
+        // A noise answer as the app's: a request is never a report
+        p.observe(&answer(0x401E, 1, &hex("01 01 00")), false, &mut out);
+        // A refused read, a wrong CRC, a mode not known, another command,
+        // garbage
+        p.observe(&refusal(0x401E, 2, &hex("01 05 00")), true, &mut out);
+        let mut bad = answer(0x401E, 3, &hex("01 05 00"));
+        *bad.last_mut().unwrap() ^= 0xFF;
+        p.observe(&bad, true, &mut out);
+        p.observe(&answer(0x401E, 4, &hex("01 09 00")), true, &mut out);
+        p.observe(&answer(0x4029, 5, &[LDAC]), true, &mut out);
+        p.observe(&hex("55 55 FF 00 13 37 01 02 03 55"), true, &mut out);
+        p.observe(&(0..=255u8).collect::<Vec<_>>(), true, &mut out);
+        assert_eq!(out.status, before);
+        // Nothing reported: nothing known
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.observe(&frame(NOISE_READ, 1, NOISE_READ_APP), false, &mut out);
+        p.observe(&frame(NOISE_WRITE, 2, &[0x01, OFF, 0x00]), false, &mut out);
+        assert_eq!(out.status, BudsStatus::default());
     }
 }

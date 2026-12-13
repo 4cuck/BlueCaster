@@ -27,6 +27,23 @@
 //! Turning LDAC on may end their multipoint connection: that is never
 //! written back (the hint tells the user instead).
 //!
+//! While a stream runs, the same channel carries noise control ([`CONTROL`]).
+//! The sound mode is a few bytes whose first is the ambient mode (noise
+//! cancelling, transparency, normal); the rest is laid out per model. So
+//! only models whose layout is known by their digits get it, and a write
+//! changes only the ambient mode and, where the model has one, the choice
+//! between manual and adaptive noise cancelling: every other byte goes back
+//! as the earbuds reported it. Nothing is offered until they report their
+//! sound mode. A sub-mode of noise cancelling changes only while noise
+//! cancelling is on, so that comes first. A write the earbuds never
+//! acknowledge is not offered again.
+//!
+//! While another app controls the earbuds over a channel of its own, its
+//! traffic is only watched ([`Protocol::observe`]): the mode comes from the
+//! sound mode the earbuds report, for the models whose layout is known. A
+//! sound mode write they acknowledge leaves the mode unknown until they
+//! report it.
+//!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -35,8 +52,10 @@ use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
+use ipc::NoiseMode;
 
 use super::channel::{Channel, Place, Received};
+use super::control::{Control, Out, Protocol};
 use super::{Asked, CodecSwitch};
 
 /// The service, its last five digits left out ([`super::Vendor::services`])
@@ -383,6 +402,296 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     }
 }
 
+/// Noise control ([`super::Vendor::control`])
+pub const CONTROL: Control =
+    Control { places: control_places, protocol: |places| Box::new(Noise::new(model_of(places))) };
+
+/// The model's digits, from their own service among the places
+fn model_of(places: &[Place]) -> Option<u32> {
+    places.iter().find_map(|p| match p {
+        Place::Uuid(u) => model_digits(&bt_host::uuid_str(u)),
+        _ => None,
+    })
+}
+
+/// Where the control channel is ([`Control::places`]); their own service
+/// first, which tells [`CONTROL`]'s protocol the model
+fn control_places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+    places(host, addr).0
+}
+
+/// The sound mode's read, and its report when it changes on the earbuds
+const NOISE_READ: [u8; 2] = [0x06, 0x01];
+const NOISE_WRITE: [u8; 2] = [0x06, 0x81];
+
+/// The ambient mode, the sound mode's first byte
+const AMBIENT_NC: u8 = 0x00;
+const AMBIENT_TRANSPARENCY: u8 = 0x01;
+const AMBIENT_NORMAL: u8 = 0x02;
+/// Noise cancelling chosen by hand or adapting itself
+const NC_MANUAL: u8 = 0x00;
+const NC_ADAPTIVE: u8 = 0x01;
+
+/// The sound mode of a model
+struct Layout {
+    /// The model's digits in the service UUID
+    model: u32,
+    /// Its length in bytes
+    len: usize,
+    /// Where it holds manual or adaptive noise cancelling, if it has both
+    nc_mode: Option<usize>,
+}
+
+const LAYOUTS: &[Layout] = &[
+    // Liberty 4 NC (A3947)
+    Layout { model: 0xB3947, len: 7, nc_mode: Some(3) },
+    // Liberty 3 Pro (A3952)
+    Layout { model: 0xB3952, len: 6, nc_mode: Some(3) },
+    // Space One (A3035)
+    Layout { model: 0xB3035, len: 6, nc_mode: Some(3) },
+    // Space Q45 (A3040)
+    Layout { model: 0xB3040, len: 6, nc_mode: Some(3) },
+    // Space 2 (D1402)
+    Layout { model: 0xD1402, len: 6, nc_mode: None },
+];
+
+impl Layout {
+    fn of(model: Option<u32>) -> Option<&'static Layout> {
+        LAYOUTS.iter().find(|l| Some(l.model) == model)
+    }
+
+    fn modes(&self) -> Vec<NoiseMode> {
+        let mut modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];
+        if self.nc_mode.is_some() {
+            modes.push(NoiseMode::Adaptive);
+        }
+        modes
+    }
+
+    /// The mode a sound mode of this layout holds
+    fn mode(&self, bytes: &[u8]) -> Option<NoiseMode> {
+        if bytes.len() != self.len {
+            return None;
+        }
+        match bytes[0] {
+            AMBIENT_NC if self.nc_mode.is_some_and(|i| bytes[i] == NC_ADAPTIVE) => Some(NoiseMode::Adaptive),
+            AMBIENT_NC => Some(NoiseMode::NoiseCancellation),
+            AMBIENT_TRANSPARENCY => Some(NoiseMode::Transparency),
+            AMBIENT_NORMAL => Some(NoiseMode::Off),
+            _ => None,
+        }
+    }
+
+    /// `current` with `mode` in force, every other byte as it is
+    fn with(&self, current: &[u8], mode: NoiseMode) -> Vec<u8> {
+        let mut out = current.to_vec();
+        out[0] = match mode {
+            NoiseMode::Off => AMBIENT_NORMAL,
+            NoiseMode::Transparency => AMBIENT_TRANSPARENCY,
+            NoiseMode::NoiseCancellation | NoiseMode::Adaptive => AMBIENT_NC,
+        };
+        if let Some(i) = self.nc_mode {
+            match mode {
+                NoiseMode::Adaptive => out[i] = NC_ADAPTIVE,
+                // Another sub-mode (by hand, or for travel) stays
+                NoiseMode::NoiseCancellation if out[i] == NC_ADAPTIVE => out[i] = NC_MANUAL,
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The next sound mode to write on the way from `current` to `mode`;
+    /// None: there. A sub-mode changes only while noise cancelling is on:
+    /// noise cancelling comes first, the rest as it is.
+    fn next_write(&self, current: &[u8], mode: NoiseMode) -> Option<Vec<u8>> {
+        let target = self.with(current, mode);
+        if target == current {
+            return None;
+        }
+        if current[0] != AMBIENT_NC && target[0] == AMBIENT_NC && target[1..] != current[1..] {
+            let mut first = current.to_vec();
+            first[0] = AMBIENT_NC;
+            return Some(first);
+        }
+        Some(target)
+    }
+}
+
+/// A packet sent and waited for
+struct Sent {
+    bytes: Vec<u8>,
+    /// Times sent
+    tries: usize,
+    until: Instant,
+}
+
+/// The noise control protocol on one channel ([`Protocol`])
+struct Noise {
+    packets: Packets,
+    layout: Option<&'static Layout>,
+    /// The sound mode as last reported or acknowledged
+    current: Option<Vec<u8>>,
+    /// The mode asked for, until written in full or given up
+    asked: Option<NoiseMode>,
+    waiting: Option<Sent>,
+    /// Not acknowledged: not offered again until reported
+    refused: Vec<NoiseMode>,
+}
+
+impl Noise {
+    fn new(model: Option<u32>) -> Noise {
+        Noise {
+            packets: Packets::default(),
+            layout: Layout::of(model),
+            current: None,
+            asked: None,
+            waiting: None,
+            refused: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, bytes: Vec<u8>, out: &mut Out) {
+        out.send(bytes.clone());
+        self.waiting = Some(Sent { bytes, tries: 1, until: Instant::now() + STATE_WAITS[0] });
+    }
+
+    fn waiting_for(&self, command: [u8; 2]) -> bool {
+        self.waiting.as_ref().is_some_and(|w| w.bytes[5..7] == command)
+    }
+
+    fn update_modes(&self, out: &mut Out) {
+        out.status.noise_modes = match (self.layout, &self.current) {
+            (Some(l), Some(_)) => l.modes().into_iter().filter(|m| !self.refused.contains(m)).collect(),
+            _ => Vec::new(),
+        };
+    }
+
+    /// Writes the next step towards the mode asked for, or ends the ask
+    fn write_next(&mut self, out: &mut Out) {
+        let (Some(layout), Some(current), Some(mode)) = (self.layout, &self.current, self.asked) else { return };
+        match layout.next_write(current, mode) {
+            Some(bytes) => self.send(packet(NOISE_WRITE, &bytes), out),
+            None => {
+                tracing::info!("Soundcore: {mode:?} in force");
+                self.asked = None;
+                out.status.noise = layout.mode(current);
+            }
+        }
+    }
+
+    fn on_mode(&mut self, body: &[u8], out: &mut Out) {
+        let Some(layout) = self.layout else { return };
+        if self.waiting_for(NOISE_READ) {
+            self.waiting = None;
+        }
+        let Some(mode) = layout.mode(body) else {
+            tracing::info!("Soundcore: a sound mode of {} bytes not understood", body.len());
+            return;
+        };
+        if self.current.is_none() {
+            tracing::info!("Soundcore: sound mode reported ({mode:?})");
+        }
+        self.current = Some(body.to_vec());
+        self.refused.retain(|m| *m != mode);
+        // While a write runs, the mode shown waits for its end
+        if self.asked.is_none() {
+            out.status.noise = Some(mode);
+        }
+        self.update_modes(out);
+    }
+
+    fn on_ack(&mut self, out: &mut Out) {
+        if !self.waiting_for(NOISE_WRITE) {
+            return;
+        }
+        let Some(sent) = self.waiting.take() else { return };
+        // The body written, between the header and the checksum
+        self.current = Some(sent.bytes[HEADER..sent.bytes.len() - 1].to_vec());
+        self.write_next(out);
+    }
+}
+
+impl Protocol for Noise {
+    fn name(&self) -> &'static str {
+        "Soundcore"
+    }
+
+    /// Reads the sound mode, of a model whose layout is known
+    fn start(&mut self, out: &mut Out) {
+        if self.layout.is_none() {
+            tracing::info!("Soundcore: sound mode layout not known for this model, no noise control");
+            return;
+        }
+        self.send(packet(NOISE_READ, &[]), out);
+    }
+
+    fn received(&mut self, data: &[u8], out: &mut Out) {
+        for p in self.packets.feed(data) {
+            match p.command {
+                NOISE_READ => self.on_mode(&p.body, out),
+                NOISE_WRITE => self.on_ack(out),
+                _ => {}
+            }
+        }
+    }
+
+    fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
+        self.asked = Some(mode);
+        // A write running goes on; its acknowledgement brings the next step
+        if !self.waiting_for(NOISE_WRITE) {
+            self.waiting = None;
+            self.write_next(out);
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.waiting.as_ref().map(|w| w.until)
+    }
+
+    fn timer(&mut self, now: Instant, out: &mut Out) {
+        let Some(w) = self.waiting.as_mut() else { return };
+        if now < w.until {
+            return;
+        }
+        if let Some(&wait) = STATE_WAITS.get(w.tries) {
+            w.tries += 1;
+            w.until = now + wait;
+            out.send(w.bytes.clone());
+            return;
+        }
+        let write = self.waiting_for(NOISE_WRITE);
+        self.waiting = None;
+        if !write {
+            tracing::info!("Soundcore: no answer to the sound mode read");
+        } else if let Some(mode) = self.asked.take() {
+            tracing::info!("Soundcore: {mode:?} not acknowledged, no longer offered");
+            self.refused.push(mode);
+            self.update_modes(out);
+        }
+    }
+
+    /// The earbuds' packets only: the app's requests tell nothing the
+    /// earbuds do not report themselves
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for p in self.packets.feed(data) {
+            match p.command {
+                NOISE_READ => {
+                    if let Some(mode) = self.layout.and_then(|l| l.mode(&p.body)) {
+                        out.status.noise = Some(mode);
+                    }
+                }
+                // A write taken: the new mode is shown once reported
+                NOISE_WRITE => out.status.noise = None,
+                _ => {}
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,5 +797,196 @@ mod tests {
         other[7..11].copy_from_slice(b"3947");
         assert_eq!(ldac_in_state(Some(0xB3035), &other), None);
         assert_eq!(ldac_in_state(Some(0xB3035), &state[..80]), None);
+    }
+
+    #[test]
+    fn sound_mode_packets() {
+        let normal = hex("02 50 01 00 01 01 03");
+        assert_eq!(packet(NOISE_WRITE, &normal), hex("08 ee 00 00 00 06 81 11 00 02 50 01 00 01 01 03 e6"));
+        assert_eq!(
+            packet(NOISE_WRITE, &hex("00 30 01 00 01 01 03")),
+            hex("08 ee 00 00 00 06 81 11 00 00 30 01 00 01 01 03 c4")
+        );
+        assert_eq!(packet(NOISE_READ, &[]), hex("08 ee 00 00 00 06 01 0a 00 07"));
+        assert_eq!(one(&hex("09 ff 00 00 01 06 81 0a 00 9a")), Packet { command: NOISE_WRITE, body: vec![] });
+    }
+
+    #[test]
+    fn layouts() {
+        let l4 = Layout::of(Some(0xB3947)).unwrap();
+        assert_eq!(l4.modes().len(), 4);
+        assert_eq!(l4.mode(&hex("02 50 01 00 01 01 03")), Some(NoiseMode::Off));
+        assert_eq!(l4.mode(&hex("00 30 01 00 01 01 03")), Some(NoiseMode::NoiseCancellation));
+        assert_eq!(l4.mode(&hex("00 30 01 01 01 01 03")), Some(NoiseMode::Adaptive));
+        assert_eq!(l4.mode(&hex("00 30 01 02 01 01 03")), Some(NoiseMode::NoiseCancellation));
+        assert_eq!(l4.mode(&hex("01 30 01 00 01 01 03")), Some(NoiseMode::Transparency));
+        // Another length, an ambient mode not known
+        assert_eq!(l4.mode(&hex("02 50 01 00 01 01")), None);
+        assert_eq!(l4.mode(&hex("05 50 01 00 01 01 03")), None);
+        // Normal to adaptive: noise cancelling first, then the sub-mode
+        let normal = hex("02 50 01 00 01 01 03");
+        let first = l4.next_write(&normal, NoiseMode::Adaptive).unwrap();
+        assert_eq!(first, hex("00 50 01 00 01 01 03"));
+        assert_eq!(l4.next_write(&first, NoiseMode::Adaptive), Some(hex("00 50 01 01 01 01 03")));
+        assert_eq!(l4.next_write(&normal, NoiseMode::NoiseCancellation), Some(first.clone()));
+        assert_eq!(l4.next_write(&first, NoiseMode::NoiseCancellation), None);
+        // Adaptive to noise cancelling by hand, and to transparency
+        let adaptive = hex("00 50 01 01 01 01 03");
+        assert_eq!(l4.next_write(&adaptive, NoiseMode::NoiseCancellation), Some(hex("00 50 01 00 01 01 03")));
+        assert_eq!(l4.next_write(&adaptive, NoiseMode::Transparency), Some(hex("01 50 01 01 01 01 03")));
+        // Space 2: the ambient mode only
+        let space2 = Layout::of(Some(0xD1402)).unwrap();
+        assert_eq!(space2.modes().len(), 3);
+        assert_eq!(space2.mode(&hex("01 5f ff 00 00 01")), Some(NoiseMode::Transparency));
+        assert_eq!(space2.mode(&hex("00 3f ff 00 00 01")), Some(NoiseMode::NoiseCancellation));
+        assert_eq!(space2.next_write(&hex("01 5f ff 00 00 01"), NoiseMode::Off), Some(hex("02 5f ff 00 00 01")));
+        assert!(Layout::of(Some(0xB3936)).is_none());
+        assert!(Layout::of(None).is_none());
+    }
+
+    fn report(body: &str) -> Vec<u8> {
+        let mut p = packet(NOISE_READ, &hex(body));
+        p[..5].copy_from_slice(&FROM_EARBUDS);
+        let last = p.len() - 1;
+        p[last] = checksum(&p[..last]);
+        p
+    }
+
+    const ACK: &str = "09 ff 00 00 01 06 81 0a 00 9a";
+
+    #[test]
+    fn a_mode_is_written_step_by_step() {
+        let mut p = Noise::new(Some(0xB3947));
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
+        // The answer in pieces, after a battery report
+        let mut stream = hex("09 ff 00 00 01 01 03 0c 00 03 04 20");
+        stream.extend(report("02 50 01 00 01 01 03"));
+        for piece in stream.chunks(4) {
+            p.received(piece, &mut out);
+        }
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert_eq!(out.status.noise_modes.len(), 4);
+        assert_eq!(p.deadline(), None);
+        p.set_noise(NoiseMode::Adaptive, &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("00 50 01 00 01 01 03"))]);
+        p.received(&hex(ACK), &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("00 50 01 01 01 01 03"))]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        p.received(&hex(ACK), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        // Changed on the earbuds
+        p.received(&report("01 50 01 01 01 01 03"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+    }
+
+    #[test]
+    fn a_write_never_acknowledged_goes() {
+        let mut p = Noise::new(Some(0xD1402));
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.received(&report("00 3f ff 00 00 01"), &mut out);
+        out.take_sent();
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        while let Some(at) = p.deadline() {
+            p.timer(at, &mut out);
+        }
+        // Sent three times, then given up
+        assert_eq!(out.take_sent(), vec![packet(NOISE_WRITE, &hex("01 3f ff 00 00 01")); 3]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
+    }
+
+    #[test]
+    fn nothing_offered_without_a_known_layout_or_a_report() {
+        // A model not known: nothing asked, a report ignored
+        let mut p = Noise::new(Some(0xB3936));
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.received(&report("00 30 01 00 01 01 03"), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+        // No answer to the read: nothing offered, until a report comes
+        let mut p = Noise::new(Some(0xB3035));
+        let mut out = Out::default();
+        p.start(&mut out);
+        while let Some(at) = p.deadline() {
+            p.timer(at, &mut out);
+        }
+        assert_eq!(out.take_sent().len(), 3);
+        assert!(out.status.noise_modes.is_empty());
+        // A report of another length is not understood
+        p.received(&report("00 30 01 00 01 01 03"), &mut out);
+        assert!(out.status.noise_modes.is_empty());
+        p.received(&report("00 30 00 01 00 03"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        assert_eq!(out.status.noise_modes.len(), 4);
+    }
+
+    #[test]
+    fn another_apps_traffic_is_watched() {
+        let mut p = Noise::new(Some(0xB3947));
+        let mut out = Out::default();
+        // The app's requests, in pieces, between pieces of the earbuds'
+        // answers: neither direction disturbs the other
+        let app = [packet([0x01, 0x03], &[]), packet(NOISE_READ, &[])].concat();
+        let earbuds = [hex("09 ff 00 00 01 01 03 0c 00 03 04 20"), report("01 50 01 00 01 01 03")].concat();
+        let mut pieces = earbuds.chunks(3);
+        for a in app.chunks(4) {
+            p.observe(a, false, &mut out);
+            if let Some(e) = pieces.next() {
+                p.observe(e, true, &mut out);
+            }
+        }
+        for e in pieces {
+            p.observe(e, true, &mut out);
+        }
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // The app's write alone changes nothing; its acknowledgement leaves
+        // the mode unknown, the report brings it
+        p.observe(&packet(NOISE_WRITE, &hex("00 50 01 01 01 01 03")), false, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        p.observe(&hex(ACK), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        p.observe(&report("00 50 01 01 01 01 03"), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        // Changed on the earbuds
+        p.observe(&report("02 50 01 01 01 01 03"), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+        // The older layout's report of the sheet, to Space 2
+        let mut p = Noise::new(Some(0xD1402));
+        p.observe(&report("00 3f ff 00 00 01"), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+    }
+
+    #[test]
+    fn watching_ignores_what_it_cannot_place() {
+        // A model whose layout is not known, or none: nothing shown
+        for model in [Some(0xB3936), None] {
+            let mut p = Noise::new(model);
+            let mut out = Out::default();
+            p.observe(&hex("09 ff 00 00 01 06 01 0e 00 02 02 01 00 23"), true, &mut out);
+            p.observe(&report("00 30 01 00 01 01 03"), true, &mut out);
+            assert_eq!(out.status, ipc::BudsStatus::default());
+        }
+        let mut p = Noise::new(Some(0xB3947));
+        let mut out = Out::default();
+        p.observe(&report("00 30 01 00 01 01 03"), true, &mut out);
+        let before = out.status.clone();
+        // A report as the app's, another length, an ambient mode not known,
+        // a wrong checksum, another command, garbage
+        p.observe(&packet(NOISE_READ, &hex("01 30 01 00 01 01 03")), false, &mut out);
+        p.observe(&report("01 30 01 00 01 01"), true, &mut out);
+        p.observe(&report("07 30 01 00 01 01 03"), true, &mut out);
+        let mut bad = report("01 30 01 00 01 01 03");
+        *bad.last_mut().unwrap() ^= 1;
+        p.observe(&bad, true, &mut out);
+        p.observe(&hex("09 ff 00 00 01 01 7f 0b 00 01 95"), true, &mut out);
+        p.observe(&(0..=255u8).collect::<Vec<_>>(), true, &mut out);
+        assert_eq!(out.status, before);
     }
 }

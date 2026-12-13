@@ -36,7 +36,9 @@ Home shows a card for each saved audio device, with its state and battery. The c
   - Choosing a codec turns Auto-select off. Turn Auto-select back on in Codecs.
   - If a codec other than the one you chose is in use, the codec line briefly shows the reason, e.g. **aptX Adaptive (Opus is unsupported)**. After that, a warning mark stays. Hover over the mark to see the reason.
 - **Link quality**: a small graph while the device streams.
-- **AirPods** (experimental; developer mode only until tested with real AirPods): the battery of each earbud and of the case, and **Noise control** with the modes your model has (**Off**, **Noise cancellation**, **Transparency**, **Adaptive**). These appear a few seconds after streaming starts.
+- **Earbud battery and noise control** (experimental; developer mode only until tested with real earbuds): the battery of each earbud and of the case, and **Noise control** with the modes your model has (**Off**, **Noise cancellation**, **Transparency**, **Adaptive**). These appear a few seconds after streaming starts.
+  - Supported makers: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme and TOZO. The details shown depend on what each model reports.
+  - When another app on this PC controls the earbuds through BlueCaster, **Noise control** shows the mode set in that app. To change the mode, use that app. BlueCaster takes over again when that app closes.
 - **Errors** show their cause and, where one exists, a button that fixes the problem (**Replace with WinUSB driver**, **Restart Bluetooth**, **Try again**, ...).
 - **Notices** above the cards, shown until you close them: another Bluetooth adapter is active in Windows, or OPPO earbuds turned Hi-Res on (see [OPPO Hi-Res](#oppo-hi-res)).
 
@@ -334,7 +336,7 @@ An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its d
 | Tab | Settings |
 |:--------|:---------|
 | General | Appearance: Language, theme (System / Light / Dark)<br>Startup: **Start with Windows** and **Start in the tray** (see [Start with Windows](#autostart)), **Minimize to System Tray** and **Open the tray window from** (see [Tray and Flyout](#tray))<br>Notifications: **Notify when a device connects** (on by default); **Notify when the battery is low**: **Below 20%** (the default), **Below 10%**, **Below 5%** or **Never**, once per connection |
-| Shortcuts | Shortcuts for **Connect or disconnect**, **Switch to the next device**, **Mute or unmute the microphone** and **Reset audio delay** (see [Delay that grows](#growing-delay)). For AirPods, **Noise control** has **Next mode** and one shortcut for each mode. To set a shortcut, select its button and press the keys: Ctrl, Alt, Shift or Win together with a letter, a digit, F1 to F24, Space, an arrow key, Insert, Delete, Home, End, Page Up or Page Down. The shortcuts work in every app, including games. When another app already uses a shortcut, the shortcut's row says so. |
+| Shortcuts | Shortcuts for **Connect or disconnect**, **Switch to the next device**, **Mute or unmute the microphone** and **Reset audio delay** (see [Delay that grows](#growing-delay)). For earbuds with noise control, **Noise control** has **Next mode** and one shortcut for each mode. To set a shortcut, select its button and press the keys: Ctrl, Alt, Shift or Win together with a letter, a digit, F1 to F24, Space, an arrow key, Insert, Delete, Home, End, Page Up or Page Down. The shortcuts work in every app, including games. When another app already uses a shortcut, the shortcut's row says so. |
 | Updates | **Check for Updates**, **Check for Updates on Startup**, **Include Pre-releases in Update Checks**, **Update now** (see [Updates](#updates)) |
 | Advanced | **Developer mode** (see [Advanced and Developer Mode](advanced#developer-mode)), **Open Settings Folder**, **Run setup**, **Back up**, **Restore**, **Reset all settings** |
 
@@ -353,7 +355,7 @@ The **Setup Wizard** opens on the first start, until you finish or skip it once.
 BlueCaster keeps running in the system tray, with or without the window.
 
 - **Left-click** the tray icon to open the flyout: the device and its state, **Connect** / **Disconnect**, the volume, the device switcher, the codec, the link quality and **Open BlueCaster**. Press Esc or click elsewhere to hide the flyout.
-- **Right-click** for the menu: **Open BlueCaster**, the first 10 devices (click one to connect it), the AirPods **Noise control** modes while streaming to AirPods, **Disconnect** and **Exit**.
+- **Right-click** for the menu: **Open BlueCaster**, the first 10 devices (click one to connect it), the **Noise control** modes while streaming to earbuds with noise control, **Disconnect** and **Exit**.
 - To see the battery level of the device you're streaming to as a number on the tray icon, turn on **Developer > Features > Show battery level on the tray icon** in developer mode. If the device doesn't report a battery level, the tray icon keeps the BlueCaster logo.
 
 ### Where the flyout opens {#flyout-position}
