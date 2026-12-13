@@ -40,7 +40,9 @@
 //! in UGREEN's app (deep when none is), adaptive is D1, and off and
 //! transparency keep the depth they had where UGREEN's app writes that
 //! value. A write is read back before the new mode shows. The battery is
-//! one value for both sides: not read.
+//! one value for both sides: not read. While another app controls the
+//! headphones, the mode shows from their state answers and events
+//! ([`Protocol::observe`]).
 //!
 //! UGREEN's company id in a Device ID record is assumed, not seen. Not tried
 //! with real headphones yet: used only in developer mode
@@ -629,6 +631,9 @@ struct Noise {
     raw: Option<u8>,
     /// Modes the headphones refused
     refused: Vec<NoiseMode>,
+    /// Watched: an answer with a valid checksum came, so the channel speaks
+    /// this protocol and its events (which have no checksum) are taken
+    answered: bool,
 }
 
 impl Noise {
@@ -762,6 +767,32 @@ impl Protocol for Noise {
             // No answer to a write: it may still be taken
             Some(Pending::Write(_)) => self.request(Pending::State, out),
             None => self.settled(out),
+        }
+    }
+
+    /// Only the headphones' frames are read: the app's requests tell nothing
+    /// their answers do not. The mode shows from a state answer or a noise
+    /// control event, never from a write's answer. Events count only after
+    /// an answer with a valid checksum.
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for f in self.frames.feed(data) {
+            let raw = match f {
+                Frame::Answer { command, status, data } => {
+                    self.answered = true;
+                    if command != STATE_READ || status == 0 {
+                        continue;
+                    }
+                    data.get(STATE_NOISE).copied()
+                }
+                Frame::Event { event: EVENT_NOISE, data } if self.answered => data.first().copied(),
+                _ => None,
+            };
+            if let Some(mode) = raw.and_then(noise_mode) {
+                out.status.noise = Some(mode);
+            }
         }
     }
 }
@@ -1105,6 +1136,76 @@ mod tests {
         let mut out = Out::default();
         p.start(&mut out);
         p.received(&answer(STATE_READ, 0x00, &state_noise(0xA1)), &mut out);
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    /// Feeds `bytes` in pieces of `n`, `from_earbuds` as given
+    fn watch(p: &mut Noise, out: &mut Out, bytes: &[u8], n: usize, from_earbuds: bool) {
+        for piece in bytes.chunks(n) {
+            p.observe(piece, from_earbuds, out);
+        }
+    }
+
+    #[test]
+    fn watched_in_both_directions() {
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        // An event before any answer: the channel may not be UGREEN's
+        p.observe(&hex("85 86 87 00 02 B2"), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // The app's state read and the answer, interleaved
+        let request = hex("AA BB CC 04 01 00 31 91");
+        let answer = answer(STATE_READ, 0x01, &state_noise(0xB1));
+        for (i, piece) in answer.chunks(3).enumerate() {
+            if let Some(r) = request.chunks(3).nth(i) {
+                p.observe(r, false, &mut out);
+            }
+            p.observe(piece, true, &mut out);
+        }
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // A write and its answer: not enough on their own
+        watch(&mut p, &mut out, &noise_frame(0xD2), 2, false);
+        watch(&mut p, &mut out, &self::answer(NOISE, 0x01, &[0xD2]), 2, true);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // The read-back, an event of another kind in the same piece
+        let mut both = self::answer(STATE_READ, 0x01, &state_noise(0xD2));
+        both.extend(hex("85 86 87 00 04 01"));
+        p.observe(&both, true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // A change made on the headphones, the sheet's event in pieces
+        watch(&mut p, &mut out, &hex("85 86 87 00 02 D1"), 1, true);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        watch(&mut p, &mut out, &hex("85 86 87 00 02 A0"), 4, true);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Events sent the other way are no report
+        p.observe(&hex("85 86 87 00 02 A1"), false, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.left, None);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn watched_without_sense() {
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.observe(&answer(STATE_READ, 0x01, &state_noise(0xA1)), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // A wrong checksum, a refused or short read, a value not known,
+        // another event, text of another service: no change
+        let mut bad = answer(STATE_READ, 0x01, &state_noise(0xD2));
+        let last = bad.len() - 1;
+        bad[last] ^= 0xFF;
+        p.observe(&bad, true, &mut out);
+        p.observe(&answer(STATE_READ, 0x00, &state_noise(0xD2)), true, &mut out);
+        p.observe(&answer(STATE_READ, 0x01, &[0x50, 0, 0]), true, &mut out);
+        p.observe(&answer(STATE_READ, 0x01, &state_noise(0x77)), true, &mut out);
+        p.observe(&hex("85 86 87 00 02 E5"), true, &mut out);
+        p.observe(&hex("85 86 87 00 0C 01"), true, &mut out);
+        p.observe(b"\r\n+CIND: 0,0\r\nOK\r\n", true, &mut out);
+        p.observe(&[0xDD; 300], true, &mut out);
+        p.observe(&[0xDD, 0xEE, 0xFF, 0x04, 0x01, 0xFF], true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
         assert!(out.status.noise_modes.is_empty());
     }
 }
