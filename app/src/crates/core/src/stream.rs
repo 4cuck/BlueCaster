@@ -2443,6 +2443,8 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             }
         }
     };
+    // The vendors the codec switch asked vendor_made about, and its answer
+    let mut vendors_checked: Vec<(&str, bool)> = Vec::new();
     if let Some(wanted) = req.codec.filter(|&k| !remote.has(k))
         && remote.audio_sinks_in_use == 0
         && !stopped()
@@ -2458,7 +2460,12 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 );
                 continue;
             }
-            if stopped() || !vendor_made(&host, &req, &mut records, kept.as_deref(), v.id) {
+            if stopped() {
+                continue;
+            }
+            let theirs = vendor_made(&host, &req, &mut records, kept.as_deref(), v.id);
+            vendors_checked.push((v.id, theirs));
+            if !theirs {
                 continue;
             }
             other_vendor = true;
@@ -2948,7 +2955,11 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         vendor::VENDORS
             .iter()
             .filter(|v| v.control.is_some() && (inner.developer() || !v.untested))
-            .find(|v| vendor_made(&host, &req, &mut records, kept.as_deref(), v.id))
+            .find(|v| match vendors_checked.iter().find(|(id, _)| *id == v.id) {
+                // Told already (its codec switch): not asked, nor logged, again
+                Some(&(_, theirs)) => theirs,
+                None => vendor_made(&host, &req, &mut records, kept.as_deref(), v.id),
+            })
             .and_then(|v| v.control.as_ref())
     };
     if let Some(c) = control {
