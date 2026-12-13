@@ -1559,6 +1559,7 @@
   "ui.settings.key_connect_toggle": "Підключити або відключити",
   "ui.settings.key_next_device": "Перейти до наступного пристрою",
   "ui.settings.key_mic_mute": "Вимкнути або ввімкнути мікрофон",
+  "ui.settings.key_noise_cycle": "Наступний режим",
   "ui.settings.key_set": "Призначити сполучення клавіш",
   "ui.settings.key_recording": "Натисніть сполучення клавіш…",
   "ui.settings.key_recording_hint": "Утримуйте Ctrl, Alt, Shift або Win і натисніть клавішу. Esc — скасувати.",

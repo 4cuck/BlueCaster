@@ -2188,11 +2188,15 @@ pub enum HotkeyAction {
     NoiseCancellation,
     NoiseTransparency,
     NoiseAdaptive,
+    /// The earbuds' next listening mode, in the order they offer them
+    NoiseCycle,
+    /// Turns the earbuds' noise control off
+    NoiseOff,
 }
 
 impl HotkeyAction {
     /// Every action, in the order Settings lists them
-    pub const ALL: [HotkeyAction; 7] = [
+    pub const ALL: [HotkeyAction; 9] = [
         HotkeyAction::ConnectToggle,
         HotkeyAction::NextDevice,
         HotkeyAction::MicMute,
@@ -2200,6 +2204,8 @@ impl HotkeyAction {
         HotkeyAction::NoiseCancellation,
         HotkeyAction::NoiseTransparency,
         HotkeyAction::NoiseAdaptive,
+        HotkeyAction::NoiseCycle,
+        HotkeyAction::NoiseOff,
     ];
 
     /// The key in Settings.hotkeys
@@ -2212,6 +2218,8 @@ impl HotkeyAction {
             HotkeyAction::NoiseCancellation => "noise_cancellation",
             HotkeyAction::NoiseTransparency => "noise_transparency",
             HotkeyAction::NoiseAdaptive => "noise_adaptive",
+            HotkeyAction::NoiseCycle => "noise_cycle",
+            HotkeyAction::NoiseOff => "noise_off",
         }
     }
 
@@ -2220,7 +2228,12 @@ impl HotkeyAction {
         HotkeyAction::ALL.into_iter().find(|a| a.as_str() == name)
     }
 
-    /// The listening mode the action turns on or off
+    /// A noise control action (Settings lists them under a heading of their own)
+    pub fn is_noise(self) -> bool {
+        matches!(self, HotkeyAction::NoiseCycle | HotkeyAction::NoiseOff) || self.noise_mode().is_some()
+    }
+
+    /// The listening mode a mode key turns on or off (not Next mode or Off)
     pub fn noise_mode(self) -> Option<NoiseMode> {
         match self {
             HotkeyAction::NoiseCancellation => Some(NoiseMode::NoiseCancellation),
