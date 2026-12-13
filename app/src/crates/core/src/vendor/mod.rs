@@ -205,7 +205,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[],
         switch: Some(nothing::SWITCH),
-        control: None,
+        control: Some(nothing::CONTROL),
         untested: true,
     },
     // Anker's Soundcore: LDAC turned on as in their app. The service's last
@@ -218,7 +218,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[],
         switch: Some(soundcore::SWITCH),
-        control: None,
+        control: Some(soundcore::CONTROL),
         untested: true,
     },
     // EarFun: LDAC or the aptX family, as their codec setting chooses. Their
