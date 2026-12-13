@@ -36,7 +36,7 @@ use super::channel::Place;
 use super::control::{Control, Out, Protocol};
 
 /// What the generic noise control uses ([`super::Vendor::control`])
-pub const CONTROL: Control = Control { places, protocol: || Box::new(Tozo::new()) };
+pub const CONTROL: Control = Control { places, protocol: |_| Box::new(Tozo::new()) };
 
 fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
     vec![Place::Channel(1)]

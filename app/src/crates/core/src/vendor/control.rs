@@ -31,8 +31,9 @@ pub struct Control {
     /// Where the control service is looked for, in order. May read the
     /// device's SDP records (it runs on the session's thread).
     pub places: fn(&BtHost, [u8; 6]) -> Vec<Place>,
-    /// A fresh protocol state for one channel
-    pub protocol: fn() -> Box<dyn Protocol>,
+    /// A fresh protocol state for one channel, given the places
+    /// [`Control::places`] found (a model may be told by its service)
+    pub protocol: fn(&[Place]) -> Box<dyn Protocol>,
 }
 
 /// What a protocol call asks of the session
@@ -225,7 +226,7 @@ fn run(
             opens += 1;
             next_open = None;
             let places = places.get_or_insert_with(|| (control.places)(host, device));
-            let mut fresh = (control.protocol)();
+            let mut fresh = (control.protocol)(places);
             name = fresh.name();
             let sink = || -> bt_host::RfcommSink {
                 let tx = tx.clone();

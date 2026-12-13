@@ -481,7 +481,7 @@ fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
     PLACES.to_vec()
 }
 
-fn protocol() -> Box<dyn Protocol> {
+fn protocol(_: &[super::Place]) -> Box<dyn Protocol> {
     Box::new(Noise::default())
 }
 

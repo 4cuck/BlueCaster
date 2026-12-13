@@ -541,7 +541,7 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
 }
 
 /// Noise control over the serial port service ([`super::Vendor::control`])
-pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: || Box::new(Noise::default()) };
+pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: |_| Box::new(Noise::default()) };
 
 const NOISE: u8 = 0x09;
 /// Byte of the state read's answer

@@ -695,7 +695,7 @@ fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
     PLACES.to_vec()
 }
 
-fn noise() -> Box<dyn control::Protocol> {
+fn noise(_: &[Place]) -> Box<dyn control::Protocol> {
     Box::new(Noise::default())
 }
 

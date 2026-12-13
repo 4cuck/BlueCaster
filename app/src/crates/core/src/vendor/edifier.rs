@@ -529,7 +529,7 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
 }
 
 /// Noise control over the control service ([`super::Vendor::control`])
-pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: || Box::new(Noise::new()) };
+pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: |_| Box::new(Noise::new()) };
 
 const CAPABILITIES: u8 = 0xD8;
 const NOISE_READ: u8 = 0xCC;

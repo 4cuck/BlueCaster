@@ -39,7 +39,7 @@ use super::control::{Control, Out, Protocol};
 pub const SERVICE: &str = "25e97ff7-24ce-4c4c-8951-f764a708f7b5";
 
 /// What the generic noise control uses ([`super::Vendor::control`])
-pub const CONTROL: Control = Control { places, protocol: || Box::new(Pixel::new()) };
+pub const CONTROL: Control = Control { places, protocol: |_| Box::new(Pixel::new()) };
 
 fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
     vec![Place::Service(SERVICE)]

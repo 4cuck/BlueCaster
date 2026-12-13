@@ -47,7 +47,7 @@ fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
     vec![Place::Service(SERVICE)]
 }
 
-fn protocol() -> Box<dyn Protocol> {
+fn protocol(_: &[super::Place]) -> Box<dyn Protocol> {
     Box::new(Gaia::new())
 }
 

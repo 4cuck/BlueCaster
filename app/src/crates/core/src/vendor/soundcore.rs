@@ -41,7 +41,6 @@
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
-use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -398,20 +397,20 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
 }
 
 /// Noise control ([`super::Vendor::control`])
-pub const CONTROL: Control = Control { places: control_places, protocol: || Box::new(Noise::new(MODEL.get())) };
+pub const CONTROL: Control = Control { places: control_places, protocol: |places| Box::new(Noise::new(model_of(places))) };
 
-thread_local! {
-    /// The model's digits [`control_places`] found, for the protocol the
-    /// session creates next on the same thread
-    static MODEL: Cell<Option<u32>> = const { Cell::new(None) };
+/// The model's digits, from their own service among the places
+fn model_of(places: &[Place]) -> Option<u32> {
+    places.iter().find_map(|p| match p {
+        Place::Uuid(u) => model_digits(&bt_host::uuid_str(u)),
+        _ => None,
+    })
 }
 
-/// Where the control channel is ([`Control::places`]); keeps the model's
-/// digits for [`CONTROL`]'s protocol
+/// Where the control channel is ([`Control::places`]); their own service
+/// first, which tells [`CONTROL`]'s protocol the model
 fn control_places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
-    let (places, model) = places(host, addr);
-    MODEL.set(model);
-    places
+    places(host, addr).0
 }
 
 /// The sound mode's read, and its report when it changes on the earbuds

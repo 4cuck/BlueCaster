@@ -40,7 +40,7 @@ fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
     PLACES.to_vec()
 }
 
-fn protocol() -> Box<dyn control::Protocol> {
+fn protocol(_: &[super::Place]) -> Box<dyn control::Protocol> {
     Box::new(Jabra::default())
 }
 

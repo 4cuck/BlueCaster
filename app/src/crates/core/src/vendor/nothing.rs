@@ -416,7 +416,7 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
 }
 
 /// Noise control and the buds' batteries ([`super::Vendor::control`])
-pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: || Box::new(Noise::new()) };
+pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: |_| Box::new(Noise::new()) };
 
 const BATTERY_READ: u16 = 0xC007;
 /// The batteries, sent on their own when they change

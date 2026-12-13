@@ -33,7 +33,7 @@ const PLACES: [Place; 3] = [
     Place::Service("00001101-0000-1000-8000-00805f9b34fb"),
 ];
 
-pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: || Box::new(Realme::new()) };
+pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: |_| Box::new(Realme::new()) };
 
 const BATTERY_READ: u16 = 0x0106;
 const NOISE_READ: u16 = 0x010C;
