@@ -49,7 +49,7 @@ Umstieg von v1 oder 2.0.x (A2DP Windows Bridge)? Führen Sie das Installationspr
 Stecken Sie den USB-Bluetooth-Adapter ein und starten Sie BlueCaster. Der **Einrichtungsassistent** führt Sie in vier Schritten zur ersten Verbindung.
 
 - Der Assistent öffnet sich, wenn es noch kein Audiogerät gibt oder keinen Adapter mit WinUSB.
-- **Später einrichten** überspringt die restlichen Schritte. **Einstellungen > Einrichtung ausführen** öffnet den Assistenten erneut.
+- **Später einrichten** überspringt die restlichen Schritte. **Einstellungen > Erweitert > Einrichtung ausführen** öffnet den Assistenten erneut.
 
 ### 1. Adapter auswählen
 

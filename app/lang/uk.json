@@ -1538,6 +1538,7 @@
   "ui.adapter.repaired": "%s працює належним чином",
   "ui.adapter.afh_bad": "Введіть канали Wi-Fi від 1 до 14, напр. 6,11",
   "ui.settings.appearance": "Оформлення",
+  "ui.settings.general": "Загальні",
   "ui.settings.startup": "Запуск",
   "ui.settings.start_minimized": "Запускати в області сповіщень",
   "ui.settings.start_minimized_logon": "Коли BlueCaster запускається разом із Windows, з'являється лише значок в області сповіщень.",

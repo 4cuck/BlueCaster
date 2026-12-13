@@ -331,20 +331,18 @@ An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its d
 
 ### Settings
 
-| Section | Settings |
+| Tab | Settings |
 |:--------|:---------|
-| Appearance | Language, theme (System / Light / Dark) |
-| Startup | **Start with Windows** and **Start in the tray** (see [Start with Windows](#autostart)), **Minimize to System Tray** and **Open the tray window from** (see [Tray and Flyout](#tray)) |
+| General | Appearance: Language, theme (System / Light / Dark)<br>Startup: **Start with Windows** and **Start in the tray** (see [Start with Windows](#autostart)), **Minimize to System Tray** and **Open the tray window from** (see [Tray and Flyout](#tray))<br>Notifications: **Notify when a device connects** (on by default); **Notify when the battery is low**: **Below 20%** (the default), **Below 10%**, **Below 5%** or **Never**, once per connection |
 | Keyboard shortcuts | Shortcuts for **Connect or disconnect**, **Switch to the next device**, **Mute or unmute the microphone** and **Reset audio delay** (see [Delay that grows](#growing-delay)). For AirPods, **Noise control** has **Next mode** and one shortcut for each mode. To set a shortcut, select its button and press the keys: Ctrl, Alt, Shift or Win together with a letter, a digit, F1 to F24, Space, an arrow key, Insert, Delete, Home, End, Page Up or Page Down. The shortcuts work in every app, including games. When another app already uses a shortcut, the shortcut's row says so. |
-| Notifications | **Notify when a device connects** (on by default); **Notify when the battery is low**: **Below 20%** (the default), **Below 10%**, **Below 5%** or **Never**, once per connection |
 | Updates | **Check for Updates**, **Check for Updates on Startup**, **Include Pre-releases in Update Checks**, **Update now** (see [Updates](#updates)) |
 | Advanced | **Developer mode** (see [Advanced and Developer Mode](advanced#developer-mode)), **Open Settings Folder**, **Run setup**, **Back up**, **Restore**, **Reset all settings** |
 
-**Quit BlueCaster** is at the bottom. **About** shows the version, the licenses and the virtual audio cables' dialog.
+**Quit BlueCaster** is at the bottom of every tab. **About** shows the version, the licenses and the virtual audio cables' dialog.
 
 ### First-Run Setup
 
-The **Setup Wizard** opens on the first start, until you finish or skip it once. **Settings > Run setup** opens it again. See [Setup](setup#first-run).
+The **Setup Wizard** opens on the first start, until you finish or skip it once. **Settings > Advanced > Run setup** opens it again. See [Setup](setup#first-run).
 
 1. Choose the adapter, driver and firmware. Devices Windows paired through the adapter are listed first, since they stop working with Windows.
 2. Find your audio devices. **Connect** saves a device with the best settings for it and connects it. **Import pairings from Windows** takes over devices Windows paired (see [Import Pairings from Windows](#import-pairings)). **Next** works without a device.
@@ -360,7 +358,7 @@ BlueCaster keeps running in the system tray, with or without the window.
 
 ### Where the flyout opens {#flyout-position}
 
-**Settings > Open the tray window from**:
+**Settings > General > Open the tray window from**:
 
 | Choice | The tray icon opens | The flyout |
 |:-------|:--------------------|:-----------|
@@ -370,20 +368,20 @@ BlueCaster keeps running in the system tray, with or without the window.
 
 ### Minimizing and closing {#tray-minimize}
 
-- With **Settings > Minimize to System Tray** on (the default), minimizing or closing the window only hides it in the tray. Streaming continues.
+- With **Settings > General > Minimize to System Tray** on (the default), minimizing or closing the window only hides it in the tray. Streaming continues.
 - With the setting off, the window minimizes to the taskbar, and closing it quits BlueCaster.
 - **Exit** in the tray menu, or **Settings > Quit BlueCaster**, stops streaming, releases the adapter and closes BlueCaster completely.
 
 ## Start with Windows {#autostart}
 
-**Settings > Start with Windows** starts BlueCaster when you sign in.
+**Settings > General > Start with Windows** starts BlueCaster when you sign in.
 
 - With **Start in the tray** on, only the tray icon appears.
 - With **Start in the tray** off (the default), the main window opens.
 
 ## Settings Folder {#settings-folder}
 
-BlueCaster keeps its settings, saved devices, pairings and logs in `%AppData%\BlueCaster` (**Settings > Open Settings Folder**). To use a different folder, such as one shared by several Windows installations on the same PC:
+BlueCaster keeps its settings, saved devices, pairings and logs in `%AppData%\BlueCaster` (**Settings > Advanced > Open Settings Folder**). To use a different folder, such as one shared by several Windows installations on the same PC:
 
 1. Quit BlueCaster (**Settings > Quit BlueCaster**).
 2. To keep your current settings, copy everything in `%AppData%\BlueCaster` to the new folder.
@@ -398,7 +396,7 @@ Don't run BlueCaster on two installations with the same folder at the same time.
 
 ## Backup, Restore and Reset {#backup}
 
-**Settings > Backup** saves your settings, profiles, saved devices and firmware files to one .zip file.
+**Settings > Advanced > Backup** saves your settings, profiles, saved devices and firmware files to one .zip file.
 
 - **Back up** asks where to save the file. Turn on **Include pairings** to keep your headphones' pairings too. The pairing keys stay encrypted, so only the same Windows account can restore them.
 - **Restore** opens a backup and shows when it was created. Restoring replaces your current settings and saved devices, and the pairings if the backup has them. Pairings that are not in the backup are kept. A backup from a newer version of BlueCaster can't be restored.
@@ -837,7 +835,7 @@ For the command line, see [LE Audio options](advanced#le-audio-cli).
 
 ## Updates {#updates}
 
-BlueCaster checks GitHub Releases for new versions, at most once a day (**Settings > Check for Updates on Startup**). **Include Pre-releases in Update Checks** also offers beta releases.
+BlueCaster checks GitHub Releases for new versions, at most once a day (**Settings > Updates > Check for Updates on Startup**). **Include Pre-releases in Update Checks** also offers beta releases.
 
 - A new version shows a dialog with what is new, **Update now** and **Later**. **Later** keeps the update in Settings until the next version comes out.
 - **Update now** downloads the signed update. If an audio device is connected, BlueCaster waits until the device disconnects. BlueCaster then installs the new version and restarts automatically.

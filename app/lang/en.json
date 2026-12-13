@@ -1538,6 +1538,7 @@
   "ui.adapter.repaired": "%s is working properly",
   "ui.adapter.afh_bad": "Enter Wi-Fi channels from 1 to 14, e.g. 6,11",
   "ui.settings.appearance": "Appearance",
+  "ui.settings.general": "General",
   "ui.settings.startup": "Startup",
   "ui.settings.start_minimized": "Start in the tray",
   "ui.settings.start_minimized_logon": "Only the tray icon appears when BlueCaster starts with Windows.",

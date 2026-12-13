@@ -10,7 +10,7 @@ nav_order: 2.3
 
 Cihazları test etmek, bağlantıda ince ayar yapmak ve BlueCaster'ın ne gönderdiğini denetlemek için araçlar. Çoğu kullanıcının bu araçlara hiç ihtiyacı olmaz.
 
-- Bu araçların çoğu **Ayarlar > Geliştirici modu** gerektirir.
+- Bu araçların çoğu **Ayarlar > Gelişmiş > Geliştirici modu** gerektirir.
 - Diğerleri uzmanlara yönelik araçlardır: komut satırı, HCI yakalamaları ve eş alıcı testi.
 
 ## İçindekiler
@@ -23,7 +23,7 @@ Cihazları test etmek, bağlantıda ince ayar yapmak ve BlueCaster'ın ne gönde
 
 ## Geliştirici modu {#developer-mode}
 
-**Ayarlar > Geliştirici modu** yeniden başlatma gerektirmeden etkinleşir. Geliştirici modu şunları ekler:
+**Ayarlar > Gelişmiş > Geliştirici modu** yeniden başlatma gerektirmeden etkinleşir. Geliştirici modu şunları ekler:
 
 - [Geliştirici](#developer) ve **Araçlar** ekranları
 - Codec ayarlarında SBC **Çerçeve ayarları** (bkz. [Codec seçenekleri](#developer-codec-options))

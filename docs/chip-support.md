@@ -42,7 +42,7 @@ The [developer note](chip-bringup-dev) covers the design behind this and what is
 
 ## Step 1: Give the adapter to BlueCaster
 
-1. **Settings > Developer mode**: on
+1. **Settings > Advanced > Developer mode**: on
 2. **Adapters**: on the adapter's card, click **Replace with WinUSB driver** (Windows asks for administrator permission). For a chip BlueCaster cannot use yet, this button is only enabled in developer mode.
 3. If the card says **Replug or restart Windows**, do that.
 

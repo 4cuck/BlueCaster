@@ -1538,6 +1538,7 @@
   "ui.adapter.repaired": "%s está funcionando corretamente",
   "ui.adapter.afh_bad": "Insira canais Wi-Fi de 1 a 14, por exemplo, 6,11",
   "ui.settings.appearance": "Aparência",
+  "ui.settings.general": "Geral",
   "ui.settings.startup": "Inicialização",
   "ui.settings.start_minimized": "Iniciar na área de notificação",
   "ui.settings.start_minimized_logon": "Apenas o ícone da área de notificação aparece quando o BlueCaster inicia com o Windows.",

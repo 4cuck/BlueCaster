@@ -1538,6 +1538,7 @@
   "ui.adapter.repaired": "%s düzgün çalışıyor",
   "ui.adapter.afh_bad": "1 ile 14 arasında Wi-Fi kanalları girin, ör. 6,11",
   "ui.settings.appearance": "Görünüm",
+  "ui.settings.general": "Genel",
   "ui.settings.startup": "Başlangıç",
   "ui.settings.start_minimized": "Bildirim alanında başlat",
   "ui.settings.start_minimized_logon": "BlueCaster Windows ile başladığında yalnızca bildirim alanı simgesi görünür.",

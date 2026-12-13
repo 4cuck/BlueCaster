@@ -1,6 +1,7 @@
 //! Settings > Keyboard shortcuts (issue #867): a row's button records the
 //! next shortcut pressed; Esc and keys that are no shortcut change nothing;
-//! the remove button clears the row.
+//! the remove button clears the row. Settings' tabs: the update notice
+//! opens Updates, another tab ends a recording.
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, TestAppContext};
@@ -14,7 +15,17 @@ fn open(cx: &mut TestAppContext, hotkeys: Value) -> (Harness, AnyWindowHandle, E
     s["settings"]["hotkeys"] = hotkeys;
     let mut h = Harness::start(cx, s);
     let (w, view) = h.open_sized(cx, (1000., 2400.), |window, cx| cx.new(|cx| Settings::new(window, cx)));
+    select(&mut h, cx, &view, Tab::Shortcuts);
     (h, w, view)
+}
+
+fn select(h: &mut Harness, cx: &mut TestAppContext, view: &Entity<Settings>, tab: Tab) {
+    cx.update(|cx| view.update(cx, |v, cx| v.select_tab(tab, cx)));
+    h.settle(cx);
+}
+
+fn tab(view: &Entity<Settings>, cx: &TestAppContext) -> Tab {
+    cx.read(|cx| view.read(cx).tab)
 }
 
 fn click(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, id: &str) {
@@ -63,4 +74,34 @@ fn the_remove_button_clears_the_row(cx: &mut TestAppContext) {
     let (mut h, w, _view) = open(cx, json!({"resync": "ctrl+alt+r", "noise_off": "win+alt+3"}));
     click(&mut h, cx, w, "key-clear-noise_off");
     assert_eq!(saved_keys(&h), json!({"resync": "ctrl+alt+r"}));
+}
+
+#[gpui_kit::test]
+fn another_tab_ends_the_recording(cx: &mut TestAppContext) {
+    let (mut h, w, view) = open(cx, json!({}));
+    click(&mut h, cx, w, "key-resync");
+    assert_eq!(recording(&view, cx), Some(HotkeyAction::Resync));
+    select(&mut h, cx, &view, Tab::General);
+    assert_eq!(recording(&view, cx), None);
+}
+
+#[gpui_kit::test]
+fn the_update_notice_opens_the_updates_tab(cx: &mut TestAppContext) {
+    let mut h = Harness::start(cx, snapshot());
+    let (_, view) = h.open_sized(cx, (1000., 1400.), |window, cx| cx.new(|cx| Settings::new(window, cx)));
+    h.settle(cx);
+    assert_eq!(tab(&view, cx), Tab::General);
+    // Asked for while Settings shows
+    cx.update(app::update_settings);
+    h.settle(cx);
+    assert_eq!(tab(&view, cx), Tab::Updates);
+}
+
+#[gpui_kit::test]
+fn the_update_notice_opens_the_updates_tab_of_a_new_settings(cx: &mut TestAppContext) {
+    let mut h = Harness::start(cx, snapshot());
+    cx.update(app::update_settings);
+    let (_, view) = h.open_sized(cx, (1000., 1400.), |window, cx| cx.new(|cx| Settings::new(window, cx)));
+    h.settle(cx);
+    assert_eq!(tab(&view, cx), Tab::Updates);
 }

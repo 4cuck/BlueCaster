@@ -1538,6 +1538,7 @@
   "ui.adapter.repaired": "%s 運作正常",
   "ui.adapter.afh_bad": "請輸入 1 到 14 的 Wi-Fi 通道，例如 6,11",
   "ui.settings.appearance": "外觀",
+  "ui.settings.general": "一般",
   "ui.settings.startup": "啟動",
   "ui.settings.start_minimized": "在系統匣中啟動",
   "ui.settings.start_minimized_logon": "BlueCaster 隨 Windows 啟動時只會顯示系統匣圖示。",

@@ -322,7 +322,7 @@ fn open_update_dialog(u: UpdateInfo, current: String, window: &mut Window, cx: &
                     window.close_dialog(cx);
                     if can_install {
                         // Settings shows the download and the install
-                        app::navigate(RouteName::Settings, cx);
+                        app::update_settings(cx);
                         host::update_install(&manifest, cx);
                     } else {
                         host::open_url(&url, cx);
