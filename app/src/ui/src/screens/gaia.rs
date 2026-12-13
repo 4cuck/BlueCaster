@@ -141,7 +141,7 @@ impl Gaia {
             card = card.child(ui::banner(
                 BannerKind::Info,
                 None,
-                Some(div().child(t("gaia.eq_mic_hint")).into_any_element()),
+                Some(div().child(t("gaia.eq_mic_note")).into_any_element()),
                 None,
                 None,
                 cx,
@@ -257,7 +257,15 @@ impl Gaia {
         let card = card.child(ui::banner(
             BannerKind::Warn,
             Some(t("gaia.anc_caution_title").into()),
-            Some(div().child(t("gaia.anc_caution")).into_any_element()),
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(t("gaia.anc_caution"))
+                    .child(t("gaia.modes_note"))
+                    .into_any_element(),
+            ),
             None,
             None,
             cx,
@@ -284,7 +292,6 @@ impl Gaia {
             _ => String::new(),
         };
         card.child(labelled(t("gaia.modes"), button_row(modes.into_iter()), cx))
-            .child(ui::hint(t("gaia.modes_hint"), cx))
             .child(labelled(t("gaia.anc_switch"), button_row(std::iter::once(anc)), cx))
             .when(!now.is_empty(), |d| d.child(ui::muted(now, cx)))
     }
