@@ -51,7 +51,8 @@
 //! comes too soon. The capabilities do not tell which modes there are, so
 //! the three are offered once a read gives one of them, and a mode the
 //! headphones refuse is dropped. The battery is one value for both sides:
-//! not read.
+//! not read. While another app controls the headphones, the mode shows from
+//! their mode answers in the older framing ([`Protocol::observe`]).
 //!
 //! Not tried with real headphones yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
@@ -763,6 +764,36 @@ impl Protocol for Noise {
         }
         self.next(now, out);
     }
+
+    /// Only the headphones' frames are read: the app's requests (`AA`) tell
+    /// nothing their answers do not. The mode shows from a mode answer or
+    /// push (0xCC), never from a write's answer; a capability answer without
+    /// noise control hides it. Frames of the newer framing fail the older
+    /// one's sum and are passed over.
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for f in self.frames.feed(data) {
+            if f.kind != VALUE {
+                continue;
+            }
+            match (f.command, f.data.first()) {
+                (CAPABILITIES, Some(&first)) => {
+                    self.done = !has_noise_control(first);
+                    if self.done {
+                        out.status.noise = None;
+                    }
+                }
+                (NOISE_READ, Some(&value)) if !self.done => {
+                    if let Some(mode) = noise_mode(value) {
+                        out.status.noise = Some(mode);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1045,5 +1076,76 @@ mod tests {
         let (_, out) = noise_run(0x03, 0x07);
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.noise, None);
+    }
+
+    /// Feeds `bytes` one by one, `from_earbuds` as given
+    fn watch(p: &mut Noise, out: &mut Out, bytes: &[u8], from_earbuds: bool) {
+        for &b in bytes {
+            p.observe(&[b], from_earbuds, out);
+        }
+    }
+
+    #[test]
+    fn watched_in_both_directions() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        // The app's capability read and the answer, interleaved byte by byte
+        let request = hex("AA 01 D8 21 9C");
+        let answer = old_answer(VALUE, CAPABILITIES, &[0x03, 1, 1, 1, 1, 1, 1, 1, 0]);
+        for (i, &b) in answer.iter().enumerate() {
+            if let Some(&r) = request.get(i) {
+                p.observe(&[r], false, &mut out);
+            }
+            p.observe(&[b], true, &mut out);
+        }
+        assert_eq!(out.status.noise, None);
+        // The mode read and its answer
+        watch(&mut p, &mut out, &hex("AA 01 CC 21 90"), false);
+        watch(&mut p, &mut out, &old_answer(VALUE, NOISE_READ, &[NOISE_CANCELLING, 6]), true);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // A write and its answer: not enough on their own
+        watch(&mut p, &mut out, &hex("AA 02 C1 03 21 89"), false);
+        p.observe(&old_answer(VALUE, NOISE_WRITE, &[NOISE_AMBIENT]), true, &mut out);
+        p.observe(&old_answer(ACK, NOISE_WRITE, &[]), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // The read-back, with another answer in the same piece
+        let mut both = old_answer(VALUE, NOISE_READ, &[NOISE_AMBIENT, 6]);
+        both.extend(hex("BB 02 D0 4D 21 F3"));
+        p.observe(&both, true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // A change made on the headphones
+        p.observe(&old_answer(VALUE, NOISE_READ, &[NOISE_OFF, 6]), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // A mode frame sent by the app is no report
+        p.observe(&old_answer(VALUE, NOISE_READ, &[NOISE_CANCELLING, 6]), false, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.left, None);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn watched_without_noise_control_or_sense() {
+        // Capabilities without noise control: a mode answer is not shown
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.observe(&old_answer(VALUE, CAPABILITIES, &[0x80, 1]), true, &mut out);
+        p.observe(&old_answer(VALUE, NOISE_READ, &[NOISE_CANCELLING, 6]), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // Garbage, a wrong sum, the newer framing, a mode not known: no change
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.observe(&old_answer(VALUE, NOISE_READ, &[NOISE_OFF, 6]), true, &mut out);
+        let mut bad = old_answer(VALUE, NOISE_READ, &[NOISE_AMBIENT, 6]);
+        let last = bad.len() - 1;
+        bad[last] ^= 0x01;
+        p.observe(&bad, true, &mut out);
+        p.observe(&hex("BB EC CC 00 02 10 02 B5"), true, &mut out);
+        p.observe(&old_answer(VALUE, NOISE_READ, &[0x07, 6]), true, &mut out);
+        p.observe(b"\r\n+CIND: 0,0\r\nOK\r\n", true, &mut out);
+        p.observe(&[0xBB; 300], true, &mut out);
+        p.observe(&[0xCC, 0x00, 0xFF], true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert!(out.status.noise_modes.is_empty());
     }
 }
