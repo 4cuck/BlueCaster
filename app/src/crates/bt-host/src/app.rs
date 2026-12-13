@@ -1207,6 +1207,13 @@ impl HostApp {
     }
 
     pub fn pause_stream(&mut self, stack: &Stack) {
+        self.request_suspend(stack);
+        self.set_streaming(false);
+        self.send_link_reads(stack);
+    }
+
+    /// Leave media state alone until the peer accepts the request.
+    pub fn request_suspend(&mut self, stack: &Stack) -> bool {
         if self.a2dp_cid != 0 && self.local_seid != 0 {
             let status = stack.a2dp_pause_stream(self.a2dp_cid, self.local_seid);
             tracing::debug!(
@@ -1216,10 +1223,10 @@ impl HostApp {
             );
             if status == ERROR_CODE_SUCCESS {
                 self.shared.update(|s| s.profiles_closing |= CLOSING_SUSPEND);
+                return true;
             }
         }
-        self.set_streaming(false);
-        self.send_link_reads(stack);
+        false
     }
 
     /// Paging long after the page timeout: the controller lost the Create

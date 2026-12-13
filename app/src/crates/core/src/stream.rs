@@ -3001,6 +3001,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut discontinuities = DiscontinuityLog::default();
     set_queue_max_wait(host.stats(), &encoder_config.peer);
     let mut health = StreamHealth::start(host.stats().clone(), format.sample_rate, active.health());
+    let mut idle = crate::idle_suspend::IdleSuspend::from_env();
     let mut resync = crate::loss_resync::LossResync::from_env();
     if resync.pct() > 0 {
         tracing::info!(
@@ -3032,14 +3033,15 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // More headphones (developer mode): those added play beside this stream,
     // each on its own connection, fed from this capture. Not set up unless
     // its tool is on in developer mode or one was added (the command line).
-    let _more_headphones = (inner.multi_output() || inner.multi_out.allowed())
+    let more_headphones = (inner.multi_output() || inner.multi_out.allowed())
         .then(|| inner.multi_out.attach(host.clone(), &req, kind, format, inner.event_sender()));
     // What the status says of the hearing aid (None: to be said), and
     // until when another status of this stream stays before it
     let mut shown_beside = None;
     let mut beside_after = Instant::now();
     while !stopped() {
-        inner.wait_tick(Duration::from_millis(200));
+        let suspended = idle.as_ref().is_some_and(|i| i.suspended);
+        inner.wait_tick(Duration::from_millis(if suspended { 20 } else { 200 }));
         if stopped() {
             break;
         }
@@ -3284,6 +3286,15 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         // again on it
         let lost = host.check_disconnected();
         let check = check_link(lost, host.stalled(), inner.power.stale(), inner.power.suspending());
+        if check != LinkCheck::Fine
+            && let Some(timer) = idle.as_mut()
+        {
+            timer.due(Instant::now(), None);
+            timer.suspended = false;
+            if let Some(p) = pipeline.as_ref() {
+                p.hold_for_idle(false);
+            }
+        }
         if check == LinkCheck::Fine {
             let mut side = A2dpSide {
                 inner,
@@ -3304,6 +3315,55 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 inner.notify(StreamState::Error, m);
                 lost_for_good = true;
                 break;
+            }
+            if let Some(timer) = idle.as_mut() {
+                let eligible = !headset.active()
+                    && beside.is_none()
+                    && more_headphones.is_none()
+                    && matches!(
+                        current_source,
+                        SourceRequest::SystemLoopback
+                            | SourceRequest::VirtualDevice { .. }
+                            | SourceRequest::OutputDevice { .. }
+                            | SourceRequest::Application { .. }
+                    );
+                let now = Instant::now();
+                if headset.active() {
+                    timer.suspended = false;
+                    timer.due(now, None);
+                } else if let Some(p) = pipeline.as_ref() {
+                    if timer.suspended {
+                        if eligible && p.waiting_for_audio() && !host.is_streaming() {
+                            continue;
+                        }
+                        if !host.is_streaming() && !host.start_stream() {
+                            p.hold_for_idle(false);
+                            if !host.is_connected() || stopped() {
+                                continue;
+                            }
+                            inner.notify(StreamState::Error, Msg::new("error.stream_start"));
+                            lost_for_good = true;
+                            break;
+                        }
+                        p.hold_for_idle(false);
+                        timer.suspended = false;
+                        tracing::info!("A2DP: resumed after silence");
+                    } else {
+                        let capture = active.running().filter(|_| eligible && host.is_streaming());
+                        if timer.due(now, capture.map(|r| (r.frames(), r.silence_frames()))) {
+                            timer.due(now, None);
+                            p.hold_for_idle(true);
+                            if host.suspend_idle_stream() {
+                                timer.suspended = true;
+                                tracing::info!("A2DP: suspended after silence");
+                                continue;
+                            }
+                            p.hold_for_idle(false);
+                            tracing::warn!("A2DP: idle suspend failed, disabling it for this session");
+                            idle = None;
+                        }
+                    }
+                }
             }
             if !headset.active() {
                 let stats = host.stats();
