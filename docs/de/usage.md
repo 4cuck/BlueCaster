@@ -300,7 +300,7 @@ Adapter zeigt Ihre USB-Bluetooth-Adapter und richtet deren Treiber und Firmware 
 #### Adapterliste {#adapter-list}
 
 - Jeder Adapter zeigt Chip, Adresse, USB-ID, Bluetooth-Version, **Treiber** und **Firmware**. Die Liste aktualisiert sich, wenn Sie einen Adapter ein- oder ausstecken.
-- **Treiber** ist **Originaltreiber** (der von Windows oder vom Hersteller installierte) oder **WinUSB-Treiber** (der, den BlueCaster verwendet).
+- **Treiber** ist **Originaltreiber** (der von Windows oder vom Hersteller installierte) oder **WinUSB** (der, den BlueCaster verwendet).
 - Die meisten Adapter zeigen Adresse und Bluetooth-Version, sobald das Bluetooth von Windows oder BlueCaster sie verwendet hat. Realtek-Adapter zeigen ihre Adresse von Anfang an.
 
 #### Treiber und Firmware {#adapter-driver-firmware}

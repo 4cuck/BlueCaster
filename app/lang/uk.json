@@ -1457,7 +1457,7 @@
   "ui.adapter.driver": "Драйвер",
   "ui.adapter.expand": "Розгорнути",
   "ui.adapter.collapse": "Згорнути",
-  "ui.adapter.driver_winusb": "Драйвер WinUSB",
+  "ui.adapter.driver_winusb": "WinUSB",
   "ui.adapter.driver_original": "Початковий драйвер",
   "ui.adapter.driver_none": "Немає драйвера",
   "ui.adapter.ids_unknown": "З'явиться після першого використання адаптера.",

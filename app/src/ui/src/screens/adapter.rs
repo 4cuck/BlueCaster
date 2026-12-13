@@ -584,8 +584,10 @@ impl Adapter {
         let folded = *self.folded.get(id).unwrap_or(&!open);
         let rename_label = format!("{}: {title_text}", t("ui.adapter.rename"));
         let to_rename = a.clone();
-        let rename = ui::icon_button(key_id("rename", id), IconName::Edit, rename_label)
-            .on_click(move |_, window, cx| open_rename(to_rename.clone(), window, cx));
+        let rename = div().flex_none().child(
+            ui::icon_button(key_id("rename", id), IconName::Edit, rename_label)
+                .on_click(move |_, window, cx| open_rename(to_rename.clone(), window, cx)),
+        );
         let name = div()
             .id(key_id("adapter-name", id))
             .font_family(theme::FONT_DISPLAY)
@@ -597,7 +599,9 @@ impl Adapter {
             .when(!device_name.is_empty(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(device_name.clone()).build(window, cx))
             });
-        let title = div().flex().flex_wrap().items_center().gap(theme::S2).child(name).child(rename);
+        // The pencil sits on the IDs' line: one that never wraps, so it stays
+        // put however long the name is
+        let title = name;
         let ids_hint = adapter_ids_hint(a);
         let ids = div()
             .id(key_id("adapter-ids", id))
@@ -605,6 +609,7 @@ impl Adapter {
             .text_color(p.text_2)
             .child(adapter_ids(a))
             .when_some(ids_hint, |d, h| d.tooltip(move |window, cx| Tooltip::new(h.clone()).build(window, cx)));
+        let ids = div().flex().items_center().gap(theme::S2).child(ids).child(rename);
         // Top right: the driver's state, and the firmware's while it needs
         // doing (the boxes in the body show the rest)
         // In use or chosen above, the driver's state (and the firmware's)

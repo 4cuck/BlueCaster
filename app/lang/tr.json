@@ -1457,7 +1457,7 @@
   "ui.adapter.driver": "Sürücü",
   "ui.adapter.expand": "Genişlet",
   "ui.adapter.collapse": "Daralt",
-  "ui.adapter.driver_winusb": "WinUSB sürücüsü",
+  "ui.adapter.driver_winusb": "WinUSB",
   "ui.adapter.driver_original": "Orijinal sürücü",
   "ui.adapter.driver_none": "Sürücü yok",
   "ui.adapter.ids_unknown": "Bu bağdaştırıcı kullanıldıktan sonra gösterilir.",

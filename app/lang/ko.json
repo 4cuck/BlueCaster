@@ -1457,7 +1457,7 @@
   "ui.adapter.driver": "드라이버",
   "ui.adapter.expand": "펼치기",
   "ui.adapter.collapse": "접기",
-  "ui.adapter.driver_winusb": "WinUSB 드라이버",
+  "ui.adapter.driver_winusb": "WinUSB",
   "ui.adapter.driver_original": "원래 드라이버",
   "ui.adapter.driver_none": "드라이버 없음",
   "ui.adapter.ids_unknown": "어댑터를 사용한 뒤에 표시됩니다.",

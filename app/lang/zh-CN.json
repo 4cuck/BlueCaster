@@ -1457,7 +1457,7 @@
   "ui.adapter.driver": "驱动程序",
   "ui.adapter.expand": "展开",
   "ui.adapter.collapse": "折叠",
-  "ui.adapter.driver_winusb": "WinUSB 驱动程序",
+  "ui.adapter.driver_winusb": "WinUSB",
   "ui.adapter.driver_original": "原始驱动程序",
   "ui.adapter.driver_none": "无驱动程序",
   "ui.adapter.ids_unknown": "使用过此适配器后才会显示。",

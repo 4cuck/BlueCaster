@@ -1457,7 +1457,7 @@
   "ui.adapter.driver": "Driver",
   "ui.adapter.expand": "Expand",
   "ui.adapter.collapse": "Collapse",
-  "ui.adapter.driver_winusb": "WinUSB driver",
+  "ui.adapter.driver_winusb": "WinUSB",
   "ui.adapter.driver_original": "Original driver",
   "ui.adapter.driver_none": "No driver",
   "ui.adapter.ids_unknown": "Shown once this adapter has been used.",
