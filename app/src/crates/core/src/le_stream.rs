@@ -724,6 +724,10 @@ pub(crate) fn take_codec_choice(le: &mut LeRequest, next: &LeRequest) {
 /// microphone again soon does not cost two (issue #86).
 const LE_AUTO_IDLE: Duration = Duration::from_secs(3);
 
+/// How often Auto looks up the microphone's output again while an app
+/// records and that output feeds the stream (issue #674)
+const AUTO_RECHECK: Duration = Duration::from_secs(2);
+
 /// Auto for an LE stream: the stream starts without the microphone and is
 /// set up again with it while an app records from the microphone's output,
 /// as the voice link of a classic stream opens (issue #86: Auto as On kept
@@ -848,14 +852,27 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
 
     // The headset microphone: its output is checked before the stream asks
     // for the conversational configuration; refused, the stream plays
-    // without it and the status says why
+    // without it and the status says why. Auto checks again each time an
+    // app starts recording: the default output that fed the stream may have
+    // changed since (issue #674)
+    let auto = le.headset_mic == bt_host::HeadsetMic::Auto;
     let (mic_target, mic_note) = match le_mic_target(le.headset_mic.is_on(), le.mic_output.as_deref(), &req.source) {
         Ok(t) => (t, None),
+        Err(_) if auto => {
+            tracing::info!("LE Audio: auto: the microphone is checked again once an app records");
+            (None, None)
+        }
         Err(m) => (None, Some(m)),
     };
-    if mic_target.is_none() {
+    if mic_target.is_none() && !auto {
         le.headset_mic = bt_host::HeadsetMic::Off;
     }
+    // Auto: the microphone's output as last checked
+    let mic_target = std::cell::RefCell::new(mic_target);
+    // Auto: an app records, and the microphone's output feeds the stream
+    let mut auto_blocked = false;
+    // When that output was last looked up while it fed the stream
+    let mut auto_checked: Option<Instant> = None;
     let mut mic_note = mic_note;
     let le_debug = debug();
     // The requests without and with the microphone, and GMAP's low latency
@@ -1102,7 +1119,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     };
     // Where the microphone of a stream set up goes: none while the stream
     // has none
-    let mic_now = || mic_target.as_ref().filter(|_| mic_live.get() && !mic_refused.get());
+    let mic_now = || mic_target.borrow().clone().filter(|_| mic_live.get() && !mic_refused.get());
     let mut started = match connect_and_stream(SetUp::First, &[]) {
         Ok(s) => s,
         Err(m) => {
@@ -1164,7 +1181,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     };
     // The headset microphone (a conversational stream)
     let mut mic_streams = 1;
-    let mut mic = open_mic(inner, &mut started, mic_now(), mic_streams, &mut mic_note);
+    let mut mic = open_mic(inner, &mut started, mic_now().as_ref(), mic_streams, &mut mic_note);
 
     let report =
         |started: &LeStreamStarted, audio: Option<&LeAudioPath>, note: Option<&Msg>, source: &SourceRequest| {
@@ -1501,6 +1518,41 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             let remote = inner.pc_link.remote_mic().wanted();
             let recording = w.poll(le.mic_output.as_deref(), now, Some(&waker), remote);
             switch_mic = auto_mic.switch(mic_live.get(), recording, now);
+            if switch_mic == Some(true) {
+                // Where the microphone goes now: an output that feeds the
+                // stream keeps it out (looked up at most every
+                // AUTO_RECHECK while it does)
+                let due = auto_checked.is_none_or(|t: Instant| now.duration_since(t) >= AUTO_RECHECK);
+                let checked = if due {
+                    auto_checked = Some(now);
+                    Some(le_mic_target(true, le.mic_output.as_deref(), &req.source))
+                } else {
+                    None
+                };
+                match checked {
+                    Some(Ok(t)) => {
+                        *mic_target.borrow_mut() = t;
+                        auto_blocked = false;
+                        auto_checked = None;
+                    }
+                    Some(Err(m)) => {
+                        switch_mic = None;
+                        if !std::mem::replace(&mut auto_blocked, true) {
+                            tracing::warn!(
+                                "LE Audio: auto: an app records, but the microphone output feeds the stream"
+                            );
+                            inner.notify(StreamState::Streaming, m.clone());
+                            mic_note = Some(m);
+                        }
+                    }
+                    None => switch_mic = None,
+                }
+            } else if !recording && std::mem::take(&mut auto_blocked) {
+                // Nobody records any more: the refusal no longer applies
+                auto_checked = None;
+                mic_note = None;
+                inner.notify(StreamState::Streaming, set_status(&host, &started, &[], 0));
+            }
         }
         // Another LC3 choice (LC3 or LC3 LL, a preset) saved while it
         // streams: the requests change now, the streams are set up again on
@@ -1628,7 +1680,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
                     recovery = LossRecovery::default();
                     rejoin.restored(Instant::now(), host.le_set_members_missing() == 0);
                     mic_streams += 1;
-                    mic = open_mic(inner, &mut started, mic_now(), mic_streams, &mut mic_note);
+                    mic = open_mic(inner, &mut started, mic_now().as_ref(), mic_streams, &mut mic_note);
                     audio = match LeAudioPath::start(
                         &source,
                         &started,
@@ -1790,7 +1842,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         (rebuild, rebuilt, codec_switch) = (false, false, false);
         tracing::info!("LE Audio stream restored: {}", started.status.summary);
         mic_streams += 1;
-        mic = open_mic(inner, &mut started, mic_now(), mic_streams, &mut mic_note);
+        mic = open_mic(inner, &mut started, mic_now().as_ref(), mic_streams, &mut mic_note);
         audio = match LeAudioPath::start(
             &source,
             &started,
