@@ -512,14 +512,24 @@ impl Gaia {
         if !matches!(self.anc, Read::On(_)) {
             return Vec::new();
         }
-        let mut modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation];
+        // A model string that names none of the models with noise
+        // cancellation: its switch answers all the same (HDR 275, which has
+        // transparency only), so it is not offered
+        let cancels = !matches!(self.eq.model, Some(None));
+        let mut modes = vec![NoiseMode::Off];
+        if cancels {
+            modes.push(NoiseMode::NoiseCancellation);
+        }
         if matches!(self.hearing, Read::On(_)) {
             modes.push(NoiseMode::Transparency);
         }
-        if matches!(self.adaptive, Read::On(_)) {
+        if cancels && matches!(self.adaptive, Read::On(_)) {
             modes.push(NoiseMode::Adaptive);
         }
         modes.retain(|m| !self.refused.contains(m));
+        if modes == [NoiseMode::Off] {
+            return Vec::new();
+        }
         modes
     }
 
@@ -651,7 +661,9 @@ impl Gaia {
             }
             (MODEL_GET, ANSWER) => {
                 let name = p.payload.split(|&b| b == 0).next().unwrap_or_default();
-                eq.model = Some(std::str::from_utf8(name).ok().and_then(Model::of));
+                let name = String::from_utf8_lossy(name);
+                eq.model = Some(Model::of(&name));
+                tracing::info!("Sennheiser: model {name:?}: {:?}", eq.model.flatten());
             }
             (MODEL_GET, ERROR) => {
                 eq.model.get_or_insert(None);
@@ -679,6 +691,10 @@ impl Gaia {
     /// not one of them.
     fn on_eq_packet(&mut self, p: &Packet) -> bool {
         if self.learn_eq(p) {
+            // The model decides whether noise cancellation is offered
+            if p.command() == MODEL_GET {
+                self.update();
+            }
             if let Some(a) = &self.eq_asked
                 && self.eq.gains == a.gains
                 && (a.sound_mode.is_none() || self.eq.sound_mode == a.sound_mode)
@@ -982,6 +998,26 @@ mod tests {
         // Off on the headphones: a notification
         g.received(&hex("FF 03 00 01 04 95 1A 85 00"), &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
+    }
+
+    #[test]
+    fn a_model_not_known_gets_no_noise_cancellation() {
+        let (mut g, mut out) = started();
+        g.received(
+            &hex("FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 05 00 FF 03 00 02 04 95 1B 01 00 00"),
+            &mut out,
+        );
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]);
+        g.received(&model("HDR 275"), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::Transparency]);
+        // A model with noise cancellation keeps it
+        let (mut g, mut out) = started();
+        g.received(
+            &hex("FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 05 00 FF 03 00 02 04 95 1B 01 00 00"),
+            &mut out,
+        );
+        g.received(&model("ACCENTUM Plus"), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]);
     }
 
     #[test]
