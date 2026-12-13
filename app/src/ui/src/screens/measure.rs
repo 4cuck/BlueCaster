@@ -110,10 +110,10 @@ pub struct Measure {
     mono: bool,
     /// profile.set_headset_mic is under way
     mic_switching: bool,
-    /// The microphone turned on here: its profile and the mode it had,
+    /// The microphone turned on here: its profile and the settings it had,
     /// put back when it is turned off or the tab closes (the switch is for
     /// the measurement, not a setting of the profile)
-    mic_restore: Option<(String, HeadsetMicMode)>,
+    mic_restore: Option<(String, MicSettings)>,
     rate: u32,
     seconds: u32,
     saving: bool,
@@ -248,8 +248,8 @@ impl Measure {
             let level_db = this.mic_tools.monitor_db;
             app::request::<serde_json::Value>(Method::MeasureMicMonitor { on: false, level_db }, cx).detach();
             app::request::<serde_json::Value>(Method::MeasureMicRecord { on: false }, cx).detach();
-            if let Some((name, mode)) = this.mic_restore.take() {
-                app::request::<serde_json::Value>(Method::ProfileSetHeadsetMic { name: Some(name), mode }, cx).detach();
+            if let Some(back) = this.mic_restore.take().and_then(|kept| put_back(&kept, cx)) {
+                app::request::<serde_json::Value>(back, cx).detach();
             }
         })
         .detach();
@@ -767,38 +767,29 @@ impl Measure {
     }
 
     /// The headset microphone of the stream's profile on (mode On) for the
-    /// measurement, or back to the mode it had before (Auto when it was
-    /// turned on elsewhere)
+    /// measurement, or off: the profile's own settings put back when it was
+    /// turned on here, muted otherwise (its mode kept)
     fn set_mic(&mut self, on: bool, cx: &mut Context<Self>) {
-        let Some((name, mode_now)) = app::core(cx).read(cx).snap().and_then(|s| {
-            let name = s.stream.profile.clone()?;
-            let p = s.profiles.iter().find(|p| p.name == name)?;
-            let mode = match p.headset_mic.as_str() {
-                "on" => HeadsetMicMode::On,
-                "auto" => HeadsetMicMode::Auto,
-                _ => HeadsetMicMode::Off,
-            };
-            Some((name, mode))
-        }) else {
-            return;
+        let Some(p) = Self::stream_profile(cx) else { return };
+        let now = MicSettings::of(&p);
+        let (here, other) = match self.mic_restore.take() {
+            Some((name, kept)) if name == p.name => (Some(kept), None),
+            kept => (None, kept),
         };
-        let mode = if on {
-            if mode_now != HeadsetMicMode::On {
-                self.mic_restore = Some((name.clone(), mode_now));
-            }
-            HeadsetMicMode::On
+        // A profile left on by an earlier stream gets its settings back
+        if let Some(back) = other.and_then(|kept| put_back(&kept, cx)) {
+            app::request::<serde_json::Value>(back, cx).detach();
+        }
+        let method = if on {
+            self.mic_restore = kept_for_on(&now, here).map(|kept| (p.name.clone(), kept));
+            Method::ProfileSetHeadsetMic { name: Some(p.name.clone()), mode: HeadsetMicMode::On }
         } else {
-            match self.mic_restore.take() {
-                Some((was, mode)) if was == name => mode,
-                _ => HeadsetMicMode::Auto,
-            }
+            here.and_then(|kept| put_back(&(p.name.clone(), kept), cx))
+                .unwrap_or(Method::ProfileSetHeadsetMic { name: Some(p.name.clone()), mode: HeadsetMicMode::Off })
         };
         self.mic_switching = true;
         cx.notify();
-        let task = app::run(
-            app::request::<serde_json::Value>(Method::ProfileSetHeadsetMic { name: Some(name), mode }, cx),
-            cx,
-        );
+        let task = app::run(app::request::<serde_json::Value>(method, cx), cx);
         cx.spawn(async move |this: WeakEntity<Measure>, cx: &mut gpui_kit::AsyncApp| {
             task.await;
             let _ = this.update(cx, |this, cx| {
@@ -1360,6 +1351,50 @@ impl Measure {
     }
 }
 
+/// A profile's headset microphone settings that the microphone switch
+/// changes: the mode and the mute
+#[derive(Debug, Clone, PartialEq)]
+struct MicSettings {
+    headset_mic: String,
+    muted: bool,
+}
+
+impl MicSettings {
+    fn of(p: &Profile) -> Self {
+        Self { headset_mic: p.headset_mic.clone(), muted: p.mic_muted }
+    }
+
+    /// As the switch's On leaves a profile: mode On, not muted
+    fn is_on(&self) -> bool {
+        self.headset_mic == HeadsetMicMode::On.as_str() && !self.muted
+    }
+}
+
+/// The settings to put back after the switch's On, given the profile's
+/// settings `now` and those kept by an earlier On: the kept ones while the
+/// profile is still on, `now` when they differ from On, nothing when the
+/// profile was on already
+fn kept_for_on(now: &MicSettings, kept: Option<MicSettings>) -> Option<MicSettings> {
+    if now.is_on() { kept } else { Some(now.clone()) }
+}
+
+/// profile.save giving profile `name` back the settings `kept`. None when
+/// the profile is gone or has changed since the switch's On: the user has
+/// set it otherwise, and that stays.
+fn put_back((name, kept): &(String, MicSettings), cx: &App) -> Option<Method> {
+    let snap = app::core(cx).read(cx).snap()?;
+    let p = snap.profiles.iter().find(|p| &p.name == name)?;
+    if !MicSettings::of(p).is_on() {
+        return None;
+    }
+    let profile = ui_model::profile::normalize_profile(&Profile {
+        headset_mic: kept.headset_mic.clone(),
+        mic_muted: kept.muted,
+        ..p.clone()
+    });
+    Some(Method::ProfileSave { profile: Box::new(profile), original_name: Some(name.clone()) })
+}
+
 /// A side's newest sonogram row (none: its rows cleared)
 fn push_row(rows: &mut VecDeque<Vec<f32>>, s: Option<&MeasureSpectrum>) {
     match s {
@@ -1665,5 +1700,34 @@ impl Render for Measure {
         let mic = self.mic_section(cx);
         let b = self.wav_section(&signal, cx);
         div().flex().flex_col().gap(theme::S4).child(a).child(spectrum).child(mic).child(b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mic(headset_mic: &str, muted: bool) -> MicSettings {
+        MicSettings { headset_mic: headset_mic.into(), muted }
+    }
+
+    #[test]
+    fn on_keeps_the_profiles_own_settings() {
+        // Auto, Off and a muted profile get their own settings back
+        for now in [mic("auto", false), mic("auto", true), mic("off", false), mic("on", true)] {
+            assert_eq!(kept_for_on(&now, None), Some(now.clone()));
+        }
+        // A profile that was on already has nothing to put back
+        assert_eq!(kept_for_on(&mic("on", false), None), None);
+    }
+
+    #[test]
+    fn a_second_on_keeps_the_first_settings() {
+        // On again while the profile is still on (the microphone closed in
+        // between): the settings from before the first On stay
+        assert_eq!(kept_for_on(&mic("on", false), Some(mic("off", false))), Some(mic("off", false)));
+        // The profile changed since (set elsewhere, or the first On failed):
+        // its settings now are the ones to put back
+        assert_eq!(kept_for_on(&mic("auto", true), Some(mic("off", false))), Some(mic("auto", true)));
     }
 }
