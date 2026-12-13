@@ -24,7 +24,9 @@
 //! - 0x0310 reads the noise mode (00 off, 01 noise cancelling, 02
 //!   transparency), 0x0311 writes it ([`CONTROL`]);
 //! - 0x0306, 0x0307 and 0x0323 read the left, right and case battery in
-//!   percent (the case's: the last level the buds got from it).
+//!   percent (the case's: the last level the buds got from it);
+//! - under vendor 0x001D, the chip maker's (Qualcomm's) commands, framed as
+//!   in [`super::moondrop`]: the feature list, and the equalizer (below).
 //!
 //! Turning multipoint on turns LDAC off. What turning LDAC on does to
 //! multipoint is not known, and multipoint is never written back: so LDAC is
@@ -46,11 +48,28 @@
 //! back. No notice of a change made on the earbuds is known, so the mode is
 //! read again every 30 seconds, the batteries every 5 minutes.
 //!
+//! The equalizer is that of the earbuds' Qualcomm chip, its music
+//! processing feature (5), offered when the chip's feature list holds it
+//! (earbuds that do not answer the list get no equalizer). Only the user bands are
+//! offered: the earbuds name none of their presets. The presets are read
+//! (the user bands are id 0x3F), then the one in force, the band count and
+//! the bands with their frequencies, Qs, filter types and gains (1/60 dB),
+//! in the layout [`super::moondrop`] reads. A change writes only the gains
+//! (command 6: first band, last band, a gain each), after choosing the user
+//! bands as the preset in force when another one is: the bands play only
+//! while chosen. The earbuds apply it a moment after answering, so the
+//! bands are read back after a pause; the write is never sent again. Their
+//! gains show while they are the preset in force. Notices of feature 5 are
+//! asked for, and one makes the bands read again. SoundPEATS' app has a
+//! second equalizer of its own, written band by band and never read; it is
+//! not used, as its band frequencies are not known.
+//!
 //! While another app controls the earbuds, the mode and batteries are taken
 //! from the earbuds' answers to that app's reads, and the mode from their
 //! answer to its write too, which carries the new mode. Multipoint is shown
-//! from their answers to that app's multipoint reads. Nothing is taken
-//! until the earbuds answered that app's firmware read with a string of
+//! from their answers to that app's multipoint reads, the user bands from
+//! their answers to its equalizer reads. Nothing is taken until the earbuds
+//! answered that app's firmware read with a string of
 //! SoundPEATS' shape: before it, the earbuds may be another maker's.
 //!
 //! No Device ID record or service of SoundPEATS' own is known: only developer
@@ -62,10 +81,13 @@ use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
-use ipc::{BudBattery, NoiseMode};
+use ipc::{BudBattery, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
+use super::moondrop::{
+    self as gaia, Curve, EQ_COUNT, EQ_CURVE_READ, EQ_CURVE_WRITE, EQ_PRESETS, EQ_SELECT, EQ_SELECTED, MUSIC, USER_SET,
+};
 use super::{Asked, CodecSwitch};
 
 /// The serial port service
@@ -116,6 +138,18 @@ enum Request {
     LeftRead,
     RightRead,
     CaseRead,
+    /// A request of the chip maker's (Qualcomm's) commands under vendor
+    /// 0x001D: feature, command, payload
+    Gaia(u8, u8, GaiaArg),
+}
+
+/// A GAIA request's payload
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GaiaArg {
+    None,
+    Byte(u8),
+    /// All bands, this many: the first and the last
+    Bands(u8),
 }
 
 impl Request {
@@ -130,10 +164,18 @@ impl Request {
             Request::LeftRead => LEFT_READ,
             Request::RightRead => RIGHT_READ,
             Request::CaseRead => CASE_READ,
+            Request::Gaia(feature, command, _) => gaia::word(feature, gaia::COMMAND, command),
         }
     }
 
     fn packet(self) -> Vec<u8> {
+        if let Request::Gaia(feature, command, arg) = self {
+            return match arg {
+                GaiaArg::None => gaia::packet(feature, command, &[]),
+                GaiaArg::Byte(b) => gaia::packet(feature, command, &[b]),
+                GaiaArg::Bands(n) => gaia::packet(feature, command, &[0, n.saturating_sub(1)]),
+            };
+        }
         let payload: &[u8] = match self {
             Request::Ldac(true) => &[ON],
             Request::Ldac(false) => &[OFF],
@@ -149,7 +191,7 @@ impl Request {
 
     /// A read: the only kind ever sent again
     fn is_read(self) -> bool {
-        !matches!(self, Request::Ldac(_) | Request::Noise(_))
+        !matches!(self, Request::Ldac(_) | Request::Noise(_) | Request::Gaia(gaia::BASIC, NOTICES, _))
     }
 }
 
@@ -504,6 +546,17 @@ const REFRESH: Duration = Duration::from_secs(30);
 /// Batteries are read every this many refreshes
 const BATTERY_EVERY: u32 = 10;
 
+/// Vendor 0x001D: the chip maker's commands (GAIA v3)
+const GAIA_VENDOR: u16 = 0x001D;
+/// The basic feature's command that asks for a feature's notices
+const NOTICES: u8 = 7;
+/// Pages of the feature list read at most
+const MAX_PAGES: u8 = 8;
+/// User bands taken at most
+const MAX_BANDS: u8 = 10;
+/// The user bands' range offered, tenths of a dB (Qualcomm's own app's)
+const EQ_LIMIT: i16 = 120;
+
 const NOISE_OFF: u8 = 0x00;
 const NOISE_ANC: u8 = 0x01;
 const NOISE_TRANSPARENCY: u8 = 0x02;
@@ -577,6 +630,24 @@ struct Noise {
     /// Multipoint as another app's read found it (never read or shown
     /// while a stream runs: it cannot be offered)
     multipoint: Option<bool>,
+    /// The chip maker's feature list as read so far, and its pages
+    features: Vec<u8>,
+    pages: u8,
+    /// The list holds the equalizer (feature 5)
+    music: bool,
+    /// The preset list holds the user bands' id
+    user_set: bool,
+    /// The preset in force, by id
+    selected: Option<u8>,
+    /// The user band count, and the bands as last read
+    count: Option<u8>,
+    curve: Option<Curve>,
+    /// The gains written (1/60 dB), until read back
+    eq_asked: Option<Vec<i16>>,
+    eq_back: Option<Instant>,
+    /// Another app's traffic is watched: answers are taken without a read
+    /// of ours
+    watching: bool,
 }
 
 impl Noise {
@@ -627,9 +698,136 @@ impl Noise {
         out.status.left = self.left;
         out.status.right = self.right;
         out.status.case = self.case;
+        out.status.eq = self.eq_status();
+    }
+
+    /// The user bands with their own frequencies, once read and the preset
+    /// list holds them; their gains while they are in force. No presets:
+    /// the earbuds name none.
+    fn eq_status(&self) -> Option<EqStatus> {
+        let curve = self.curve.as_ref().filter(|_| self.music && self.user_set)?;
+        Some(EqStatus {
+            presets: Vec::new(),
+            preset: None,
+            bands: curve.eq_bands(-EQ_LIMIT, EQ_LIMIT),
+            gains: if self.selected == Some(USER_SET) { curve.tenths() } else { Vec::new() },
+        })
+    }
+
+    fn read_eq(&mut self) {
+        self.queue(Request::Gaia(MUSIC, EQ_SELECTED, GaiaArg::None));
+        if let Some(n) = self.count.filter(|_| self.curve.is_some()) {
+            self.queue(Request::Gaia(MUSIC, EQ_CURVE_READ, GaiaArg::Bands(n)));
+        }
+    }
+
+    /// A packet of the chip maker's commands
+    fn take_gaia(&mut self, p: &Packet) {
+        let (feature, kind, command) = ((p.command >> 9) as u8, ((p.command >> 7) & 3) as u8, (p.command & 0x7F) as u8);
+        // Some firmware answers without the answer bit
+        let ours = kind != gaia::NOTICE
+            && self.pending.is_some_and(|(q, ..)| matches!(q, Request::Gaia(f, c, _) if f == feature && c == command));
+        if ours {
+            self.pending = None;
+        }
+        match kind {
+            gaia::NOTICE => {
+                if feature == MUSIC && self.music && !self.watching {
+                    // Changed on the earbuds, or by our write
+                    self.read_eq();
+                }
+                return;
+            }
+            gaia::ERROR => {
+                tracing::info!("SoundPEATS: feature {feature} command {command} refused ({:02X?})", p.payload.first());
+                return;
+            }
+            _ => {}
+        }
+        let answer = ours || (self.watching && kind == gaia::ANSWER);
+        let payload = &p.payload[..];
+        match (feature, command) {
+            (gaia::BASIC, gaia::FEATURES_FIRST | gaia::FEATURES_NEXT) if answer => {
+                let Some((more, page)) = gaia::feature_page(payload) else {
+                    tracing::info!("SoundPEATS: the chip's feature list is not in the expected form");
+                    return;
+                };
+                if command == gaia::FEATURES_FIRST {
+                    self.features.clear();
+                    self.pages = 0;
+                }
+                self.features.extend(page);
+                self.pages += 1;
+                if more && self.pages < MAX_PAGES {
+                    self.queue(Request::Gaia(gaia::BASIC, gaia::FEATURES_NEXT, GaiaArg::None));
+                    return;
+                }
+                tracing::info!("SoundPEATS: chip features {:?}", self.features);
+                self.music = self.features.contains(&MUSIC);
+                if self.music {
+                    self.queue(Request::Gaia(gaia::BASIC, NOTICES, GaiaArg::Byte(MUSIC)));
+                    self.queue(Request::Gaia(MUSIC, EQ_PRESETS, GaiaArg::None));
+                    self.queue(Request::Gaia(MUSIC, EQ_SELECTED, GaiaArg::None));
+                    self.queue(Request::Gaia(MUSIC, EQ_COUNT, GaiaArg::None));
+                } else {
+                    self.curve = None;
+                }
+            }
+            _ if feature != MUSIC || !self.music => {}
+            (_, EQ_PRESETS) if answer => match payload.split_first() {
+                Some((&count, ids)) if usize::from(count) == ids.len() => {
+                    tracing::info!("SoundPEATS: equalizer presets {ids:?}");
+                    self.user_set = ids.contains(&USER_SET);
+                }
+                _ => tracing::info!("SoundPEATS: the presets answered {} bytes", payload.len()),
+            },
+            // The answer to a choice carries the preset chosen
+            (_, EQ_SELECTED | EQ_SELECT) if answer || command == EQ_SELECT => {
+                if let &[id] = payload {
+                    if self.selected != Some(id) {
+                        tracing::info!("SoundPEATS: equalizer preset {id}");
+                    }
+                    self.selected = Some(id);
+                }
+            }
+            (_, EQ_COUNT) if answer => match *payload {
+                [n] if (1..=MAX_BANDS).contains(&n) => {
+                    self.count = Some(n);
+                    self.queue(Request::Gaia(MUSIC, EQ_CURVE_READ, GaiaArg::Bands(n)));
+                }
+                _ => tracing::info!("SoundPEATS: user bands {payload:02X?}, no equalizer"),
+            },
+            (_, EQ_CURVE_READ) if answer => self.curve_read(payload),
+            _ => {}
+        }
+    }
+
+    fn curve_read(&mut self, payload: &[u8]) {
+        let Some(curve) = self.count.and_then(|n| Curve::parse(payload, n)) else {
+            tracing::info!("SoundPEATS: the user bands are not in the expected form ({} bytes)", payload.len());
+            return;
+        };
+        if self.curve.is_none() {
+            tracing::info!("SoundPEATS: equalizer found ({} bands)", curve.bands.len());
+        }
+        if let Some(asked) = self.eq_asked.take() {
+            if curve.bands.iter().map(|b| b.gain).eq(asked) {
+                tracing::info!("SoundPEATS: user bands written");
+            } else {
+                // Never written again: a repeated write may have effects
+                tracing::warn!("SoundPEATS: the user bands did not take the write");
+            }
+        }
+        self.curve = Some(curve);
     }
 
     fn take(&mut self, p: &Packet, now: Instant) {
+        if p.vendor == GAIA_VENDOR {
+            if self.phase == Phase::Ready {
+                self.take_gaia(p);
+            }
+            return;
+        }
         const COMMANDS: [u16; 7] =
             [FIRMWARE_READ, NOISE_READ, NOISE_WRITE, LEFT_READ, RIGHT_READ, CASE_READ, MULTIPOINT_READ];
         let Some((command, r)) = COMMANDS.iter().find_map(|&c| reply(p, c).map(|r| (c, r))) else { return };
@@ -650,6 +848,8 @@ impl Noise {
                 self.phase = Phase::Ready;
                 self.queue(Request::NoiseRead);
                 self.read_batteries();
+                // Whether the chip maker's equalizer is there
+                self.queue(Request::Gaia(gaia::BASIC, gaia::FEATURES_FIRST, GaiaArg::None));
                 self.refresh = Some(now + REFRESH);
             }
             Phase::Ready => self.take_ready(command, &r),
@@ -744,11 +944,34 @@ impl Protocol for Noise {
         self.wake = Some(Instant::now() + READ_BACK);
     }
 
+    /// Writes the user bands' gains (the earbuds keep their frequencies),
+    /// once, and reads them back. They play only while chosen as the preset
+    /// in force, so that choice is written first when another preset is.
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        let Some(curve) = self.curve.as_ref() else { return };
+        if self.phase != Phase::Ready || !self.user_set || curve.bands.len() != gains.len() {
+            return;
+        }
+        let wire: Vec<i16> = gains.iter().map(|&t| t.saturating_mul(6)).collect();
+        let mut payload = vec![curve.first, curve.last];
+        for g in &wire {
+            payload.extend(g.to_be_bytes());
+        }
+        if self.selected != Some(USER_SET) {
+            out.send(gaia::packet(MUSIC, EQ_SELECT, &[USER_SET]));
+        }
+        out.send(gaia::packet(MUSIC, EQ_CURVE_WRITE, &payload));
+        self.eq_asked = Some(wire);
+        // The earbuds take a moment to apply it
+        self.eq_back = Some(Instant::now() + READ_BACK);
+    }
+
     /// Only the earbuds' answers tell anything; the app's requests do not
     fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
         if !from_earbuds {
             return;
         }
+        self.watching = true;
         let now = Instant::now();
         for p in self.packets.feed(data) {
             if self.phase == Phase::Settling {
@@ -765,10 +988,14 @@ impl Protocol for Noise {
         out.status.right = self.right;
         out.status.case = self.case;
         out.status.multipoint = self.multipoint;
+        out.status.eq = self.eq_status();
     }
 
     fn deadline(&self) -> Option<Instant> {
-        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.wake, self.refresh].into_iter().flatten().min()
+        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.wake, self.eq_back, self.refresh]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -797,10 +1024,17 @@ impl Protocol for Noise {
                 _ => {}
             }
         }
+        if self.eq_back.is_some_and(|t| t <= now) {
+            self.eq_back = None;
+            self.read_eq();
+        }
         if self.phase == Phase::Ready && self.refresh.is_some_and(|t| t <= now) {
             self.refresh = Some(now + REFRESH);
             self.refreshes += 1;
             self.queue(Request::NoiseRead);
+            if self.curve.is_some() {
+                self.queue(Request::Gaia(MUSIC, EQ_SELECTED, GaiaArg::None));
+            }
             if self.refreshes.is_multiple_of(BATTERY_EVERY) {
                 self.read_batteries();
             }
@@ -1020,7 +1254,11 @@ mod tests {
         }
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 23")]);
         n.received(&hex("FF 03 00 02 00 0A 83 23 00 5F"), &mut out);
+        // The chip's feature list: no equalizer
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 00 01")]);
+        n.received(&hex("FF 03 00 05 00 1D 01 01 00 00 01 08 01"), &mut out);
         assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.eq, None);
         (n, out)
     }
 
@@ -1214,6 +1452,184 @@ mod tests {
             n.observe(&[0xFF, b, 0x00, b], b % 2 == 0, &mut out);
         }
         assert_eq!(out.status, ipc::BudsStatus::default());
+        assert!(out.take_sent().is_empty());
+    }
+
+    /// The user bands of an earbud with Qualcomm's chip: 120 Hz +3 dB, 500,
+    /// 1500, 5000 and 12000 Hz at 0, Q 0.7, parametric
+    const BANDS: &str = "00 04 00 78 0B 33 0D 00 B4 01 F4 0B 33 0D 00 00 05 DC 0B 33 0D 00 00 13 88 0B 33 0D 00 00 2E E0 0B 33 0D 00 00";
+
+    /// An answer under vendor 0x001D: the music feature's `command`
+    fn music_answer(command: u8, payload: &str) -> Vec<u8> {
+        let payload = hex(payload);
+        let mut p = vec![0xFF, 0x03, 0x00, payload.len() as u8, 0x00, 0x1D, 0x0B, command];
+        p.extend(payload);
+        p
+    }
+
+    #[test]
+    fn equalizer_packets() {
+        let g = |f, c, a| Request::Gaia(f, c, a).packet();
+        assert_eq!(g(gaia::BASIC, gaia::FEATURES_FIRST, GaiaArg::None), hex("FF 04 00 00 00 1D 00 01"));
+        assert_eq!(g(gaia::BASIC, NOTICES, GaiaArg::Byte(MUSIC)), hex("FF 04 00 01 00 1D 00 07 05"));
+        assert_eq!(g(MUSIC, EQ_PRESETS, GaiaArg::None), hex("FF 04 00 00 00 1D 0A 01"));
+        assert_eq!(g(MUSIC, EQ_SELECTED, GaiaArg::None), hex("FF 04 00 00 00 1D 0A 02"));
+        assert_eq!(g(MUSIC, EQ_COUNT, GaiaArg::None), hex("FF 04 00 00 00 1D 0A 04"));
+        assert_eq!(g(MUSIC, EQ_CURVE_READ, GaiaArg::Bands(5)), hex("FF 04 00 02 00 1D 0A 05 00 04"));
+        assert!(Request::Gaia(MUSIC, EQ_COUNT, GaiaArg::None).is_read());
+        assert!(!Request::Gaia(gaia::BASIC, NOTICES, GaiaArg::Byte(MUSIC)).is_read());
+    }
+
+    /// A run up to the user bands read: `count` bands `bands`, preset
+    /// `selected` in force
+    fn with_eq(count: &str, bands: &str, selected: &str) -> (Noise, Out) {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        n.timer(n.deadline().unwrap(), &mut out);
+        n.received(&firmware_answer("S27_20250101_V0.2.5"), &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 10 00 00"), &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 06 00 64"), &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 07 00 64"), &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 23 00 64"), &mut out);
+        assert_eq!(out.take_sent().last(), Some(&hex("FF 04 00 00 00 1D 00 01")));
+        n.received(&hex("FF 03 00 07 00 1D 01 01 00 00 01 05 01 0D 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 1D 00 07 05")]);
+        n.received(&hex("FF 03 00 00 00 1D 01 07"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 01")]);
+        n.received(&music_answer(1, "08 00 01 02 03 06 08 09 3F"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 02")]);
+        n.received(&music_answer(2, selected), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 04")]);
+        n.received(&music_answer(4, count), &mut out);
+        assert_eq!(out.take_sent().len(), 1);
+        assert_eq!(out.status.eq, None);
+        n.received(&music_answer(5, bands), &mut out);
+        assert!(out.take_sent().is_empty());
+        (n, out)
+    }
+
+    #[test]
+    fn user_band_gains_written_once_and_read_back() {
+        let (mut n, mut out) = with_eq("05", BANDS, "01");
+        let eq = out.status.eq.clone().unwrap();
+        assert!(eq.presets.is_empty());
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [120, 500, 1500, 5000, 12000]);
+        assert_eq!(eq.bands[1], ipc::EqBand { hz: 500, min: -120, max: 120, step: 1 });
+        // Another preset in force
+        assert!(eq.gains.is_empty());
+        n.set_eq_gains(&[30, 0, 0, 0, -60], &mut out);
+        assert_eq!(
+            out.take_sent(),
+            [
+                hex("FF 04 00 01 00 1D 0A 03 3F"),
+                hex("FF 04 00 0C 00 1D 0A 06 00 04 00 B4 00 00 00 00 00 00 FE 98"),
+            ]
+        );
+        // The choice answered: the bands read before show
+        n.received(&music_answer(3, "3F"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, 0]);
+        // Read back after a pause
+        n.received(&music_answer(6, ""), &mut out);
+        assert!(out.take_sent().is_empty());
+        n.timer(n.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 02")]);
+        n.received(&music_answer(2, "3F"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 02 00 1D 0A 05 00 04")]);
+        n.received(&music_answer(5, &BANDS.replace("2E E0 0B 33 0D 00 00", "2E E0 0B 33 0D FE 98")), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, -60]);
+        // In force already: only the gains; one that did not take is never
+        // written again
+        n.set_eq_gains(&[0; 5], &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 0C 00 1D 0A 06 00 04 00 00 00 00 00 00 00 00 00 00")]);
+        n.timer(n.deadline().unwrap(), &mut out);
+        n.received(&music_answer(2, "3F"), &mut out);
+        out.take_sent();
+        n.received(&music_answer(5, BANDS), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, 0]);
+        assert_eq!(n.eq_asked, None);
+        // Not one gain per band
+        n.set_eq_gains(&[0; 4], &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn one_band_as_the_earbuds_take_it() {
+        let (mut n, mut out) = with_eq("01", "00 00 00 78 0B 33 0D 00 00", "3F");
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [0]);
+        n.set_eq_gains(&[30], &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 04 00 1D 0A 06 00 00 00 B4")]);
+        // A notice: read again
+        n.received(&hex("FF 03 00 01 00 1D 0A 81 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 02")]);
+        n.received(&music_answer(2, "01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 02 00 1D 0A 05 00 00")]);
+        // Answered without the answer bit
+        n.received(&hex("FF 03 00 09 00 1D 0A 05 00 00 00 78 0B 33 0D 00 B4"), &mut out);
+        let eq = out.status.eq.unwrap();
+        assert!(eq.gains.is_empty());
+        assert_eq!(n.curve.as_ref().unwrap().tenths(), [30]);
+    }
+
+    #[test]
+    fn no_equalizer_without_feature_5_or_the_user_bands() {
+        // The list without feature 5: covered by `started`. No user bands in
+        // the presets, a layout not known, a refused count
+        for (presets, count, bands) in [
+            ("07 00 01 02 03 06 08 09", "05", BANDS),
+            ("08 00 01 02 03 06 08 09 3F", "05", "00 04 00 00"),
+            ("08 00 01 02 03 06 08 09 3F", "00", BANDS),
+        ] {
+            let mut n = Noise::default();
+            let mut out = Out::default();
+            n.phase = Phase::Ready;
+            n.pending = Some((Request::Gaia(gaia::BASIC, gaia::FEATURES_FIRST, GaiaArg::None), Instant::now(), 1));
+            n.received(&hex("FF 03 00 03 00 1D 01 01 00 05 01"), &mut out);
+            n.received(&hex("FF 03 00 00 00 1D 01 07"), &mut out);
+            n.received(&music_answer(1, presets), &mut out);
+            n.received(&music_answer(2, "3F"), &mut out);
+            n.received(&music_answer(4, count), &mut out);
+            n.received(&music_answer(5, bands), &mut out);
+            out.take_sent();
+            assert_eq!(out.status.eq, None, "{presets} {count}");
+            n.set_eq_gains(&[0; 5], &mut out);
+            assert!(out.take_sent().is_empty());
+        }
+        // Answers no read asked for are not taken
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.phase = Phase::Ready;
+        n.received(&hex("FF 03 00 03 00 1D 01 01 00 05 01"), &mut out);
+        assert!(!n.music);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn another_apps_equalizer_reads_show_the_user_bands() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        let traffic = [
+            hex("FF 03 00 07 00 1D 01 01 00 00 01 05 01 0D 01"),
+            music_answer(1, "08 00 01 02 03 06 08 09 3F"),
+            music_answer(4, "05"),
+            music_answer(5, BANDS),
+            music_answer(2, "3F"),
+        ];
+        // Before SoundPEATS' firmware string: nothing
+        for t in &traffic {
+            n.observe(t, true, &mut out);
+        }
+        assert_eq!(out.status.eq, None);
+        n.observe(&firmware_answer("S27_20250101_V0.2.5"), true, &mut out);
+        for t in &traffic {
+            n.observe(t, true, &mut out);
+        }
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, 0]);
+        // The app's own write: nothing; a notice: no read of ours
+        n.observe(&hex("FF 04 00 0C 00 1D 0A 06 00 04 00 00 00 00 00 00 00 00 00 00"), false, &mut out);
+        n.observe(&hex("FF 03 00 01 00 1D 0A 81 01"), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, 0]);
         assert!(out.take_sent().is_empty());
     }
 }

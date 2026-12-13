@@ -126,7 +126,7 @@ pub(super) fn word(feature: u8, kind: u8, command: u8) -> u16 {
     (u16::from(feature & 0x7F) << 9) | (u16::from(kind & 0x03) << 7) | u16::from(command & 0x7F)
 }
 
-fn packet(feature: u8, command: u8, payload: &[u8]) -> Vec<u8> {
+pub(super) fn packet(feature: u8, command: u8, payload: &[u8]) -> Vec<u8> {
     let mut p = vec![START, VERSION, 0x00, payload.len() as u8];
     p.extend(VENDOR.to_be_bytes());
     p.extend(word(feature, COMMAND, command).to_be_bytes());
