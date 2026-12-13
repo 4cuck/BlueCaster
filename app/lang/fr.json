@@ -406,6 +406,7 @@
   "cables.licensing": "Licences",
   "capture.mode": "Source de sortie",
   "capture.input_source": "Source d'entrée",
+  "capture.hint_input_source": "Le micro peut réduire la qualité de lecture.",
   "capture.mic_monitoring": "Écoute de contrôle",
   "capture.mic_used_by_source": "%s (utilisée comme source de sortie)",
   "capture.mic_loop_here": "C'est l'autre extrémité du câble de la source de sortie : le micro s'entendrait dans le casque. Choisissez un autre périphérique ici, ou une autre source de sortie.",

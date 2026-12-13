@@ -406,6 +406,7 @@
   "cables.licensing": "Licencias",
   "capture.mode": "Origen de salida",
   "capture.input_source": "Origen de entrada",
+  "capture.hint_input_source": "El micrófono puede reducir la calidad de reproducción.",
   "capture.mic_monitoring": "Monitorización",
   "capture.mic_used_by_source": "%s (en uso como origen de salida)",
   "capture.mic_loop_here": "Es el otro extremo del cable del origen de salida, así que el micrófono se oiría en los auriculares. Elija otro dispositivo aquí u otro origen de salida.",

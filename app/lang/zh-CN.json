@@ -406,6 +406,7 @@
   "cables.licensing": "许可",
   "capture.mode": "输出源",
   "capture.input_source": "输入源",
+  "capture.hint_input_source": "麦克风可能会降低播放音质。",
   "capture.mic_monitoring": "监听",
   "capture.mic_used_by_source": "%s（用作输出源）",
   "capture.mic_loop_here": "这是输出源所用线缆的另一端，麦克风的声音会在耳机中播放。请在此选择其他设备，或选择其他输出源。",

@@ -406,6 +406,7 @@
   "cables.licensing": "Lizenzbedingungen",
   "capture.mode": "Ausgabequelle",
   "capture.input_source": "Eingangsquelle",
+  "capture.hint_input_source": "Das Mikrofon kann die Wiedergabequalität senken.",
   "capture.mic_monitoring": "Mithören",
   "capture.mic_used_by_source": "%s (als Ausgabequelle verwendet)",
   "capture.mic_loop_here": "Dies ist das andere Ende des Kabels der Ausgabequelle, das Mikrofon wäre also im Kopfhörer zu hören. Wählen Sie hier ein anderes Gerät oder eine andere Ausgabequelle.",

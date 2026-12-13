@@ -406,6 +406,7 @@
   "cables.licensing": "授權",
   "capture.mode": "輸出來源",
   "capture.input_source": "輸入來源",
+  "capture.hint_input_source": "麥克風可能會降低播放音質。",
   "capture.mic_monitoring": "監聽",
   "capture.mic_used_by_source": "%s (用作輸出來源)",
   "capture.mic_loop_here": "這是輸出來源所用線材的另一端，麥克風的聲音會在耳機中播放。請在此選擇其他裝置，或選擇其他輸出來源。",
