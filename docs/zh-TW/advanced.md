@@ -82,7 +82,7 @@ nav_order: 2.3
 
 ### 廠商 {#developer-vendors}
 
-在 **串流** 分頁上，**廠商** 設定 BlueCaster 是否使用耳機廠商自有的協定：華為用於 LDAC，OPPO 用於 Hi-Res，vivo 用於 LE Audio，AirPods 和許多其他耳機用於電池和噪音控制（請參閱 [編解碼器](usage#codecs)）。
+在 **串流** 分頁上，**廠商** 設定 BlueCaster 是否使用耳機廠商自有的協定：華為用於 LDAC 和低延遲，OPPO 用於 Hi-Res，vivo 用於 LE Audio，AirPods 和許多其他耳機用於電池和噪音控制（請參閱 [編解碼器](usage#codecs)）。
 
 - 每家廠商各有 **廠商協定**：
   - **自動**（預設）：回報製造商為該廠商的耳機，與名稱無關
