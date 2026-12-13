@@ -28,7 +28,10 @@
 //! the modes offered, comes from the functions they list and the setting's
 //! bytes they report; a mode is shown once they notify it or a read-back
 //! reports it. Their noise adaptation and ambient level are written back as
-//! read.
+//! read, and so are bytes after the known ones (seen on newer models). A
+//! step of the handshake that goes unanswered is asked again after growing
+//! pauses (about 40 seconds in all); after that, a channel that carries
+//! nothing else is closed and the next place tried.
 //!
 //! The control session also offers the equalizer and multipoint. The
 //! equalizer's presets are the ones the headphones list, under our English
@@ -727,8 +730,13 @@ const NC_NOTIFY: u8 = 0x69;
 const FN_NC_V1: u8 = 0x62;
 const FN_NC_V2: u8 = 0x6B;
 const FN_NC_ADAPTATION: u8 = 0x6D;
+/// The first generation's ambient sound without noise cancelling
+const FN_AMBIENT_V1: u8 = 0x63;
 /// The second generation's ambient sound without noise cancelling
 const FN_AMBIENT_V2: u8 = 0x67;
+/// The functions of noise cancelling and ambient sound, all variants: the
+/// ones listed are logged, so a report shows what the headphones have
+const FN_NOISE_RANGE: std::ops::RangeInclusive<u8> = 0x60..=0x6F;
 
 /// The first generation's battery requests, answers and notifications
 const BATTERY_V1: [u8; 3] = [0x10, 0x11, 0x13];
@@ -745,6 +753,11 @@ const FN_CASE_THRESHOLD: u8 = 0x2A;
 
 /// From a mode written to its notification; then it is read back
 const NOISE_WAIT: Duration = Duration::from_secs(2);
+/// When the protocol request, the function list or the noise control read
+/// went unanswered: the pauses before it is sent again, as headphones may
+/// take a while to settle once connected (about 40 seconds in all). Then
+/// noise control gives up on the channel.
+const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
 
 /// The noise control setting the headphones have, by the functions they
 /// list. Each is read and written whole: what is not changed is written
@@ -753,6 +766,8 @@ const NOISE_WAIT: Duration = Duration::from_secs(2);
 enum NcSetting {
     /// `EF NT NV AT AI AL`: effect, NC type, NC value, ambient type, voice, level
     V1,
+    /// `EF AT AI AL`: the first generation's ambient sound only
+    V1Ambient,
     /// `VC TE MD AM AL [ON SN]`: changed, on, NC or ambient, voice, level
     /// (and noise adaptation): its sub-type, 17 or 19
     V2(u8),
@@ -764,7 +779,8 @@ enum NcSetting {
 fn nc_setting(generation: Generation, functions: &[u8]) -> Option<NcSetting> {
     let has = |f| functions.contains(&f);
     match generation {
-        Generation::V1 => has(FN_NC_V1).then_some(NcSetting::V1),
+        Generation::V1 if has(FN_NC_V1) => Some(NcSetting::V1),
+        Generation::V1 => has(FN_AMBIENT_V1).then_some(NcSetting::V1Ambient),
         Generation::V2 if has(FN_NC_ADAPTATION) => Some(NcSetting::V2(0x19)),
         Generation::V2 if has(FN_NC_V2) => Some(NcSetting::V2(0x17)),
         Generation::V2 => has(FN_AMBIENT_V2).then_some(NcSetting::V2Ambient),
@@ -775,6 +791,7 @@ impl NcSetting {
     fn sub_type(self) -> u8 {
         match self {
             NcSetting::V1 => 0x02,
+            NcSetting::V1Ambient => 0x03,
             NcSetting::V2(t) => t,
             NcSetting::V2Ambient => 0x22,
         }
@@ -786,8 +803,15 @@ impl NcSetting {
             NcSetting::V1 => 6,
             NcSetting::V2(0x19) => 7,
             NcSetting::V2(_) => 5,
-            NcSetting::V2Ambient => 4,
+            NcSetting::V1Ambient | NcSetting::V2Ambient => 4,
         }
+    }
+
+    /// Whether `n` bytes after the sub-type have the layout known. Sub-type
+    /// 17 is also seen with more bytes after the known ones (newer models):
+    /// those are kept and written back as read.
+    fn fits(self, n: usize) -> bool {
+        n == self.size() || (self == NcSetting::V2(0x17) && n > self.size())
     }
 
     fn read(self) -> [u8; 2] {
@@ -795,10 +819,11 @@ impl NcSetting {
     }
 
     /// Its bytes in an answer (`command` 67) or a notification (69), when
-    /// they have the layout known (another length: not ours to write)
+    /// they have the layout known (fewer bytes, or more where none are
+    /// expected: not ours to write)
     fn parse(self, command: u8, payload: &[u8]) -> Option<Vec<u8>> {
         match payload {
-            [c, t, fields @ ..] if *c == command && *t == self.sub_type() && fields.len() == self.size() => {
+            [c, t, fields @ ..] if *c == command && *t == self.sub_type() && self.fits(fields.len()) => {
                 Some(fields.to_vec())
             }
             _ => None,
@@ -813,7 +838,7 @@ impl NcSetting {
             NcSetting::V1 if matches!(f.get(1), Some(0x00 | 0x02)) => vec![Off, NoiseCancellation, Transparency],
             NcSetting::V1 => Vec::new(),
             NcSetting::V2(_) => vec![Off, NoiseCancellation, Transparency],
-            NcSetting::V2Ambient => vec![Off, Transparency],
+            NcSetting::V1Ambient | NcSetting::V2Ambient => vec![Off, Transparency],
         }
     }
 
@@ -821,7 +846,9 @@ impl NcSetting {
     /// wind noise reduction, say)
     fn mode(self, f: &[u8]) -> Option<NoiseMode> {
         match (self, f) {
-            (NcSetting::V1, [0x00, ..]) => Some(NoiseMode::Off),
+            (NcSetting::V1 | NcSetting::V1Ambient, [0x00, ..]) => Some(NoiseMode::Off),
+            // On, being adjusted, adjusted
+            (NcSetting::V1Ambient, [0x01 | 0x10 | 0x11, ..]) => Some(NoiseMode::Transparency),
             (NcSetting::V1, [_, 0x02, 0x02, ..] | [_, 0x00, 0x01, ..]) => Some(NoiseMode::NoiseCancellation),
             (NcSetting::V1, [_, 0x00 | 0x02, 0x00, ..]) => Some(NoiseMode::Transparency),
             (NcSetting::V2(_), [_, 0x00, ..]) | (NcSetting::V2Ambient, [_, 0x00, ..]) => Some(NoiseMode::Off),
@@ -835,11 +862,13 @@ impl NcSetting {
 
     /// The write of `mode` over the bytes read last
     fn write(self, f: &[u8], mode: NoiseMode) -> Option<Vec<u8>> {
-        if f.len() != self.size() || !self.modes(f).contains(&mode) {
+        if !self.fits(f.len()) || !self.modes(f).contains(&mode) {
             return None;
         }
         let mut f = f.to_vec();
         match self {
+            // On is sent as "adjusted", as the app does
+            NcSetting::V1Ambient => f[0] = if mode == NoiseMode::Off { 0x00 } else { 0x11 },
             NcSetting::V1 => {
                 // On is sent as "adjusted", as the app does
                 f[0] = if mode == NoiseMode::Off { 0x00 } else { 0x11 };
@@ -1263,6 +1292,16 @@ struct Noise {
     /// The general setting slot that is multipoint, once described
     multipoint: Option<u8>,
     pending: Option<Pending>,
+    /// The handshake's rounds gone unanswered after the first
+    /// ([`SETTLE_AGAIN`])
+    rounds: u8,
+    /// When the handshake's step unanswered is sent again
+    again: Option<Instant>,
+    /// A battery was reported: the channel carries something
+    batteries: bool,
+    /// The handshake got no answer through every pause: the session closes
+    /// the channel and moves on
+    wrong_place: bool,
 }
 
 impl Noise {
@@ -1283,18 +1322,58 @@ impl Noise {
         }
     }
 
-    /// The answer `want` did not come (or its command no ACK)
-    fn not_answered(&mut self, want: Want) {
-        match want {
-            Want::Protocol if self.phase == Phase::Protocol && self.init_tries < INIT_TRIES => {
-                self.init_tries += 1;
-                self.push(&PROTOCOL_INFO, Want::Protocol);
+    /// What the handshake's step waits for; None past the handshake
+    fn step(&self) -> Option<Want> {
+        match self.phase {
+            Phase::Protocol => Some(Want::Protocol),
+            Phase::Functions => Some(Want::Functions),
+            Phase::Noise => Some(Want::Noise),
+            Phase::Ready | Phase::Done => None,
+        }
+    }
+
+    /// The answer `want` did not come (or its command no ACK). Only the
+    /// step in progress counts: a request repeated, answered by now, does not.
+    fn not_answered(&mut self, want: Want, now: Instant) {
+        if self.step() != Some(want) {
+            return;
+        }
+        if want == Want::Protocol && self.init_tries < INIT_TRIES {
+            self.init_tries += 1;
+            self.push(&PROTOCOL_INFO, Want::Protocol);
+            return;
+        }
+        match SETTLE_AGAIN.get(usize::from(self.rounds)) {
+            // Sent again after a pause; a read only, never a write
+            Some(&pause) => {
+                self.rounds += 1;
+                tracing::info!(
+                    "Sony: no answer in the handshake ({:?}) yet, asking again in {} s",
+                    self.phase,
+                    pause.as_secs()
+                );
+                self.again = Some(now + pause);
             }
-            Want::Protocol | Want::Functions | Want::Noise if self.phase != Phase::Ready => {
-                tracing::info!("Sony: no answer in the handshake ({:?}), no noise control", self.phase);
+            None => {
+                tracing::info!("Sony: no answer in the handshake ({:?}), no noise control here", self.phase);
+                // Kept open only while it carries something else
+                self.wrong_place = self.eq.is_none() && self.multipoint.is_none() && !self.batteries;
                 self.phase = Phase::Done;
             }
-            _ => {}
+        }
+    }
+
+    /// The pause after an unanswered step ended: its request again
+    fn ask_again(&mut self) {
+        match self.phase {
+            Phase::Protocol => self.push(&PROTOCOL_INFO, Want::Protocol),
+            Phase::Functions => self.push(&FUNCTIONS, Want::Functions),
+            Phase::Noise => {
+                if let Some(s) = self.setting {
+                    self.push(&s.read(), Want::Noise);
+                }
+            }
+            Phase::Ready | Phase::Done => {}
         }
     }
 
@@ -1305,6 +1384,7 @@ impl Noise {
             self.generation = Some(p.generation);
             self.phase = Phase::Functions;
             self.waiting = None;
+            self.again = None;
             self.push(&FUNCTIONS, Want::Functions);
             return;
         }
@@ -1313,8 +1393,16 @@ impl Noise {
             && let Some(list) = functions(generation, payload)
         {
             self.waiting = None;
+            self.again = None;
             self.setting = nc_setting(generation, &list);
-            tracing::info!("Sony: protocol {generation:?}, {} functions, noise control {:?}", list.len(), self.setting);
+            let listed: Vec<String> =
+                list.iter().filter(|f| FN_NOISE_RANGE.contains(f)).map(|f| format!("{f:02X}")).collect();
+            tracing::info!(
+                "Sony: protocol {generation:?}, {} functions, noise functions [{}], noise control {:?}",
+                list.len(),
+                listed.join(" "),
+                self.setting
+            );
             match self.setting {
                 Some(s) => {
                     self.phase = Phase::Noise;
@@ -1338,6 +1426,7 @@ impl Noise {
             return;
         }
         if battery(generation, payload, &mut out.status) {
+            self.batteries = true;
             return;
         }
         if let Some(a) = alert(generation, payload) {
@@ -1361,6 +1450,7 @@ impl Noise {
         let Some(f) = s.parse(NC_ANSWER, payload).or_else(|| s.parse(NC_NOTIFY, payload)) else { return };
         if self.phase == Phase::Noise {
             self.waiting = None;
+            self.again = None;
             out.status.noise_modes = s.modes(&f);
             if out.status.noise_modes.is_empty() {
                 tracing::info!("Sony: a noise control type not known ({:02X?})", f.get(1));
@@ -1373,6 +1463,10 @@ impl Noise {
             return;
         }
         let mode = s.mode(&f);
+        if mode.is_none() {
+            // The modes stay offered; the one in force is shown once known
+            tracing::info!("Sony: noise control bytes {f:02X?} are no mode of ours");
+        }
         self.fields = f;
         out.status.noise = mode;
         if let Some(a) = self.asking {
@@ -1627,10 +1721,17 @@ impl control::Protocol for Noise {
             self.waiting.map(|w| w.1),
             self.asking.map(|a| a.until),
             self.pending.as_ref().map(|p| p.until),
+            self.again,
         ]
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// The handshake went unanswered through every pause, and the channel
+    /// carries nothing else
+    fn wrong_place(&self) -> bool {
+        self.wrong_place
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -1645,14 +1746,18 @@ impl control::Protocol for Noise {
                 let want = f.want;
                 self.flight = None;
                 tracing::info!("Sony: no ACK for a command");
-                self.not_answered(want);
+                self.not_answered(want, now);
             }
         }
         if let Some((want, until)) = self.waiting
             && now >= until
         {
             self.waiting = None;
-            self.not_answered(want);
+            self.not_answered(want, now);
+        }
+        if self.again.is_some_and(|t| now >= t) {
+            self.again = None;
+            self.ask_again();
         }
         if let Some(a) = self.asking.as_mut()
             && now >= a.until
@@ -1883,10 +1988,21 @@ mod tests {
         assert_eq!(frame(TYPE_COMMAND, 1, &amb), hex("3E 0C 01 00 00 00 07 68 17 01 01 01 01 0A A1 3C"));
         let off = s.write(&hex("01 01 00 00 00"), Off).unwrap();
         assert_eq!(frame(TYPE_COMMAND, 0, &off), hex("3E 0C 00 00 00 00 07 68 17 01 00 00 00 00 93 3C"));
-        // Answer and notification; another length is not this layout
+        // Answer and notification; fewer bytes are not this layout
         assert_eq!(s.parse(NC_NOTIFY, &hex("69 17 01 01 00 00 00")), Some(hex("01 01 00 00 00")));
-        assert_eq!(s.parse(NC_ANSWER, &hex("67 17 01 01 00 00 00 02")), None);
+        assert_eq!(s.parse(NC_ANSWER, &hex("67 17 01 01 00 00")), None);
         assert_eq!(s.parse(NC_ANSWER, &hex("67 19 01 01 00 00 00")), None);
+        // More bytes after the known ones (was: refused): taken, the mode
+        // read from the known ones, the rest written back as read
+        let long = s.parse(NC_ANSWER, &hex("67 17 01 01 00 02 00 0A")).unwrap();
+        assert_eq!(long, hex("01 01 00 02 00 0A"));
+        assert_eq!(s.mode(&long), Some(Anc));
+        assert_eq!(s.write(&long, Transparency), Some(hex("68 17 01 01 01 02 00 0A")));
+        assert_eq!(s.write(&long, Off), Some(hex("68 17 01 00 00 02 00 0A")));
+        // Only sub-type 17: the others keep their exact length
+        assert_eq!(NcSetting::V2(0x19).parse(NC_ANSWER, &hex("67 19 01 00 00 00 05 00 02 07")), None);
+        assert_eq!(NcSetting::V2Ambient.parse(NC_ANSWER, &hex("67 22 01 00 00 05 07")), None);
+        assert_eq!(NcSetting::V1.parse(NC_ANSWER, &hex("67 02 00 02 02 01 00 00 07")), None);
         // Noise adaptation's bytes are kept
         let a = NcSetting::V2(0x19);
         let f = a.parse(NC_ANSWER, &hex("67 19 01 00 00 00 05 00 02")).unwrap();
@@ -1924,10 +2040,35 @@ mod tests {
         assert!(s.modes(&hex("00 01 05 01 00 00")).is_empty());
         assert_eq!(s.write(&hex("00 01 05 01 00 00"), Off), None);
         assert_eq!(nc_setting(Generation::V1, &hex("11 62")), Some(NcSetting::V1));
+        assert_eq!(nc_setting(Generation::V1, &hex("11 62 63")), Some(NcSetting::V1));
+        assert_eq!(nc_setting(Generation::V1, &hex("11 63")), Some(NcSetting::V1Ambient));
+        // Noise cancelling only: no layout known to us
+        assert_eq!(nc_setting(Generation::V1, &hex("11 61")), None);
         assert_eq!(nc_setting(Generation::V2, &hex("67 6B 6D")), Some(NcSetting::V2(0x19)));
         assert_eq!(nc_setting(Generation::V2, &hex("67 6B")), Some(NcSetting::V2(0x17)));
         assert_eq!(nc_setting(Generation::V2, &hex("67")), Some(NcSetting::V2Ambient));
         assert_eq!(nc_setting(Generation::V2, &hex("62 69")), None);
+    }
+
+    #[test]
+    fn noise_frames_v1_ambient_only() {
+        let s = NcSetting::V1Ambient;
+        assert_eq!(s.read(), [0x66, 0x03]);
+        // On (adjusted), normal ambient, level 10
+        let f = s.parse(NC_ANSWER, &hex("67 03 11 01 00 0A")).unwrap();
+        assert_eq!(s.modes(&f), [Off, Transparency]);
+        assert_eq!(s.mode(&f), Some(Transparency));
+        assert_eq!(s.write(&f, Off), Some(hex("68 03 00 01 00 0A")));
+        assert_eq!(s.write(&f, Anc), None);
+        let off = s.parse(NC_NOTIFY, &hex("69 03 00 01 01 05")).unwrap();
+        assert_eq!(s.mode(&off), Some(Off));
+        assert_eq!(s.write(&off, Transparency), Some(hex("68 03 11 01 01 05")));
+        assert_eq!(s.mode(&hex("01 01 00 0A")), Some(Transparency));
+        // An effect byte not known: no mode, the modes still offered
+        assert_eq!(s.mode(&hex("05 01 00 0A")), None);
+        assert_eq!(s.modes(&hex("05 01 00 0A")), [Off, Transparency]);
+        assert_eq!(s.parse(NC_ANSWER, &hex("67 03 11 01 00")), None);
+        assert_eq!(s.parse(NC_ANSWER, &hex("67 02 11 01 00 0A")), None);
     }
 
     #[test]
@@ -2047,6 +2188,8 @@ mod tests {
 
     #[test]
     fn no_answer_offers_nothing() {
+        // Was: given up after the three tries, the channel kept open. Now
+        // asked again after each pause, then the next place is tried.
         let mut p = Noise::default();
         let mut out = Out::default();
         p.start(&mut out);
@@ -2060,14 +2203,112 @@ mod tests {
             p.received(&ack(seq), &mut out);
             assert!(p.waiting.is_some());
         }
+        for pause in SETTLE_AGAIN {
+            let t = p.deadline().unwrap();
+            p.timer(t, &mut out);
+            assert!(out.take_sent().is_empty());
+            assert_eq!(p.deadline(), Some(t + pause));
+            assert!(!p.wrong_place());
+            p.timer(t + pause, &mut out);
+            assert_eq!(out.take_sent(), [frame(TYPE_COMMAND, seq, &PROTOCOL_INFO)]);
+            seq = 1 - seq;
+            p.received(&ack(seq), &mut out);
+        }
         let t = p.deadline().unwrap();
         p.timer(t, &mut out);
         assert!(out.take_sent().is_empty());
         assert_eq!(p.phase, Phase::Done);
         assert!(p.deadline().is_none());
+        assert!(p.wrong_place());
         assert!(out.status.noise_modes.is_empty());
         p.set_noise(Anc, &mut out);
         assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn a_late_answer_after_a_pause_goes_on() {
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.timer(p.deadline().unwrap(), &mut out);
+        out.take_sent();
+        p.received(&ack(1), &mut out);
+        p.received(&device(0, "01 00 03 00 00 00 00 00"), &mut out);
+        assert_eq!(out.take_sent(), [ack(1), frame(TYPE_COMMAND, 1, &FUNCTIONS)]);
+        // The list request acknowledged, not answered: a pause
+        p.received(&ack(0), &mut out);
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert_eq!(p.again, Some(t + SETTLE_AGAIN[0]));
+        p.timer(t + SETTLE_AGAIN[0], &mut out);
+        assert_eq!(out.take_sent(), [frame(TYPE_COMMAND, 0, &FUNCTIONS)]);
+        p.received(&ack(1), &mut out);
+        // Answered now: on to the noise read, which is unanswered twice
+        p.received(&device(1, "07 00 02 6B 00 21 00"), &mut out);
+        assert_eq!(out.take_sent(), [ack(0), frame(TYPE_COMMAND, 1, &hex("66 17"))]);
+        p.received(&ack(0), &mut out);
+        // The battery read goes out meanwhile
+        assert_eq!(out.take_sent(), [frame(TYPE_COMMAND, 0, &hex("22 01"))]);
+        p.received(&ack(1), &mut out);
+        p.received(&device(0, "23 01 50 00 3C 00"), &mut out);
+        out.take_sent();
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert_eq!(p.again, Some(t + SETTLE_AGAIN[1]));
+        p.timer(t + SETTLE_AGAIN[1], &mut out);
+        assert_eq!(out.take_sent(), [frame(TYPE_COMMAND, 1, &hex("66 17"))]);
+        // A notification comes first: taken as the answer
+        p.received(&device(1, "69 17 01 01 01 00 00"), &mut out);
+        assert_eq!(p.phase, Phase::Ready);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(p.again.is_none());
+        assert!(!p.wrong_place());
+    }
+
+    #[test]
+    fn a_noise_read_never_answered_keeps_a_channel_with_batteries() {
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.timer(p.deadline().unwrap(), &mut out);
+        p.received(&ack(1), &mut out);
+        p.received(&device(0, "01 00 03 00 00 00 00 00"), &mut out);
+        p.received(&ack(0), &mut out);
+        p.received(&device(1, "07 00 02 6B 00 21 00"), &mut out);
+        p.received(&ack(1), &mut out);
+        p.received(&ack(0), &mut out);
+        p.received(&device(0, "23 01 50 00 3C 00"), &mut out);
+        out.take_sent();
+        let mut seq = 1;
+        // The waits and pauses run out; each read again acknowledged
+        while p.phase == Phase::Noise {
+            let t = p.deadline().unwrap();
+            p.timer(t, &mut out);
+            if !out.take_sent().is_empty() {
+                p.received(&ack(seq), &mut out);
+                seq = 1 - seq;
+            }
+        }
+        assert_eq!(p.phase, Phase::Done);
+        assert_eq!(p.rounds as usize, SETTLE_AGAIN.len());
+        // Batteries still come: the channel stays
+        assert!(!p.wrong_place());
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.left.map(|b| b.percent), Some(80));
+    }
+
+    #[test]
+    fn a_mode_not_known_still_offers_the_modes() {
+        let (mut p, mut out) = ready_v2();
+        // The first generation's wind setting has its own test; here the
+        // second's mode byte is one not known: the mode is unset, the
+        // modes stay
+        p.received(&device(1, "69 17 01 01 05 00 00"), &mut out);
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        p.set_noise(Off, &mut out);
+        assert_eq!(out.take_sent(), [ack(0), frame(TYPE_COMMAND, 0, &hex("68 17 01 00 05 00 00"))]);
     }
 
     #[test]
