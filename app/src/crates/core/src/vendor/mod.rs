@@ -27,6 +27,7 @@ pub mod earfun;
 pub mod edifier;
 pub mod fiio;
 pub mod huawei;
+pub mod jabra;
 pub mod moondrop;
 pub mod nothing;
 pub mod oppo;
@@ -119,6 +120,7 @@ pub const CAMBRIDGE_AUDIO: &str = "cambridge_audio";
 pub const SOUNDPEATS: &str = "soundpeats";
 pub const QCY: &str = "qcy";
 pub const MOONDROP: &str = "moondrop";
+pub const JABRA: &str = "jabra";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -193,7 +195,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[],
         switch: Some(sony::SWITCH),
-        control: None,
+        control: Some(sony::CONTROL),
         untested: true,
     },
     // Nothing, and CMF: LDAC or LHDC V5 with the app's hi-res codec setting
@@ -358,6 +360,19 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: Some(moondrop::SWITCH),
         control: None,
+        untested: true,
+    },
+    // Jabra (GN): noise cancelling of the Evolve2 55 over the common serial
+    // port service; the headset must answer in Jabra's format
+    Vendor {
+        id: JABRA,
+        name: "Jabra",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0067)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(jabra::CONTROL),
         untested: true,
     },
 ];
