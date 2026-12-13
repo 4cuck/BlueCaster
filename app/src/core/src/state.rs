@@ -640,6 +640,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         developer_mode: s.debug_mode,
         dev_features: s.dev_features,
         pc_link: s.pc_link.clone(),
+        gaia: s.gaia.clone(),
         shared_radio_enabled: s.shared_radio_enabled,
         shared_radio_adapter: s.shared_radio_adapter.clone(),
         shared_radio_peers: s
@@ -921,6 +922,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     let paired = std::mem::take(&mut c.pc_link.paired);
     c.pc_link.clone_from(&s.pc_link);
     c.pc_link.paired = paired;
+    c.gaia.clone_from(&s.gaia);
     c.shared_radio_enabled = s.shared_radio_enabled;
     c.shared_radio_adapter.clone_from(&s.shared_radio_adapter);
     c.shared_radio_peers = shared_radio_peers(&s.shared_radio_peers);
@@ -3199,6 +3201,7 @@ impl CoreState {
             sink: None,
             outputs: Vec::new(),
             pc_link: service.pc_link_status(),
+            gaia: None,
             capture: None,
             // Set by logging::init, first thing in main
             clock_ms: crate::logging::hub().clock(),
@@ -3375,6 +3378,7 @@ impl CoreState {
                 Event::Sink(v) => s.sink = v.clone(),
                 Event::Outputs(v) => s.outputs = v.clone(),
                 Event::PcLink(v) => s.pc_link = v.clone(),
+                Event::Gaia(v) => s.gaia = v.clone(),
                 Event::HotkeysFailed(v) => s.hotkeys_failed = v.clone(),
                 // Not state: no revision
                 Event::Link(_)
@@ -6721,6 +6725,15 @@ impl CoreState {
             | Method::GattWrite { .. }
             | Method::GattSubscribe { .. }
             | Method::GattClose { .. } => Err(err("gatt.no_session", "ipc.error.gatt_no_session")),
+            Method::GaiaWatch => {
+                self.developer_only()?;
+                crate::gaia::watch(self).map(|()| Value::Null)
+            }
+            Method::GaiaSetPreset { preset } => crate::gaia::set_preset(self, preset).map(|()| Value::Null),
+            Method::GaiaSetGains { gains } => crate::gaia::set_gains(self, gains).map(|()| Value::Null),
+            Method::GaiaSetUserPreset { index } => crate::gaia::set_user_preset(self, index).map(|()| Value::Null),
+            Method::GaiaSetAncMode { mode } => crate::gaia::set_anc_mode(self, mode).map(|()| Value::Null),
+            Method::GaiaSetAnc { on } => crate::gaia::set_anc(self, on).map(|()| Value::Null),
             Method::DiagCaptureStart => self.start_capture().map(Value::String),
             Method::DiagCaptureStop => Ok(json(&self.stop_capture())),
             Method::DiagInfo(params) => {

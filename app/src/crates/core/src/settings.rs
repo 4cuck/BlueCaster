@@ -328,6 +328,9 @@ pub struct Settings {
     /// dev_features.pc_link are on)
     #[serde(default)]
     pub pc_link: ipc::PcLinkSettings,
+    /// Developer > Tools > GAIA's choices
+    #[serde(default)]
+    pub gaia: ipc::GaiaSettings,
 
     /// Realtek chip for the firmware download: 0 = auto; a Realtek PID for
     /// OEM adapters whose VID is not Realtek's
@@ -620,6 +623,7 @@ impl Default for Settings {
             dev_debug: DevDebug::default(),
             dev_features: ipc::DevFeatures::default(),
             pc_link: ipc::PcLinkSettings::default(),
+            gaia: ipc::GaiaSettings::default(),
             bt_chip_pid: 0,
             bt_chip_fw_stem: String::new(),
             realtek_custom_firmware: false,
@@ -833,6 +837,11 @@ impl Settings {
 
     /// The PC audio link's role in force (Developer > Tools): "send" or
     /// "receive"; None while it is off, or developer mode or its feature is
+    /// Developer > Tools > GAIA
+    pub fn gaia(&self) -> bool {
+        self.debug_mode && self.dev_features.gaia
+    }
+
     pub fn pc_link(&self) -> Option<&str> {
         let role = self.pc_link.role.as_str();
         (self.debug_mode && self.dev_features.pc_link && matches!(role, "send" | "receive")).then_some(role)

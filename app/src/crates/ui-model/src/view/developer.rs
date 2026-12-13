@@ -204,6 +204,13 @@ pub fn tool_switches() -> Vec<FeatureSwitch> {
             |s| s.dev_features.pc_link,
             |s, v| s.dev_features.pc_link = v,
         ),
+        switch(
+            "dev-feature-gaia",
+            "gaia.title",
+            Some("gaia.feature_hint"),
+            |s| s.dev_features.gaia,
+            |s, v| s.dev_features.gaia = v,
+        ),
     ]
     .into_iter()
     .map(setting)
@@ -339,6 +346,8 @@ pub enum Tool {
     MoreHeadphones,
     /// PC audio link: another PC's audio over the local network
     PcLink,
+    /// The headphones' equalizer and noise control over GAIA
+    Gaia,
 }
 
 /// The tools Developer > Tools offers, in their order: those turned on in
@@ -357,6 +366,7 @@ pub fn tools(s: &Settings) -> Vec<Tool> {
         (Tool::Sink, f.a2dp_sink),
         (Tool::MoreHeadphones, f.multi_output),
         (Tool::PcLink, f.pc_link),
+        (Tool::Gaia, f.gaia),
     ]
     .into_iter()
     .filter_map(|(t, on)| on.then_some(t))
@@ -687,7 +697,8 @@ mod tests {
                 Tool::Measure,
                 Tool::Sink,
                 Tool::MoreHeadphones,
-                Tool::PcLink
+                Tool::PcLink,
+                Tool::Gaia
             ]
         );
         s.dev_features.developer_codecs = false;
@@ -696,6 +707,7 @@ mod tests {
         s.dev_features.a2dp_sink = false;
         s.dev_features.multi_output = false;
         s.dev_features.pc_link = false;
+        s.dev_features.gaia = false;
         assert!(!developer_codecs(&s));
         assert_eq!(tools(&s), [Tool::Hid, Tool::Tws, Tool::Receiver, Tool::Chip]);
         // The PC audio link's tab comes with its switch alone

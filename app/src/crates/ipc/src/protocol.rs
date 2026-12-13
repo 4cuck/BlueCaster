@@ -2126,6 +2126,9 @@ pub struct DevFeatures {
     /// Developer > Tools > PC audio link: another PC's audio plays through
     /// this PC's headphones, sent over the local network
     pub pc_link: bool,
+    /// Developer > Tools > GAIA: the equalizer and noise control of
+    /// headphones with a Qualcomm chip, over their GAIA service
+    pub gaia: bool,
 }
 
 impl DevFeatures {
@@ -2147,6 +2150,7 @@ impl DevFeatures {
         tray_battery: true,
         realtek_package_patch: true,
         pc_link: true,
+        gaia: true,
     };
 }
 
@@ -2351,6 +2355,9 @@ pub struct Settings {
     /// PC audio link (developer mode, DevFeatures::pc_link)
     #[serde(default)]
     pub pc_link: PcLinkSettings,
+    /// Developer > Tools > GAIA (DevFeatures::gaia)
+    #[serde(default)]
+    pub gaia: GaiaSettings,
     /// 0 = auto, a Realtek PID, 0xFFFE = not Realtek
     pub bt_chip_pid: u16,
     pub bt_chip_fw_stem: String,
@@ -2532,6 +2539,9 @@ pub struct Snapshot {
     /// PC audio link (developer mode), while its role is not "off"
     #[serde(default)]
     pub pc_link: Option<PcLinkState>,
+    /// Developer > Tools > GAIA while it is shown (gaia.watch)
+    #[serde(default)]
+    pub gaia: Option<GaiaState>,
     /// The core runs as a Windows service: its data folder is protected.
     /// `config_dir` and `log_dir` are empty, results name files in the
     /// user's folder (handed over through the session agent), and
@@ -3222,6 +3232,8 @@ pub enum Event {
     /// PC audio link turned on or off, or its state changed; about once a
     /// second while on (state, pc_link)
     PcLink(Option<PcLinkState>),
+    /// The GAIA tool's state changed, or it ended (state, gaia)
+    Gaia(Option<GaiaState>),
     /// The shortcut keys were registered again (state, hotkeys_failed)
     HotkeysFailed(Vec<String>),
     /// The core is shutting down
@@ -4148,6 +4160,30 @@ pub enum Method {
     /// Errors: gatt.no_session.
     #[serde(rename = "gatt.close")]
     GattClose { session_id: u32 },
+    /// Developer > Tools > GAIA is shown: starts its session with the
+    /// headphones streamed to, and keeps it: a session not asked about for
+    /// 6 s ends (state `gaia` None) -> null
+    #[serde(rename = "gaia.watch")]
+    GaiaWatch,
+    /// Chooses one of GaiaState::presets (its id) -> null; the state shows
+    /// it once the headphones confirm it. Errors: gaia.not_ready.
+    #[serde(rename = "gaia.set_preset")]
+    GaiaSetPreset { preset: u8 },
+    /// Sets the user bands, one gain per GaiaState::bands in tenths of a dB
+    /// (the user set is chosen first) -> null. Errors: gaia.not_ready.
+    #[serde(rename = "gaia.set_gains")]
+    GaiaSetGains { gains: Vec<i16> },
+    /// Sets the user bands to one of GaiaState::user_presets (its index)
+    /// -> null. Errors: gaia.not_ready.
+    #[serde(rename = "gaia.set_user_preset")]
+    GaiaSetUserPreset { index: u8 },
+    /// Noise control: `mode` 1..=GaiaState::anc_modes, or None (Auto: the
+    /// headphones choose, nothing is sent) -> null. Errors: gaia.not_ready.
+    #[serde(rename = "gaia.set_anc_mode")]
+    GaiaSetAncMode { mode: Option<u8> },
+    /// Noise cancelling on or off -> null. Errors: gaia.not_ready.
+    #[serde(rename = "gaia.set_anc")]
+    GaiaSetAnc { on: bool },
     /// Keyboards and mice through BlueCaster (experimental, developer mode,
     /// feature "hid-host"): a new code the user has to type into hid.enable,
     /// valid for 120 s and once -> HidCode
@@ -5046,6 +5082,79 @@ pub struct RfcommClosed {
     pub reason: String,
 }
 
+/// Developer > Tools > GAIA's choices (Settings::gaia)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct GaiaSettings {
+    /// Which equalizer plays: "bluecaster" (BlueCaster's own; the
+    /// headphones' is set to Off), "headphones" (theirs; BlueCaster's is
+    /// turned off) or "both"
+    pub eq_source: String,
+    /// Which noise control is used: "bluecaster" (BlueCaster's own, Home
+    /// and the tray; the tool's is shown only) or "gaia" (the tool's;
+    /// BlueCaster's own steps aside while the tool is shown)
+    pub anc_source: String,
+}
+
+impl Default for GaiaSettings {
+    fn default() -> Self {
+        GaiaSettings { eq_source: "both".into(), anc_source: "gaia".into() }
+    }
+}
+
+/// The GAIA tool's session (Snapshot::gaia, Event::Gaia)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct GaiaState {
+    /// "connecting", "ready", "no_device" (nothing streams), "unsupported"
+    /// (the headphones have no GAIA), "taken" (BlueCaster's own control
+    /// holds their channel), "lost" (the link went; tried again)
+    pub status: String,
+    /// The headphones' name
+    pub device: String,
+    /// Over LE Audio (GATT), else Classic (RFCOMM)
+    pub le: bool,
+    /// The equalizer answered
+    pub eq: bool,
+    /// The built-in presets: id and English name
+    pub presets: Vec<GaiaPreset>,
+    /// The preset in force (an id of `presets`, or 0x3F: the user bands)
+    #[ts(optional = nullable)]
+    pub preset: Option<u8>,
+    /// The user bands, low to high
+    pub bands: Vec<GaiaBand>,
+    /// The gains' step in tenths of a dB (5 on headphones that take 0.5 dB
+    /// steps)
+    pub step: i16,
+    /// The fixed user presets' names (gaia.set_user_preset)
+    pub user_presets: Vec<String>,
+    /// Noise control answered
+    pub anc: bool,
+    /// The noise control modes offered: 1..=anc_modes
+    pub anc_modes: u8,
+    /// The mode in force, as the headphones report it
+    #[ts(optional = nullable)]
+    pub anc_mode: Option<u8>,
+    /// The mode chosen here; None: Auto (the headphones choose)
+    #[ts(optional = nullable)]
+    pub anc_choice: Option<u8>,
+    /// Noise cancelling on or off; None while unknown
+    #[ts(optional = nullable)]
+    pub anc_on: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GaiaPreset {
+    pub id: u8,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GaiaBand {
+    pub hz: u32,
+    /// Tenths of a dB
+    pub gain: i16,
+}
+
 /// An LE device connected to BlueCaster (gatt.devices)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 
@@ -5622,6 +5731,7 @@ mod tests {
             sink: None,
             outputs: Vec::new(),
             pc_link: None,
+            gaia: None,
             service_mode: false,
             hotkeys_failed: Vec::new(),
         })
