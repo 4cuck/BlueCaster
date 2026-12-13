@@ -1470,7 +1470,7 @@
   "ui.adapter.driver": "Драйвер",
   "ui.adapter.expand": "Развернуть",
   "ui.adapter.collapse": "Свернуть",
-  "ui.adapter.driver_winusb": "Драйвер WinUSB",
+  "ui.adapter.driver_winusb": "WinUSB",
   "ui.adapter.driver_original": "Исходный драйвер",
   "ui.adapter.driver_none": "Нет драйвера",
   "ui.adapter.ids_unknown": "Появится после первого использования адаптера.",

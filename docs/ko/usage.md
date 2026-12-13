@@ -300,7 +300,7 @@ BlueCaster는 한 번만 일어난 문제도 나중에 조사할 수 있도록 �
 #### 어댑터 목록 {#adapter-list}
 
 - 각 어댑터의 칩, 주소, USB ID, Bluetooth 버전, **드라이버**, **펌웨어**가 표시됩니다. 어댑터를 꽂거나 뽑으면 목록이 업데이트됩니다.
-- **드라이버**는 **원래 드라이버**(Windows나 제조사가 설치한 드라이버) 또는 **WinUSB 드라이버**(BlueCaster가 사용하는 드라이버)입니다.
+- **드라이버**는 **원래 드라이버**(Windows나 제조사가 설치한 드라이버) 또는 **WinUSB**(BlueCaster가 사용하는 드라이버)입니다.
 - 대부분의 어댑터는 Windows Bluetooth나 BlueCaster가 어댑터를 사용한 뒤에 주소와 Bluetooth 버전이 표시됩니다. Realtek 어댑터는 처음부터 주소를 표시합니다.
 
 #### 드라이버와 펌웨어 {#adapter-driver-firmware}

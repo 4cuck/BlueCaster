@@ -742,7 +742,7 @@ mod tests {
         // The driver in two names only, whatever the manufacturer
         assert_eq!(driver_text(DriverKind::Bluetooth).text, "Original driver");
         assert_eq!(driver_text(DriverKind::Other).text, "Original driver");
-        assert_eq!(driver_text(DriverKind::Winusb).text, "WinUSB driver");
+        assert_eq!(driver_text(DriverKind::Winusb).text, "WinUSB");
         assert_eq!(driver_text(DriverKind::None).text, "No driver");
         // An Intel adapter on WinUSB without a product string
         let intel = AdapterInfo { realtek_chip: None, ..adapter("Intel (0x8087:0x0033)", "Intel") };

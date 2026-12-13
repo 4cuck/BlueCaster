@@ -100,7 +100,7 @@ BlueCaster controla el adaptador directamente mediante WinUSB, el controlador US
 
 1. Abra la pantalla **Adaptador**.
 2. Haga clic en **Reemplazar por el controlador WinUSB** y confirme la solicitud de permisos de administrador.
-3. La línea del controlador indica ahora **Controlador WinUSB**.
+3. La línea del controlador indica ahora **WinUSB**.
 
 Si la línea del controlador muestra **Reconecte o reinicie Windows**, desconecte el adaptador y vuelva a conectarlo (si es un adaptador integrado, reinicie Windows). Hasta entonces, la conexión falla con `failed to initialize WinUSB (error 50)`.
 

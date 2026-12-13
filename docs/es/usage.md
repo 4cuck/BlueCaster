@@ -300,7 +300,7 @@ Adaptador muestra sus adaptadores Bluetooth USB y configura su controlador y su 
 #### Lista de adaptadores {#adapter-list}
 
 - Cada adaptador muestra su chip, dirección, ID USB, versión de Bluetooth, **Controlador** y **Firmware**. La lista se actualiza al conectar o desconectar un adaptador.
-- **Controlador** es **Controlador original** (el que instaló Windows o el fabricante) o **Controlador WinUSB** (el que usa BlueCaster).
+- **Controlador** es **Controlador original** (el que instaló Windows o el fabricante) o **WinUSB** (el que usa BlueCaster).
 - La mayoría de los adaptadores muestran su dirección y su versión de Bluetooth cuando el Bluetooth de Windows o BlueCaster ya los ha usado. Los adaptadores Realtek muestran su dirección desde el principio.
 
 #### Controlador y firmware {#adapter-driver-firmware}

@@ -99,7 +99,7 @@ The wizard's **Set up this adapter** does this for you. To do it by hand:
 
 1. Open the **Adapters** screen.
 2. Click **Replace with WinUSB driver** and confirm the administrator prompt.
-3. The driver line now shows **WinUSB driver**.
+3. The driver line now shows **WinUSB**.
 
 If the driver line shows **Replug or restart Windows**, unplug the adapter and plug it back in (for a built-in adapter, restart Windows). Until then, connecting fails with `failed to initialize WinUSB (error 50)`.
 

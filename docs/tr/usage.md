@@ -300,7 +300,7 @@ Bağdaştırıcılar ekranı USB Bluetooth bağdaştırıcılarınızı gösteri
 #### Bağdaştırıcı listesi {#adapter-list}
 
 - Her bağdaştırıcının yongası, adresi, USB kimliği, Bluetooth sürümü, **Sürücü** ve **Üretici yazılımı** bilgileri gösterilir. Bir bağdaştırıcı takıldığında veya çıkarıldığında liste güncellenir.
-- **Sürücü**, **Orijinal sürücü** (Windows'un veya üreticinin yüklediği sürücü) ya da **WinUSB sürücüsü** (BlueCaster'ın kullandığı sürücü) olur.
+- **Sürücü**, **Orijinal sürücü** (Windows'un veya üreticinin yüklediği sürücü) ya da **WinUSB** (BlueCaster'ın kullandığı sürücü) olur.
 - Çoğu bağdaştırıcı, Windows Bluetooth'u veya BlueCaster bağdaştırıcıyı kullandıktan sonra adresini ve Bluetooth sürümünü gösterir. Realtek bağdaştırıcılar adreslerini baştan gösterir.
 
 #### Sürücü ve üretici yazılımı {#adapter-driver-firmware}

@@ -1470,7 +1470,7 @@
   "ui.adapter.driver": "Pilote",
   "ui.adapter.expand": "Développer",
   "ui.adapter.collapse": "Réduire",
-  "ui.adapter.driver_winusb": "Pilote WinUSB",
+  "ui.adapter.driver_winusb": "WinUSB",
   "ui.adapter.driver_original": "Pilote d'origine",
   "ui.adapter.driver_none": "Aucun pilote",
   "ui.adapter.ids_unknown": "Affichés une fois l'adaptateur utilisé.",

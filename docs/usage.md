@@ -299,7 +299,7 @@ Adapters shows your USB Bluetooth adapters, and sets up their driver and firmwar
 #### Adapter list {#adapter-list}
 
 - Each adapter shows its chip, address, USB ID, Bluetooth version, **Driver** and **Firmware**. The list updates when you plug an adapter in or out.
-- **Driver** is **Original driver** (the one Windows or the manufacturer installed) or **WinUSB driver** (the one BlueCaster uses).
+- **Driver** is **Original driver** (the one Windows or the manufacturer installed) or **WinUSB** (the one BlueCaster uses).
 - Most adapters show their address and Bluetooth version once Windows' Bluetooth or BlueCaster has used them. Realtek adapters show their address from the start.
 
 #### Driver and firmware {#adapter-driver-firmware}

@@ -100,7 +100,7 @@ BlueCaster 通过 WinUSB（Windows 自带的通用 USB 驱动程序）直接控�
 
 1. 打开**适配器**页面。
 2. 单击**替换为 WinUSB 驱动程序**，并在管理员权限提示中确认。
-3. 驱动程序一行现在显示 **WinUSB 驱动程序**。
+3. 驱动程序一行现在显示 **WinUSB**。
 
 如果驱动程序一行显示**请重新插拔或重启 Windows**，请拔下适配器后重新插入（内置适配器请重启 Windows）。在此之前，连接会失败，并显示 `failed to initialize WinUSB (error 50)`。
 

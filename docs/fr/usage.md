@@ -300,7 +300,7 @@ Adaptateur affiche vos adaptateurs Bluetooth USB et configure leur pilote et leu
 #### Liste des adaptateurs {#adapter-list}
 
 - Chaque adaptateur affiche sa puce, son adresse, son ID USB, sa version Bluetooth, son **Pilote** et son **Firmware**. La liste se met à jour quand vous branchez ou débranchez un adaptateur.
-- **Pilote** est **Pilote d'origine** (celui installé par Windows ou le fabricant) ou **Pilote WinUSB** (celui qu'utilise BlueCaster).
+- **Pilote** est **Pilote d'origine** (celui installé par Windows ou le fabricant) ou **WinUSB** (celui qu'utilise BlueCaster).
 - La plupart des adaptateurs affichent leur adresse et leur version Bluetooth une fois que le Bluetooth de Windows ou BlueCaster les a utilisés. Les adaptateurs Realtek affichent leur adresse dès le départ.
 
 #### Pilote et firmware {#adapter-driver-firmware}

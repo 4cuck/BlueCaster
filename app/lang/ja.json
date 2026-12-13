@@ -1470,7 +1470,7 @@
   "ui.adapter.driver": "ドライバー",
   "ui.adapter.expand": "展開",
   "ui.adapter.collapse": "折りたたむ",
-  "ui.adapter.driver_winusb": "WinUSB ドライバー",
+  "ui.adapter.driver_winusb": "WinUSB",
   "ui.adapter.driver_original": "元のドライバー",
   "ui.adapter.driver_none": "ドライバーなし",
   "ui.adapter.ids_unknown": "このアダプターを使うと表示されます。",
