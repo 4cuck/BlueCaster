@@ -26,6 +26,11 @@
 //! 0x61; an acknowledgement with another value, or a refusal (0x51 with a
 //! result other than 0), drops the mode asked for.
 //!
+//! While another app controls the earbuds, its traffic is only watched: the
+//! mode shown comes from the earbuds' reports (0x61, 0x77, the 0x42
+//! acknowledgement), or from the app's write once the earbuds answer it with
+//! success (0x51), and the model from their 0x61.
+//!
 //! Only the listening mode is ever written. Not tried with real earbuds yet:
 //! used only in developer mode ([`super::Vendor::untested`]).
 
@@ -229,10 +234,20 @@ struct Buds {
     asked: Option<Asked>,
     /// Frames that did not parse as expected
     skipped: u32,
+    /// Another app's channel is watched: nothing offered
+    watching: bool,
+    /// Bytes from the other app to the earbuds, not framed yet
+    app_buf: Vec<u8>,
+    /// The other app's last listening mode write (message, value), until
+    /// the earbuds answer it
+    app_wrote: Option<(u8, u8)>,
 }
 
 impl Buds {
     fn offer(&self, out: &mut Out) {
+        if self.watching {
+            return;
+        }
         out.status.noise_modes = match self.family {
             Some(f) => f.modes().iter().copied().filter(|m| !self.refused.contains(m)).collect(),
             None => Vec::new(),
@@ -352,6 +367,38 @@ impl Buds {
             _ => {}
         }
     }
+
+    /// A message from the earbuds to another app
+    fn watched(&mut self, id: u8, p: &[u8], out: &mut Out) {
+        match id {
+            MSG_STATUS | MSG_EXTENDED_STATUS | MSG_NOISE_CHANGED => self.message(id, p, out),
+            // The value now in force
+            MSG_ACK => {
+                let Some(f) = self.family else { return };
+                if p.len() < 2 || p[0] != f.message() {
+                    return;
+                }
+                self.app_wrote = None;
+                if let Some(mode) = f.mode(p[1]) {
+                    out.status.noise = Some(mode);
+                }
+            }
+            // Success or not, without the value: the app's write gives it
+            MSG_RESULT => {
+                let Some(f) = self.family else { return };
+                if p.len() < 2 || p[0] != f.message() {
+                    return;
+                }
+                if let Some((_, value)) = self.app_wrote.take().filter(|&(m, _)| m == p[0])
+                    && p[1] == 0
+                    && let Some(mode) = f.mode(value)
+                {
+                    out.status.noise = Some(mode);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Protocol for Buds {
@@ -386,6 +433,26 @@ impl Protocol for Buds {
         if let Some(a) = self.asked.filter(|a| a.until <= now) {
             tracing::info!("Samsung: {:?} not confirmed ({} frames skipped)", a.mode, self.skipped);
             self.asked = None;
+        }
+    }
+
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        self.watching = true;
+        if from_earbuds {
+            self.buf.extend_from_slice(data);
+            for (id, payload) in frames(&mut self.buf) {
+                self.watched(id, &payload, out);
+            }
+            return;
+        }
+        self.app_buf.extend_from_slice(data);
+        for (id, payload) in frames(&mut self.app_buf) {
+            // A listening mode write: remembered for the earbuds' answer
+            if (id == MSG_NOISE || id == MSG_ANC)
+                && let [value] = payload[..]
+            {
+                self.app_wrote = Some((id, value));
+            }
         }
     }
 }
@@ -558,6 +625,116 @@ mod tests {
         assert_eq!(out.status.noise_modes.len(), 3);
         // A late acknowledgement changes nothing
         b.received(&frame(MSG_ACK, &[MSG_NOISE, 0]), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseCancellation));
+    }
+
+    /// Bytes fed to a watching protocol, each piece with its direction
+    fn watch(b: &mut Buds, out: &mut Out, pieces: &[(&[u8], bool)]) {
+        for (data, from_earbuds) in pieces {
+            b.observe(data, *from_earbuds, out);
+        }
+    }
+
+    #[test]
+    fn watched_status_in_pieces_and_interleaved() {
+        let mut b = Buds::default();
+        let mut out = Out::default();
+        let status = hex(BUDS2);
+        let write = noise_frame(Family::Later, Transparency);
+        // The app's write and the earbuds' status cut up and mixed
+        let (s1, s2) = status.split_at(7);
+        let (w1, w2) = write.split_at(3);
+        watch(&mut b, &mut out, &[(s1, true), (w1, false), (s2, true), (w2, false)]);
+        assert_eq!(out.status.noise, Some(NoiseCancellation));
+        assert_eq!(out.status.left.map(|b| b.percent), Some(100));
+        assert_eq!(out.status.case.map(|b| b.percent), Some(51));
+        assert!(out.status.noise_modes.is_empty());
+        // The write alone shows nothing; the earbuds' acknowledgement does
+        assert_eq!(b.app_wrote, Some((MSG_NOISE, 2)));
+        let ack = frame(MSG_ACK, &[MSG_NOISE, 2]);
+        watch(&mut b, &mut out, &[(&ack[..4], true), (&hex("FD 03"), false), (&ack[4..], true)]);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert_eq!(b.app_wrote, None);
+    }
+
+    #[test]
+    fn watched_change_on_the_earbuds() {
+        let mut b = Buds::default();
+        let mut out = Out::default();
+        b.observe(&extended(0x0167, 1), true, &mut out);
+        b.observe(&frame(MSG_NOISE_CHANGED, &[3, 0x11]), true, &mut out);
+        assert_eq!(out.status.noise, Some(Adaptive));
+        assert!(out.status.noise_modes.is_empty());
+        // The app's own frames are never read as the earbuds' report
+        b.observe(&frame(MSG_NOISE_CHANGED, &[0]), false, &mut out);
+        b.observe(&frame(MSG_ACK, &[MSG_NOISE, 0]), false, &mut out);
+        assert_eq!(out.status.noise, Some(Adaptive));
+    }
+
+    #[test]
+    fn watched_result_takes_the_apps_value() {
+        let mut b = Buds::default();
+        let mut out = Out::default();
+        b.observe(&hex(BUDS2), true, &mut out);
+        // Refused: nothing changes
+        b.observe(&noise_frame(Family::Later, Off), false, &mut out);
+        b.observe(&frame(MSG_RESULT, &[MSG_NOISE, 0x1B]), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseCancellation));
+        // Success
+        b.observe(&noise_frame(Family::Later, Transparency), false, &mut out);
+        b.observe(&frame(MSG_RESULT, &[MSG_NOISE, 0]), true, &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        // A success with no write seen gives nothing
+        b.observe(&frame(MSG_RESULT, &[MSG_NOISE, 0]), true, &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+    }
+
+    #[test]
+    fn watched_without_the_model_shows_no_mode() {
+        let mut b = Buds::default();
+        let mut out = Out::default();
+        b.observe(&noise_frame(Family::Later, NoiseCancellation), false, &mut out);
+        b.observe(&frame(MSG_NOISE_CHANGED, &[1]), true, &mut out);
+        b.observe(&hex("FD 05 00 42 78 01 1C E2 DD"), true, &mut out);
+        b.observe(&frame(MSG_RESULT, &[MSG_NOISE, 0]), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // An unknown model too
+        b.observe(&extended(0x0200, 1), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // Batteries need no model
+        b.observe(&hex("FD 0A 00 60 01 5A 55 01 01 11 40 28 CC DD"), true, &mut out);
+        assert_eq!(out.status.left.map(|b| b.percent), Some(90));
+    }
+
+    #[test]
+    fn watched_garbage_changes_nothing() {
+        let mut b = Buds::default();
+        let mut out = Out::default();
+        b.observe(&hex(BUDS2), true, &mut out);
+        let before = out.status.clone();
+        let mut junk = hex("FD 04 00 77 02 00 00 DD FD FF 03 61 00 11 01 00 5F 00 00 00 0C 43 DD FD");
+        // Another message, well framed
+        junk.extend(frame(0x91, &[1, 2]));
+        junk.extend(frame(MSG_ACK, &[0x85, 1]));
+        b.observe(&junk, true, &mut out);
+        b.observe(&junk, false, &mut out);
+        for n in 0..=255u8 {
+            b.observe(&[n, SOM, n, EOM], n % 2 == 0, &mut out);
+        }
+        assert_eq!(out.status, before);
+    }
+
+    #[test]
+    fn watched_live() {
+        let mut b = Buds::default();
+        let mut out = Out::default();
+        b.observe(&extended(0x0118, 0), true, &mut out);
+        assert_eq!(out.status.noise, Some(Off));
+        b.observe(&noise_frame(Family::Live, NoiseCancellation), false, &mut out);
+        b.observe(&frame(MSG_ACK, &[MSG_ANC, 1]), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseCancellation));
+        // Not a Live's message
+        b.observe(&frame(MSG_NOISE_CHANGED, &[0]), true, &mut out);
         assert_eq!(out.status.noise, Some(NoiseCancellation));
     }
 
