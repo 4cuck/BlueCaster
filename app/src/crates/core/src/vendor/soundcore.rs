@@ -27,7 +27,8 @@
 //! Turning LDAC on may end their multipoint connection: that is never
 //! written back (the hint tells the user instead).
 //!
-//! While a stream runs, the same channel carries noise control ([`CONTROL`]).
+//! While a stream runs, the same channel carries noise control ([`CONTROL`])
+//! and, for the models whose state layout holds it, multipoint.
 //! The sound mode is a few bytes whose first is the ambient mode (noise
 //! cancelling, transparency, normal); the rest is laid out per model. So
 //! only models whose layout is known by their digits get it, and a write
@@ -38,11 +39,16 @@
 //! cancelling is on, so that comes first. A write the earbuds never
 //! acknowledge is not offered again.
 //!
+//! Multipoint is read from the state, so only models whose state layout is
+//! known offer it. A write is acknowledged without its value: the state is
+//! read again before the new value is shown. The earbuds' equalizer is not
+//! offered.
+//!
 //! While another app controls the earbuds over a channel of its own, its
 //! traffic is only watched ([`Protocol::observe`]): the mode comes from the
-//! sound mode the earbuds report, for the models whose layout is known. A
-//! sound mode write they acknowledge leaves the mode unknown until they
-//! report it.
+//! sound mode the earbuds report, multipoint from the state they answer,
+//! for the models whose layout is known. A write they acknowledge leaves
+//! that setting unknown until they report it.
 //!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
@@ -83,6 +89,13 @@ const STATE_LAYOUTS: &[(u32, usize, usize)] = &[
     // Space One (A3035)
     (0xB3035, 7, 80),
 ];
+
+/// Where the state of a model holds multipoint, as [`STATE_LAYOUTS`]
+const MULTIPOINT_LAYOUTS: &[(u32, usize, usize)] = &[
+    // Space One (A3035)
+    (0xB3035, 7, 81),
+];
+const MULTIPOINT_WRITE: [u8; 2] = [0x0B, 0x84];
 
 /// Waits for an answer, the request sent again after each
 const STATE_WAITS: [Duration; 3] =
@@ -181,11 +194,26 @@ fn model_digits(uuid: &str) -> Option<u32> {
 
 /// The setting in the state of a model whose layout is known
 fn ldac_in_state(model: Option<u32>, state: &[u8]) -> Option<bool> {
-    let &(model, serial, at) = STATE_LAYOUTS.iter().find(|l| Some(l.0) == model)?;
+    in_state(STATE_LAYOUTS, model, state).map(|v| v != 0)
+}
+
+/// Multipoint in the state of a model whose layout is known: 1 on, 0 off
+fn multipoint_in_state(model: Option<u32>, state: &[u8]) -> Option<bool> {
+    match in_state(MULTIPOINT_LAYOUTS, model, state)? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// The byte a layout places in the state, once the serial number confirms
+/// the model
+fn in_state(layouts: &[(u32, usize, usize)], model: Option<u32>, state: &[u8]) -> Option<u8> {
+    let &(model, serial, at) = layouts.iter().find(|l| Some(l.0) == model)?;
     // The model's number, as the serial number starts with it
     let number = format!("{:04X}", model & 0xFFFF);
     (state.get(serial..serial + 4)? == number.as_bytes()).then_some(())?;
-    state.get(at).map(|&v| v != 0)
+    state.get(at).copied()
 }
 
 /// The service UUID the records give, of the earbuds' own service
@@ -526,9 +554,10 @@ struct Sent {
     until: Instant,
 }
 
-/// The noise control protocol on one channel ([`Protocol`])
+/// The noise control and multipoint protocol on one channel ([`Protocol`])
 struct Noise {
     packets: Packets,
+    model: Option<u32>,
     layout: Option<&'static Layout>,
     /// The sound mode as last reported or acknowledged
     current: Option<Vec<u8>>,
@@ -537,23 +566,79 @@ struct Noise {
     waiting: Option<Sent>,
     /// Not acknowledged: not offered again until reported
     refused: Vec<NoiseMode>,
+    /// Requests sent once the one waited for is done
+    queue: VecDeque<Vec<u8>>,
+    /// Multipoint asked for, and whether the earbuds acknowledged it
+    multipoint: Option<(bool, bool)>,
 }
 
 impl Noise {
     fn new(model: Option<u32>) -> Noise {
         Noise {
             packets: Packets::default(),
+            model,
             layout: Layout::of(model),
             current: None,
             asked: None,
             waiting: None,
             refused: Vec::new(),
+            queue: VecDeque::new(),
+            multipoint: None,
         }
     }
 
     fn send(&mut self, bytes: Vec<u8>, out: &mut Out) {
         out.send(bytes.clone());
         self.waiting = Some(Sent { bytes, tries: 1, until: Instant::now() + STATE_WAITS[0] });
+    }
+
+    /// Once nothing is waited for: the next step of a sound mode asked
+    /// for, else the next request queued
+    fn next(&mut self, out: &mut Out) {
+        if self.waiting.is_none() && self.asked.is_some() {
+            self.write_next(out);
+        }
+        if self.waiting.is_none()
+            && let Some(bytes) = self.queue.pop_front()
+        {
+            self.send(bytes, out);
+        }
+    }
+
+    fn has_multipoint(&self) -> bool {
+        MULTIPOINT_LAYOUTS.iter().any(|l| Some(l.0) == self.model)
+    }
+
+    /// The state answered: multipoint, for the models whose layout is known
+    fn on_state(&mut self, body: &[u8], out: &mut Out) {
+        if self.waiting_for(STATE) {
+            self.waiting = None;
+        }
+        let Some(on) = multipoint_in_state(self.model, body) else { return };
+        if out.status.multipoint.is_none() {
+            tracing::info!("Soundcore: multipoint reported ({})", on_off(on));
+        }
+        // Read back after the acknowledgement: the ask ends either way
+        if let Some((asked, true)) = self.multipoint {
+            if asked == on {
+                tracing::info!("Soundcore: multipoint {} in force", on_off(on));
+            } else {
+                tracing::info!("Soundcore: multipoint stays {}", on_off(on));
+            }
+            self.multipoint = None;
+        }
+        out.status.multipoint = Some(on);
+    }
+
+    fn on_multipoint_ack(&mut self) {
+        if !self.waiting_for(MULTIPOINT_WRITE) {
+            return;
+        }
+        self.waiting = None;
+        if let Some((_, acked)) = self.multipoint.as_mut() {
+            *acked = true;
+            self.queue.push_front(packet(STATE, &[]));
+        }
     }
 
     fn waiting_for(&self, command: [u8; 2]) -> bool {
@@ -601,14 +686,13 @@ impl Noise {
         self.update_modes(out);
     }
 
-    fn on_ack(&mut self, out: &mut Out) {
+    fn on_ack(&mut self) {
         if !self.waiting_for(NOISE_WRITE) {
             return;
         }
         let Some(sent) = self.waiting.take() else { return };
         // The body written, between the header and the checksum
         self.current = Some(sent.bytes[HEADER..sent.bytes.len() - 1].to_vec());
-        self.write_next(out);
     }
 }
 
@@ -617,32 +701,48 @@ impl Protocol for Noise {
         "Soundcore"
     }
 
-    /// Reads the sound mode, of a model whose layout is known
+    /// Reads the sound mode and the state, of a model whose layout of
+    /// each is known
     fn start(&mut self, out: &mut Out) {
-        if self.layout.is_none() {
+        if self.layout.is_some() {
+            self.queue.push_back(packet(NOISE_READ, &[]));
+        } else {
             tracing::info!("Soundcore: sound mode layout not known for this model, no noise control");
-            return;
         }
-        self.send(packet(NOISE_READ, &[]), out);
+        if self.has_multipoint() {
+            self.queue.push_back(packet(STATE, &[]));
+        }
+        self.next(out);
     }
 
     fn received(&mut self, data: &[u8], out: &mut Out) {
         for p in self.packets.feed(data) {
             match p.command {
                 NOISE_READ => self.on_mode(&p.body, out),
-                NOISE_WRITE => self.on_ack(out),
+                NOISE_WRITE => self.on_ack(),
+                STATE => self.on_state(&p.body, out),
+                MULTIPOINT_WRITE => self.on_multipoint_ack(),
                 _ => {}
             }
         }
+        self.next(out);
     }
 
     fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
         self.asked = Some(mode);
-        // A write running goes on; its acknowledgement brings the next step
-        if !self.waiting_for(NOISE_WRITE) {
-            self.waiting = None;
-            self.write_next(out);
+        // A request running goes on; its end brings the next step
+        self.next(out);
+    }
+
+    fn set_multipoint(&mut self, on: bool, out: &mut Out) {
+        if !self.has_multipoint() {
+            return;
         }
+        // A write not sent yet is replaced
+        self.queue.retain(|b| b[5..7] != MULTIPOINT_WRITE);
+        self.queue.push_back(packet(MULTIPOINT_WRITE, &[u8::from(on)]));
+        self.multipoint = Some((on, false));
+        self.next(out);
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -660,15 +760,29 @@ impl Protocol for Noise {
             out.send(w.bytes.clone());
             return;
         }
-        let write = self.waiting_for(NOISE_WRITE);
+        let command = [w.bytes[5], w.bytes[6]];
         self.waiting = None;
-        if !write {
-            tracing::info!("Soundcore: no answer to the sound mode read");
-        } else if let Some(mode) = self.asked.take() {
-            tracing::info!("Soundcore: {mode:?} not acknowledged, no longer offered");
-            self.refused.push(mode);
-            self.update_modes(out);
+        match command {
+            NOISE_WRITE => {
+                if let Some(mode) = self.asked.take() {
+                    tracing::info!("Soundcore: {mode:?} not acknowledged, no longer offered");
+                    self.refused.push(mode);
+                    self.update_modes(out);
+                }
+            }
+            MULTIPOINT_WRITE => {
+                tracing::info!("Soundcore: multipoint write not acknowledged");
+                self.multipoint = None;
+            }
+            STATE => {
+                tracing::info!("Soundcore: no answer to the state request");
+                if self.multipoint.is_some_and(|(_, acked)| acked) {
+                    self.multipoint = None;
+                }
+            }
+            _ => tracing::info!("Soundcore: no answer to the sound mode read"),
         }
+        self.next(out);
     }
 
     /// The earbuds' packets only: the app's requests tell nothing the
@@ -686,6 +800,12 @@ impl Protocol for Noise {
                 }
                 // A write taken: the new mode is shown once reported
                 NOISE_WRITE => out.status.noise = None,
+                STATE => {
+                    if let Some(on) = multipoint_in_state(self.model, &p.body) {
+                        out.status.multipoint = Some(on);
+                    }
+                }
+                MULTIPOINT_WRITE => out.status.multipoint = None,
                 _ => {}
             }
         }
@@ -915,8 +1035,12 @@ mod tests {
         while let Some(at) = p.deadline() {
             p.timer(at, &mut out);
         }
-        assert_eq!(out.take_sent().len(), 3);
+        // The sound mode read, then the state (multipoint): three tries each
+        let sent = out.take_sent();
+        assert_eq!(sent.len(), 6);
+        assert_eq!(sent[3], packet(STATE, &[]));
         assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.multipoint, None);
         // A report of another length is not understood
         p.received(&report("00 30 01 00 01 01 03"), &mut out);
         assert!(out.status.noise_modes.is_empty());
@@ -988,5 +1112,150 @@ mod tests {
         p.observe(&hex("09 ff 00 00 01 01 7f 0b 00 01 95"), true, &mut out);
         p.observe(&(0..=255u8).collect::<Vec<_>>(), true, &mut out);
         assert_eq!(out.status, before);
+    }
+
+    /// A packet as the earbuds send it
+    fn from_earbuds(command: [u8; 2], body: &[u8]) -> Vec<u8> {
+        let mut p = packet(command, body);
+        p[..5].copy_from_slice(&FROM_EARBUDS);
+        let last = p.len() - 1;
+        p[last] = checksum(&p[..last]);
+        p
+    }
+
+    /// A Space One state with multipoint as given
+    fn space_one_state(multipoint: u8) -> Vec<u8> {
+        let mut state = vec![0u8; 90];
+        state[0] = 4;
+        state[1] = 0xFF;
+        state[2..7].copy_from_slice(b"01.23");
+        state[7..23].copy_from_slice(b"3035ABCDEF012345");
+        state[80] = 1;
+        state[81] = multipoint;
+        state
+    }
+
+    #[test]
+    fn multipoint_packets_and_state() {
+        assert_eq!(packet(MULTIPOINT_WRITE, &[1]), hex("08 ee 00 00 00 0b 84 0b 00 01 91"));
+        assert_eq!(packet(MULTIPOINT_WRITE, &[0]), hex("08 ee 00 00 00 0b 84 0b 00 00 90"));
+        assert_eq!(multipoint_in_state(Some(0xB3035), &space_one_state(1)), Some(true));
+        assert_eq!(multipoint_in_state(Some(0xB3035), &space_one_state(0)), Some(false));
+        // A value not known, another model, a serial of another model, cut
+        // short
+        assert_eq!(multipoint_in_state(Some(0xB3035), &space_one_state(2)), None);
+        assert_eq!(multipoint_in_state(Some(0xB3947), &space_one_state(1)), None);
+        let mut other = space_one_state(1);
+        other[7..11].copy_from_slice(b"3947");
+        assert_eq!(multipoint_in_state(Some(0xB3035), &other), None);
+        assert_eq!(multipoint_in_state(Some(0xB3035), &space_one_state(1)[..81]), None);
+        // The LDAC setting next to it is read as before
+        assert_eq!(ldac_in_state(Some(0xB3035), &space_one_state(0)), Some(true));
+    }
+
+    /// Space One started: sound mode normal, multipoint off
+    fn space_one() -> (Noise, Out) {
+        let mut p = Noise::new(Some(0xB3035));
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
+        p.received(&report("02 50 02 00 01 03"), &mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        // The state in pieces
+        for piece in from_earbuds(STATE, &space_one_state(0)).chunks(7) {
+            p.received(piece, &mut out);
+        }
+        assert_eq!(out.status.multipoint, Some(false));
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert!(out.take_sent().is_empty());
+        assert_eq!(p.deadline(), None);
+        (p, out)
+    }
+
+    #[test]
+    fn multipoint_is_written_and_read_back() {
+        let (mut p, mut out) = space_one();
+        p.set_multipoint(true, &mut out);
+        assert_eq!(out.take_sent(), [packet(MULTIPOINT_WRITE, &[1])]);
+        // A state before the acknowledgement does not end the ask
+        p.received(&from_earbuds(STATE, &space_one_state(0)), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        p.received(&from_earbuds(MULTIPOINT_WRITE, &[]), &mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        assert_eq!(out.status.multipoint, Some(false));
+        p.received(&from_earbuds(STATE, &space_one_state(1)), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert_eq!(p.deadline(), None);
+        // Not taken: the read-back shows it as it is
+        p.set_multipoint(false, &mut out);
+        p.received(&from_earbuds(MULTIPOINT_WRITE, &[]), &mut out);
+        p.received(&from_earbuds(STATE, &space_one_state(1)), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert!(p.multipoint.is_none());
+        // A sound mode asked for while the write runs follows it
+        out.take_sent();
+        p.set_multipoint(false, &mut out);
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        assert_eq!(out.take_sent(), [packet(MULTIPOINT_WRITE, &[0])]);
+        p.received(&from_earbuds(MULTIPOINT_WRITE, &[]), &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("01 50 02 00 01 03"))]);
+        p.received(&from_earbuds(NOISE_WRITE, &[]), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        p.received(&from_earbuds(STATE, &space_one_state(0)), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        assert_eq!(p.deadline(), None);
+    }
+
+    #[test]
+    fn multipoint_never_acknowledged() {
+        let (mut p, mut out) = space_one();
+        p.set_multipoint(true, &mut out);
+        while let Some(at) = p.deadline() {
+            p.timer(at, &mut out);
+        }
+        assert_eq!(out.take_sent(), vec![packet(MULTIPOINT_WRITE, &[1]); 3]);
+        assert_eq!(out.status.multipoint, Some(false));
+        assert!(p.multipoint.is_none());
+    }
+
+    #[test]
+    fn multipoint_only_for_a_known_state_layout() {
+        // Liberty 4 NC: the state is not read, a state answer is ignored,
+        // nothing written
+        let mut p = Noise::new(Some(0xB3947));
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
+        p.received(&report("02 50 01 00 01 01 03"), &mut out);
+        p.received(&from_earbuds(STATE, &space_one_state(1)), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        p.set_multipoint(true, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn another_apps_multipoint_is_watched() {
+        let mut p = Noise::new(Some(0xB3035));
+        let mut out = Out::default();
+        p.observe(&packet(STATE, &[]), false, &mut out);
+        p.observe(&from_earbuds(STATE, &space_one_state(1)), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        // The app's write alone changes nothing; the acknowledgement leaves
+        // it unknown, the state brings it
+        p.observe(&packet(MULTIPOINT_WRITE, &[0]), false, &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        p.observe(&from_earbuds(MULTIPOINT_WRITE, &[]), true, &mut out);
+        assert_eq!(out.status.multipoint, None);
+        p.observe(&from_earbuds(STATE, &space_one_state(0)), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        // A value not known: left as it is; another model: not read
+        p.observe(&from_earbuds(STATE, &space_one_state(5)), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        let mut p = Noise::new(Some(0xB3947));
+        let mut out = Out::default();
+        p.observe(&from_earbuds(STATE, &space_one_state(1)), true, &mut out);
+        assert_eq!(out.status.multipoint, None);
+        assert!(out.take_sent().is_empty());
     }
 }
