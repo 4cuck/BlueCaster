@@ -362,7 +362,46 @@ class EmuController(Controller):
             # Bumble keeps the failed page's connection (handle 0)
             self.classic_connections.pop(peer_address, None)
 
+    # --hangs-after-suspend: until this time (the event loop's clock) the
+    # sink takes in nothing on its links, as MOMENTUM True Wireless 5 after
+    # a host-timed aptX Adaptive stream was suspended (issue #671). The
+    # link to it ends at its supervision timeout (hang_ends).
+    hung_until = 0.0
+    # BlueCaster's controller: the sink's, whose hang leaves an HCI Disconnect
+    # pending until the link times out (no LMP answer)
+    hung_peer = None
+
+    def hung(self):
+        return asyncio.get_running_loop().time() < self.hung_until
+
+    def on_link_acl_data(self, sender_address, transport, data):
+        if self.hung():
+            return None
+        return super().on_link_acl_data(sender_address, transport, data)
+
+    def hang(self, seconds, peer):
+        """The sink stops answering for `seconds`; then the link to `peer`
+        (BlueCaster's controller) times out on both sides."""
+        loop = asyncio.get_running_loop()
+        self.hung_until = loop.time() + seconds
+        peer.hung_peer = self
+
+        def link_timeout():
+            self.hung_until = 0.0
+            peer.hung_peer = None
+            if peer.classic_connections.get(self.public_address) is not None:
+                peer.on_classic_disconnected(self.public_address, hci.HCI_CONNECTION_TIMEOUT_ERROR)
+            if self.classic_connections.get(peer.public_address) is not None:
+                self.on_classic_disconnected(peer.public_address, hci.HCI_CONNECTION_TIMEOUT_ERROR)
+        loop.call_later(seconds, link_timeout)
+
     def on_hci_disconnect_command(self, command):
+        connection = self.find_classic_connection_by_handle(command.connection_handle)
+        if (self.hung_peer is not None and self.hung_peer.hung() and connection is not None
+                and connection.peer_address == self.hung_peer.public_address):
+            print('HCI Disconnect: the hung sink does not answer, the link ends at its timeout', flush=True)
+            self._send_hci_command_status(hci.HCI_COMMAND_STATUS_PENDING, command.op_code)
+            return None
         if not self.disconnect_delay:
             return super().on_hci_disconnect_command(command)
         self._send_hci_command_status(hci.HCI_COMMAND_STATUS_PENDING, command.op_code)
@@ -1668,6 +1707,33 @@ async def main(args):
                     server.l2cap_channel.send_pdu(bytes([label << 4 | 0x03, AVDTP_DISCOVER, AVDTP_BAD_STATE_ERROR]))
                 send(label, message)
             server.send_message = send_message
+        if args.hangs_after_suspend and not getattr(on_avdtp_connection, 'hung', False):
+            # As MOMENTUM True Wireless 5 (issue #671): SUSPEND is accepted,
+            # then nothing on the link is answered until it times out, and
+            # the headphones page the PC again
+            answer_suspend = server.on_suspend_command
+
+            async def on_suspend_command(command):
+                response = await answer_suspend(command)
+                if not getattr(on_avdtp_connection, 'hung', False):
+                    on_avdtp_connection.hung = True
+                    print(f'SUSPEND accepted: hanging for {args.hangs_after_suspend} s', flush=True)
+                    asyncio.get_running_loop().call_soon(
+                        sink_controller.hang, args.hangs_after_suspend, bluecaster_controller)
+
+                    async def page_after_hang():
+                        await asyncio.sleep(args.hangs_after_suspend + 0.2)
+                        if sink_controller.classic_connections:
+                            print('the PC connected first after the hang', flush=True)
+                            return
+                        try:
+                            await device.connect(BLUECASTER_ADDRESS, transport=BT_BR_EDR_TRANSPORT)
+                            print('paged the PC after the hang', flush=True)
+                        except Exception as e:
+                            print(f'paging the PC after the hang failed: {e}', flush=True)
+                    asyncio.ensure_future(page_after_hang())
+                return response
+            server.on_suspend_command = on_suspend_command
         for _ in range(args.extra_seps):
             # A codec BlueCaster does not know, discovered before the real ones
             server.add_sink(MediaCodecCapabilities(
@@ -2053,6 +2119,9 @@ if __name__ == '__main__':
                         help='end the link when the PC opens A2DP again on a link where it released A2DP')
     parser.add_argument('--ends-link-after-reopen', action='store_true',
                         help='as --ends-link-on-reopen, but after the PC\'s A2DP channel opened')
+    parser.add_argument('--hangs-after-suspend', type=float, metavar='S',
+                        help='after the first SUSPEND, answer nothing for S seconds, then the link times out '
+                             'and the sink pages the PC')
     parser.add_argument('--disconnect-delay', type=float, default=0, metavar='S',
                         help="seconds until an HCI Disconnect from BlueCaster takes effect")
     parser.add_argument('--encryption-change-delay', type=float, default=0, metavar='S',

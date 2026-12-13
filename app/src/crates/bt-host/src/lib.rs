@@ -219,6 +219,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const CONFIG_STALL: Duration = Duration::from_secs(4);
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// A link whose device stopped answering ends at its supervision timeout
+/// at the latest (20 s by default)
+const UNANSWERED_LINK_WAIT: Duration = Duration::from_secs(25);
 /// How long the AVRCP / HFP closes of an A2DP release may take before the
 /// link is dropped anyway (headphones answer them in about 30 ms)
 const PROFILE_CLOSE_WAIT: Duration = Duration::from_secs(1);
@@ -1635,7 +1638,12 @@ impl BtHost {
         if let Some(remote) = adopted {
             return Ok(remote);
         }
-        self.release_leftover_avdtp(addr);
+        if !self.release_leftover_avdtp(addr)
+            && let Err(f) = self.drop_unanswered_link(addr)
+        {
+            self.set_failure(f);
+            return Err(f);
+        }
         match self.establish_and_wait(addr)? {
             A2dpUp::Caps(remote) => Ok(remote),
             // Set up while BTstack discovered the capabilities for ours: our
@@ -2198,18 +2206,22 @@ impl BtHost {
         }
     }
 
-    /// Closes an AVDTP connection BTstack still knows for `addr`
-    fn release_leftover_avdtp(&self, addr: [u8; 6]) {
+    /// Closes an AVDTP connection BTstack still knows for `addr`. False when
+    /// the device did not confirm the release: BTstack keeps the connection
+    /// and refuses a new one on that link.
+    fn release_leftover_avdtp(&self, addr: [u8; 6]) -> bool {
         self.shared.update(|s| s.released = false);
         let Some(wait) = self.call(Duration::from_secs(2), move |app, s| app.release_leftover(s, addr)).flatten()
         else {
-            return;
+            return true;
         };
         tracing::debug!("leftover AVDTP connection to {} released (wait {wait})", addr_str(&addr));
         // An open signaling channel is released asynchronously; one that
         // never opened is freed at once
+        let mut answered = true;
         if wait && self.shared.wait(DISCONNECT_TIMEOUT, false, |s| s.released) != Wait::Done {
             tracing::warn!("leftover AVDTP release timed out");
+            answered = false;
         }
         self.call(Duration::from_secs(2), |app, s| app.forget_connection(s));
         self.shared.update(|s| {
@@ -2219,6 +2231,36 @@ impl BtHost {
             s.connect_done = None;
             s.stream_done = None;
         });
+        answered
+    }
+
+    /// Ends the link to `addr` after the device left a release unconfirmed,
+    /// and waits until it is down. Issue #671: MOMENTUM True Wireless 5
+    /// stopped answering on the link after a host-timed aptX Adaptive
+    /// stream was suspended. They paged the PC again once the link timed
+    /// out (20 s); until then every connect over the old link failed and
+    /// ended with the pairing-mode error.
+    fn drop_unanswered_link(&self, addr: [u8; 6]) -> Result<(), ConnectFailure> {
+        let Some(handle) = self.shared.lock().acl_link_to(&addr) else {
+            return Ok(());
+        };
+        tracing::warn!("{} does not answer on its link: dropping it before connecting again", addr_str(&addr));
+        self.call(Duration::from_secs(2), move |_, s| s.disconnect(handle));
+        let down = self.shared.wait(UNANSWERED_LINK_WAIT, true, |s| s.acl_link_to(&addr) != Some(handle));
+        // The new connect looks at its own link only
+        self.shared.update(|s| {
+            s.target_acl_handle = s.acl_link_to(&addr);
+            s.target_acl_down_reason = 0;
+            s.disconnect_occurred = false;
+        });
+        match down {
+            Wait::Done => Ok(()),
+            Wait::Cancelled => Err(ConnectFailure::Cancelled),
+            Wait::TimedOut => {
+                tracing::warn!("the link to {} did not go down", addr_str(&addr));
+                Err(ConnectFailure::LinkLost)
+            }
+        }
     }
 
     /// After a failed or timed-out connect the AVDTP connection may still be
