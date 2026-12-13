@@ -202,10 +202,15 @@ pub struct Settings {
     /// or 5), 0: never (issue #86)
     #[serde(default = "default_battery_low")]
     pub battery_low_percent: u8,
-    /// The system-wide key that restarts the A2DP stream (stream.resync),
-    /// as "ctrl+alt+r"; empty: none (the default)
+    /// Before 3.1.5: the one system-wide key, the stream restart, as
+    /// "ctrl+alt+r"; empty: none. Read into `hotkeys` at load, and written
+    /// again from it, so an older version keeps the key.
     #[serde(default)]
     pub resync_hotkey: String,
+    /// The system-wide shortcut keys (issue #867): an action's name
+    /// (ipc::HotkeyAction::as_str) -> its key as "ctrl+alt+r"
+    #[serde(default)]
+    pub hotkeys: BTreeMap<String, String>,
     /// The first-run setup was finished or skipped (issue #86): the window
     /// opens it by itself only before that, not each time no device is
     /// saved. A file written before this key is a folder in use already:
@@ -583,6 +588,7 @@ impl Default for Settings {
             notify_connected: true,
             battery_low_percent: default_battery_low(),
             resync_hotkey: String::new(),
+            hotkeys: BTreeMap::new(),
             setup_done: false,
             check_updates_on_startup: true,
             last_update_check: String::new(),
@@ -638,7 +644,23 @@ impl Default for Settings {
     }
 }
 
+/// The stream restart's name in Settings.hotkeys (ipc::HotkeyAction::Resync)
+pub const RESYNC_HOTKEY: &str = "resync";
+
 impl Settings {
+    /// The stream restart key of `resync_hotkey` into `hotkeys`. Both are
+    /// written alike, so a difference is an older version's change: it wins.
+    fn take_old_resync_hotkey(&mut self) {
+        if self.hotkeys.get(RESYNC_HOTKEY).map_or("", String::as_str) == self.resync_hotkey {
+            return;
+        }
+        if self.resync_hotkey.is_empty() {
+            self.hotkeys.remove(RESYNC_HOTKEY);
+        } else {
+            self.hotkeys.insert(RESYNC_HOTKEY.into(), self.resync_hotkey.clone());
+        }
+    }
+
     /// Whether adapter_filter applies: its switch is in developer mode
     /// only, so outside it the filter is on whatever was saved (the saved
     /// value stays for when developer mode is on again)
@@ -683,6 +705,7 @@ impl Settings {
                 // experimental any more (issue #86): a file with it off
                 // uses every codec too
                 s.other.remove("experimental_codecs");
+                s.take_old_resync_hotkey();
                 tracing::debug!(
                     "settings: loaded {} (schema {}, {} unknown key(s))",
                     path.display(),
@@ -703,6 +726,8 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let mut s = self.clone();
         s.schema_version = SCHEMA_VERSION;
+        // For a version before 3.1.5, which knows this key alone
+        s.resync_hotkey = s.hotkeys.get(RESYNC_HOTKEY).cloned().unwrap_or_default();
         let text = serde_json::to_string_pretty(&s).map_err(std::io::Error::other)?;
         let path = Settings::path(dir);
         let tmp = path.with_extension("json.tmp");
@@ -1347,6 +1372,39 @@ mod tests {
 
         std::fs::write(Settings::path(&dir), r#"{"schema_version":5,"experimental_codecs":false}"#).unwrap();
         assert!(Settings::load(&dir).other.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_old_stream_restart_key_moves_into_the_shortcut_keys() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-hotkeys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let resync = |s: &Settings| s.hotkeys.get(RESYNC_HOTKEY).cloned();
+        // 3.1.4's file
+        std::fs::write(Settings::path(&dir), r#"{"resync_hotkey":"ctrl+alt+r"}"#).unwrap();
+        let mut s = Settings::load(&dir);
+        assert_eq!(resync(&s).as_deref(), Some("ctrl+alt+r"));
+
+        // Saved with more keys: the old key goes on for an older version
+        s.hotkeys.insert("noise_cycle".into(), "win+alt+n".into());
+        s.hotkeys.insert(RESYNC_HOTKEY.into(), "ctrl+alt+s".into());
+        s.save(&dir).unwrap();
+        let text = std::fs::read_to_string(Settings::path(&dir)).unwrap();
+        assert!(text.contains(r#""resync_hotkey": "ctrl+alt+s""#), "{text}");
+        let s = Settings::load(&dir);
+        assert_eq!(resync(&s).as_deref(), Some("ctrl+alt+s"));
+        assert_eq!(s.hotkeys.len(), 2);
+
+        // An older version changed or removed it meanwhile: its change wins
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["resync_hotkey"] = "ctrl+shift+f9".into();
+        std::fs::write(Settings::path(&dir), v.to_string()).unwrap();
+        assert_eq!(resync(&Settings::load(&dir)).as_deref(), Some("ctrl+shift+f9"));
+        v["resync_hotkey"] = "".into();
+        std::fs::write(Settings::path(&dir), v.to_string()).unwrap();
+        let s = Settings::load(&dir);
+        assert_eq!(resync(&s), None);
+        assert_eq!(s.hotkeys.get("noise_cycle").map(String::as_str), Some("win+alt+n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

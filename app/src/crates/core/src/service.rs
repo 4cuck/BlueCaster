@@ -2704,6 +2704,12 @@ impl Service {
         self.inner.apple.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.set_noise(mode))
     }
 
+    /// Asks the connected earbuds for their next listening mode (a shortcut
+    /// key); None: no earbuds with noise control connected
+    pub fn cycle_noise_control(&self) -> Option<ipc::NoiseMode> {
+        self.inner.apple.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.cycle_noise())
+    }
+
     /// Sets the connected Huawei earbuds' low latency; Home shows what they
     /// report after it. False: no such earbuds connected.
     pub fn set_earbuds_low_latency(&self, on: bool) -> bool {

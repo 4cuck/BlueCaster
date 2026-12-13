@@ -2123,6 +2123,73 @@ pub enum Crossfeed {
     JanMeier,
 }
 
+/// What a system-wide shortcut key does (Settings > Shortcut keys). Saved
+/// by [`HotkeyAction::as_str`] in Settings.hotkeys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyAction {
+    /// Connects the device last used, or disconnects the one connected
+    ConnectToggle,
+    /// Connects the next saved device, in the tray menu's order
+    NextDevice,
+    /// Mutes or unmutes the headset microphone (Home's microphone button)
+    MicMute,
+    /// Restarts the A2DP stream (stream.resync)
+    Resync,
+    /// The earbuds' next listening mode, in the order they offer them
+    NoiseCycle,
+    NoiseOff,
+    NoiseCancellation,
+    NoiseTransparency,
+    NoiseAdaptive,
+}
+
+impl HotkeyAction {
+    /// Every action, in the order Settings lists them
+    pub const ALL: [HotkeyAction; 9] = [
+        HotkeyAction::ConnectToggle,
+        HotkeyAction::NextDevice,
+        HotkeyAction::MicMute,
+        HotkeyAction::Resync,
+        HotkeyAction::NoiseCycle,
+        HotkeyAction::NoiseOff,
+        HotkeyAction::NoiseCancellation,
+        HotkeyAction::NoiseTransparency,
+        HotkeyAction::NoiseAdaptive,
+    ];
+
+    /// The key in Settings.hotkeys
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HotkeyAction::ConnectToggle => "connect_toggle",
+            HotkeyAction::NextDevice => "next_device",
+            HotkeyAction::MicMute => "mic_mute",
+            HotkeyAction::Resync => "resync",
+            HotkeyAction::NoiseCycle => "noise_cycle",
+            HotkeyAction::NoiseOff => "noise_off",
+            HotkeyAction::NoiseCancellation => "noise_cancellation",
+            HotkeyAction::NoiseTransparency => "noise_transparency",
+            HotkeyAction::NoiseAdaptive => "noise_adaptive",
+        }
+    }
+
+    /// None for a key this version does not know (a newer one wrote it)
+    pub fn from_name(name: &str) -> Option<HotkeyAction> {
+        HotkeyAction::ALL.into_iter().find(|a| a.as_str() == name)
+    }
+
+    /// The listening mode the action sets, for the direct ones
+    pub fn noise_mode(self) -> Option<NoiseMode> {
+        match self {
+            HotkeyAction::NoiseOff => Some(NoiseMode::Off),
+            HotkeyAction::NoiseCancellation => Some(NoiseMode::NoiseCancellation),
+            HotkeyAction::NoiseTransparency => Some(NoiseMode::Transparency),
+            HotkeyAction::NoiseAdaptive => Some(NoiseMode::Adaptive),
+            _ => None,
+        }
+    }
+}
+
 /// Application settings the UI edits
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 
@@ -2151,10 +2218,11 @@ pub struct Settings {
     /// The low-battery notification: below this level (percent), 0: never
     #[serde(default = "battery_low")]
     pub battery_low_percent: u8,
-    /// The system-wide key that restarts the A2DP stream (stream.resync),
-    /// as "ctrl+alt+r"; empty: none (an older core has none)
+    /// The system-wide shortcut keys: [`HotkeyAction::as_str`] -> a key as
+    /// "ctrl+alt+r". An action without a key is left out. Keys of actions
+    /// this version does not know are kept as they are.
     #[serde(default)]
-    pub resync_hotkey: String,
+    pub hotkeys: std::collections::BTreeMap<String, String>,
     /// The first-run setup was finished or skipped: the window opens it by
     /// itself only before that (a client that sends none: true)
     #[serde(default = "yes")]
@@ -2428,6 +2496,11 @@ pub struct Snapshot {
     /// app instead).
     #[serde(default)]
     pub service_mode: bool,
+    /// The shortcut keys saved that are not in force: another program holds
+    /// the same combination, or one action before it in [`HotkeyAction::ALL`]
+    /// has it. Names as in Settings.hotkeys.
+    #[serde(default)]
+    pub hotkeys_failed: Vec<String>,
 }
 
 /// A crash report (logs\crash\<process>-<stamp>.txt): a panic or a crash
@@ -3099,6 +3172,8 @@ pub enum Event {
     /// PC audio link turned on or off, or its state changed; about once a
     /// second while on (state, pc_link)
     PcLink(Option<PcLinkState>),
+    /// The shortcut keys were registered again (state, hotkeys_failed)
+    HotkeysFailed(Vec<String>),
     /// The core is shutting down
     Bye,
     /// Service mode: the user chose Exit (app.close, the tray). The UI
@@ -5373,6 +5448,7 @@ mod tests {
             outputs: Vec::new(),
             pc_link: None,
             service_mode: false,
+            hotkeys_failed: Vec::new(),
         })
         .unwrap();
         snap.as_object_mut().unwrap().remove("le_scanning");

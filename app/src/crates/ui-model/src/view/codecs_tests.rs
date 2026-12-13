@@ -119,6 +119,7 @@ fn snapshot() -> Snapshot {
         outputs: Vec::new(),
         pc_link: None,
         service_mode: false,
+        hotkeys_failed: Vec::new(),
     }
 }
 

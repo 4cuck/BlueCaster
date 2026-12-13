@@ -455,6 +455,25 @@ impl Session {
             .is_some_and(|s| s.noise_modes.contains(&mode));
         offered && self.tx.send(Msg::Noise(mode)).is_ok()
     }
+
+    /// Asks for the listening mode after the one in force, in the order
+    /// the earbuds offer them (a shortcut key); None: no noise control now
+    pub fn cycle_noise(&self) -> Option<NoiseMode> {
+        let next = {
+            let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            let s = status.as_ref()?;
+            next_noise_mode(&s.noise_modes, s.noise)?
+        };
+        self.tx.send(Msg::Noise(next)).ok()?;
+        Some(next)
+    }
+}
+
+/// The mode after `now` in `modes`, round; the first one while `now` is
+/// unknown or not offered
+fn next_noise_mode(modes: &[NoiseMode], now: Option<NoiseMode>) -> Option<NoiseMode> {
+    let i = now.and_then(|n| modes.iter().position(|&m| m == n)).map_or(0, |i| i + 1);
+    modes.get(i % modes.len().max(1)).copied()
 }
 
 impl Drop for Session {
@@ -621,6 +640,18 @@ fn register(host: &BtHost, id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cycle_key_goes_round_the_modes_offered() {
+        use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
+        let modes = [Off, Anc, Transparency, Adaptive];
+        assert_eq!(next_noise_mode(&modes, Some(Anc)), Some(Transparency));
+        assert_eq!(next_noise_mode(&modes, Some(Adaptive)), Some(Off));
+        assert_eq!(next_noise_mode(&modes, None), Some(Off));
+        // Off refused by these earbuds: the first one offered
+        assert_eq!(next_noise_mode(&[Anc, Transparency], Some(Off)), Some(Anc));
+        assert_eq!(next_noise_mode(&[], Some(Off)), None);
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
