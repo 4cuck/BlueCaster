@@ -441,7 +441,8 @@ impl Settings {
     }
 
     /// Shortcut keys: a row per action, those of the earbuds' noise control
-    /// under a heading of their own
+    /// under a heading of their own, where they can work
+    /// ([`shortcut_keys::noise_keys_shown`])
     fn shortcuts(&self, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (s, failed) = (&snap.settings, &snap.hotkeys_failed);
         let (noise, general): (Vec<HotkeyAction>, Vec<HotkeyAction>) =
@@ -452,6 +453,9 @@ impl Settings {
             .on_key_down(cx.listener(Self::on_record_key));
         for a in general {
             section = section.child(self.shortcut_row(a, s, failed, cx));
+        }
+        if !shortcut_keys::noise_keys_shown(s.developer_mode, &s.hotkeys, &snap.stream) {
+            return section;
         }
         section =
             section.child(div().pt(theme::S2).font_weight(FontWeight::SEMIBOLD).child(t("ui.home.noise_control")));
