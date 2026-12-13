@@ -25,19 +25,35 @@
 //! feature 0, commands 1 and 2 for further pages), and nothing else is sent
 //! unless that list holds feature 16, which only Moondrop's earbuds are known
 //! to have. The LDAC setting is then written only when its read answers with a
-//! single 00 or 01. Nothing outside these reads and the LDAC write is ever
-//! sent: no firmware update, reset or power command.
+//! single 00 or 01. Nothing outside these reads, the LDAC write and noise
+//! control below is ever sent: no firmware update, reset or power command.
+//!
+//! Noise control ([`CONTROL`]) reads the feature list the same way and goes
+//! on only when it holds feature 32, the noise control of Moondrop's newer
+//! earbuds: read with command 3, written with command 4, one byte: 00 off,
+//! 01 noise cancelling, 02 transparency, 04 adaptive (03 wind and 05 are
+//! shown as no mode). Off, noise cancelling and transparency are offered
+//! once the read answers; adaptive once it read as adaptive. A write refused
+//! with an error drops its mode. Some writes get no answer, so every write is
+//! read back. Notices of feature 32 are asked for (basic command 7), and one
+//! makes the mode read again; the mode is also read every minute. Older
+//! earbuds' noise control (feature 8) is not used: its values are not known.
+//! When the list holds feature 13, the batteries are read with its command 1
+//! (pairs of 1 left, 2 right, 3 case and a percentage; FF: not known).
 //!
 //! No Device ID record or service tells Moondrop's earbuds apart yet, so only
 //! developer mode's "Always" uses the protocol. Not tried with real earbuds
 //! yet: used only in developer mode ([`super::Vendor::untested`]).
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
+use ipc::{BudBattery, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
+use super::control::{Control, Out, Protocol};
 use super::{Asked, CodecSwitch};
 
 /// The serial port service, which Moondrop's app tries first
@@ -57,6 +73,7 @@ const FLAG_LONG: u8 = 0x02;
 
 /// The type in a command word
 const COMMAND: u8 = 0;
+const NOTICE: u8 = 1;
 const ANSWER: u8 = 2;
 const ERROR: u8 = 3;
 
@@ -437,6 +454,357 @@ fn set_back_over<P: Port>(port: P, before: bool) -> bool {
     link.write_ldac(before) == Written::Taken
 }
 
+/// Noise control and batteries while a stream runs ([`super::Vendor::control`])
+pub const CONTROL: Control = Control { places, protocol };
+
+fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+    PLACES.to_vec()
+}
+
+fn protocol() -> Box<dyn Protocol> {
+    Box::new(Noise::default())
+}
+
+/// Basic feature's command that asks for a feature's notices
+const NOTICES: u8 = 7;
+/// Older earbuds' noise control, only named in the log
+const OLD_NOISE: u8 = 8;
+const NOISE: u8 = 32;
+const NOISE_READ: u8 = 3;
+const NOISE_WRITE: u8 = 4;
+const BATTERY: u8 = 13;
+const BATTERY_READ: u8 = 1;
+/// Left, right, case
+const BATTERY_IDS: [u8; 3] = [1, 2, 3];
+
+const NOISE_OFF: u8 = 0;
+const NOISE_ANC: u8 = 1;
+const NOISE_TRANSPARENCY: u8 = 2;
+const NOISE_ADAPTIVE: u8 = 4;
+/// The highest value known (wind 03 and 05 are not offered)
+const NOISE_LAST: u8 = 5;
+
+/// How long the answer to a read is waited for while a stream runs
+const READ_WAIT: Duration = Duration::from_millis(2000);
+/// How often such a read is sent when no answer comes
+const CONTROL_READ_TRIES: u8 = 2;
+/// From a write to its read-back
+const READ_BACK: Duration = Duration::from_secs(1);
+/// Between reads of the mode
+const REFRESH: Duration = Duration::from_secs(60);
+/// Batteries are read every this many refreshes
+const BATTERY_EVERY: u32 = 5;
+
+fn noise_mode(value: u8) -> Option<NoiseMode> {
+    match value {
+        NOISE_OFF => Some(NoiseMode::Off),
+        NOISE_ANC => Some(NoiseMode::NoiseCancellation),
+        NOISE_TRANSPARENCY => Some(NoiseMode::Transparency),
+        NOISE_ADAPTIVE => Some(NoiseMode::Adaptive),
+        _ => None,
+    }
+}
+
+fn noise_value(mode: NoiseMode) -> u8 {
+    match mode {
+        NoiseMode::Off => NOISE_OFF,
+        NoiseMode::NoiseCancellation => NOISE_ANC,
+        NoiseMode::Transparency => NOISE_TRANSPARENCY,
+        NoiseMode::Adaptive => NOISE_ADAPTIVE,
+    }
+}
+
+/// Batteries in an answer: (id, percentage) pairs; FF or above 100: not
+/// known. None when the answer is not of that form.
+fn batteries(payload: &[u8]) -> Option<[Option<BudBattery>; 3]> {
+    if payload.is_empty() || !payload.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = [None; 3];
+    for pair in payload.chunks(2) {
+        if let Some(i) = BATTERY_IDS.iter().position(|&id| id == pair[0])
+            && pair[1] <= 100
+        {
+            out[i] = Some(BudBattery { percent: pair[1], charging: false });
+        }
+    }
+    Some(out)
+}
+
+/// The reads noise control sends
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    FeaturesFirst,
+    FeaturesNext,
+    Noise,
+    Battery,
+}
+
+impl Read {
+    fn parts(self) -> (u8, u8, &'static [u8]) {
+        match self {
+            Read::FeaturesFirst => (BASIC, FEATURES_FIRST, &[]),
+            Read::FeaturesNext => (BASIC, FEATURES_NEXT, &[]),
+            Read::Noise => (NOISE, NOISE_READ, &[]),
+            Read::Battery => (BATTERY, BATTERY_READ, &BATTERY_IDS),
+        }
+    }
+
+    fn packet(self) -> Vec<u8> {
+        let (feature, command, payload) = self.parts();
+        packet(feature, command, payload)
+    }
+}
+
+/// Noise control's state on one channel
+#[derive(Default)]
+struct Noise {
+    packets: Packets,
+    /// The feature list as read so far, and its pages
+    features: Vec<u8>,
+    pages: usize,
+    /// The list held feature 32: reads and writes go on
+    ready: bool,
+    /// Nothing more is sent
+    stopped: bool,
+    /// Feature 13 in the list
+    battery: bool,
+    /// Reads still to send, one at a time
+    reads: VecDeque<Read>,
+    /// The read sent: when, and how often
+    pending: Option<(Read, Instant, u8)>,
+    /// The mode read once: noise control is offered
+    offered: bool,
+    /// Read as adaptive once: adaptive is offered
+    adaptive: bool,
+    value: Option<u8>,
+    refused: Vec<NoiseMode>,
+    /// The mode written last, until an answer to it
+    asked: Option<NoiseMode>,
+    read_back: Option<Instant>,
+    refresh: Option<Instant>,
+    refreshes: u32,
+    buds: [Option<BudBattery>; 3],
+}
+
+impl Noise {
+    fn queue(&mut self, r: Read) {
+        if !self.stopped && self.pending.is_none_or(|(p, ..)| p != r) && !self.reads.contains(&r) {
+            self.reads.push_back(r);
+        }
+    }
+
+    /// Sends the next read unless one is waiting for its answer
+    fn pump(&mut self, now: Instant, out: &mut Out) {
+        if self.pending.is_none()
+            && let Some(r) = self.reads.pop_front()
+        {
+            out.send(r.packet());
+            self.pending = Some((r, now, 1));
+        }
+    }
+
+    fn stop(&mut self, why: &str) {
+        tracing::info!("Moondrop: {why}, no noise control");
+        self.stopped = true;
+        self.reads.clear();
+        self.pending = None;
+        self.read_back = None;
+        self.refresh = None;
+    }
+
+    fn modes(&self) -> Vec<NoiseMode> {
+        if !self.offered {
+            return Vec::new();
+        }
+        let mut modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];
+        if self.adaptive {
+            modes.push(NoiseMode::Adaptive);
+        }
+        modes.retain(|m| !self.refused.contains(m));
+        modes
+    }
+
+    fn show(&self, out: &mut Out) {
+        let modes = self.modes();
+        out.status.noise = if modes.is_empty() { None } else { self.value.and_then(noise_mode) };
+        out.status.noise_modes = modes;
+        [out.status.left, out.status.right, out.status.case] = self.buds;
+    }
+
+    /// A page of the feature list came
+    fn features_read(&mut self, payload: &[u8], now: Instant, out: &mut Out) {
+        let Some((more, page)) = feature_page(payload) else {
+            self.stop("the feature list is not in the expected form");
+            return;
+        };
+        self.features.extend(page);
+        self.pages += 1;
+        if more && self.pages < MAX_PAGES {
+            self.queue(Read::FeaturesNext);
+            return;
+        }
+        tracing::info!("Moondrop: features {:?}", self.features);
+        if !self.features.contains(&NOISE) {
+            let old = if self.features.contains(&OLD_NOISE) { " (only the older noise control)" } else { "" };
+            self.stop(&format!("feature 32 not in the list{old}"));
+            return;
+        }
+        self.ready = true;
+        // Its answer, if any, is passed over
+        out.send(packet(BASIC, NOTICES, &[NOISE]));
+        self.queue(Read::Noise);
+        self.battery = self.features.contains(&BATTERY);
+        if self.battery {
+            self.queue(Read::Battery);
+        }
+        self.refresh = Some(now + REFRESH);
+    }
+
+    fn take(&mut self, p: &Packet, now: Instant, out: &mut Out) {
+        if p.vendor != VENDOR {
+            return;
+        }
+        if let Some((r, ..)) = self.pending {
+            let (feature, command, _) = r.parts();
+            if let Some(reply) = reply(p, feature, command) {
+                self.pending = None;
+                self.answered(r, reply, now, out);
+                return;
+            }
+        }
+        if !self.ready {
+            return;
+        }
+        if p.feature() == NOISE && p.kind() == NOTICE {
+            // Changed on the earbuds, or by our write
+            self.queue(Read::Noise);
+            return;
+        }
+        match reply(p, NOISE, NOISE_WRITE) {
+            Some(Reply::Error(status)) => {
+                tracing::warn!("Moondrop: the earbuds refused {:?} (status {status:?})", self.asked);
+                if let Some(m) = self.asked.take() {
+                    self.refused.push(m);
+                }
+                self.read_back = None;
+            }
+            // Answered: read it back now
+            Some(Reply::Answer(_)) => {
+                self.read_back = None;
+                self.queue(Read::Noise);
+            }
+            None => {}
+        }
+    }
+
+    fn answered(&mut self, r: Read, reply: Reply, now: Instant, out: &mut Out) {
+        let payload = match reply {
+            Reply::Answer(p) => p,
+            Reply::Error(status) => {
+                tracing::info!("Moondrop: {r:?} refused (status {status:?})");
+                if matches!(r, Read::FeaturesFirst | Read::FeaturesNext) {
+                    self.stop("the feature list was not read");
+                }
+                return;
+            }
+        };
+        match r {
+            Read::FeaturesFirst | Read::FeaturesNext => self.features_read(&payload, now, out),
+            Read::Noise => match payload.first() {
+                Some(&v) if v <= NOISE_LAST => {
+                    if !self.offered {
+                        tracing::info!("Moondrop: noise control found ({} bytes read)", payload.len());
+                    }
+                    if self.value != Some(v) {
+                        tracing::info!("Moondrop: noise mode {v}");
+                    }
+                    self.offered = true;
+                    self.adaptive |= v == NOISE_ADAPTIVE;
+                    self.value = Some(v);
+                    if noise_mode(v).is_some() && noise_mode(v) == self.asked {
+                        self.asked = None;
+                    }
+                }
+                _ => tracing::info!("Moondrop: the noise mode answered {payload:02X?}"),
+            },
+            Read::Battery => match batteries(&payload) {
+                Some(buds) => self.buds = buds,
+                None => tracing::info!("Moondrop: batteries answered {} bytes", payload.len()),
+            },
+        }
+    }
+}
+
+impl Protocol for Noise {
+    fn name(&self) -> &'static str {
+        "Moondrop"
+    }
+
+    fn start(&mut self, out: &mut Out) {
+        self.queue(Read::FeaturesFirst);
+        self.pump(Instant::now(), out);
+        self.show(out);
+    }
+
+    fn received(&mut self, data: &[u8], out: &mut Out) {
+        let now = Instant::now();
+        for p in self.packets.feed(data) {
+            self.take(&p, now, out);
+        }
+        self.pump(now, out);
+        self.show(out);
+    }
+
+    fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
+        if !self.ready || !self.modes().contains(&mode) {
+            return;
+        }
+        if self.value.and_then(noise_mode) == Some(mode) {
+            tracing::info!("Moondrop: {mode:?} in force already");
+            return;
+        }
+        // Sent once; read back whether answered or not
+        out.send(packet(NOISE, NOISE_WRITE, &[noise_value(mode)]));
+        self.asked = Some(mode);
+        self.read_back = Some(Instant::now() + READ_BACK);
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.read_back, self.refresh].into_iter().flatten().min()
+    }
+
+    fn timer(&mut self, now: Instant, out: &mut Out) {
+        if let Some((r, at, tries)) = self.pending
+            && at + READ_WAIT <= now
+        {
+            if tries < CONTROL_READ_TRIES {
+                out.send(r.packet());
+                self.pending = Some((r, now, tries + 1));
+            } else if !self.ready {
+                self.stop("no answer to the feature list");
+            } else {
+                tracing::info!("Moondrop: no answer to {r:?}");
+                self.pending = None;
+            }
+        }
+        if self.read_back.is_some_and(|t| t <= now) {
+            self.read_back = None;
+            self.queue(Read::Noise);
+        }
+        if self.ready && self.refresh.is_some_and(|t| t <= now) {
+            self.refresh = Some(now + REFRESH);
+            self.refreshes += 1;
+            self.queue(Read::Noise);
+            if self.battery && self.refreshes.is_multiple_of(BATTERY_EVERY) {
+                self.queue(Read::Battery);
+            }
+        }
+        self.pump(now, out);
+        self.show(out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -700,5 +1068,144 @@ mod tests {
         let mut e = Earbuds::new(&[(FEATURES, Some(MOONDROP)), (LDAC, Some("FF 04 00 01 00 1D 21 02 00"))]);
         assert!(!set_back_over(&mut e, false));
         assert_eq!(e.sent.len(), 2);
+    }
+
+    use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
+
+    #[test]
+    fn noise_and_battery_packets() {
+        assert_eq!(packet(BASIC, NOTICES, &[NOISE]), hex("FF 04 00 01 00 1D 00 07 20"));
+        assert_eq!(Read::Noise.packet(), hex("FF 04 00 00 00 1D 40 03"));
+        assert_eq!(packet(NOISE, NOISE_WRITE, &[NOISE_ANC]), hex("FF 04 00 01 00 1D 40 04 01"));
+        assert_eq!(Read::Battery.packet(), hex("FF 04 00 03 00 1D 1A 01 01 02 03"));
+        assert_eq!(Read::FeaturesFirst.packet(), hex("FF 04 00 00 00 1D 00 01"));
+        // The batteries of real earbuds: 100, 100, 94
+        let p = one(&hex("FF 04 00 06 00 1D 1B 01 01 64 02 64 03 5E"));
+        let Some(Reply::Answer(payload)) = reply(&p, BATTERY, BATTERY_READ) else { panic!("{p:?}") };
+        let percent = batteries(&payload).unwrap().map(|b| b.map(|b| b.percent));
+        assert_eq!(percent, [Some(100), Some(100), Some(94)]);
+        // FF: not known; an odd length: not batteries
+        assert_eq!(batteries(&hex("01 FF 02 32")).unwrap().map(|b| b.map(|b| b.percent)), [None, Some(50), None]);
+        assert_eq!(batteries(&hex("01 64 02")), None);
+        for m in [Off, Anc, Transparency, Adaptive] {
+            assert_eq!(noise_mode(noise_value(m)), Some(m));
+        }
+        assert_eq!(noise_mode(3), None);
+    }
+
+    /// A protocol past its first reads: features `features`, mode `mode`
+    fn started(features: &str, mode: &str) -> (Noise, Out) {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 00 01")]);
+        n.received(&hex(features), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 1D 00 07 20"), hex("FF 04 00 00 00 1D 40 03")]);
+        // The notice registration's answer, then the mode in pieces
+        n.received(&hex("FF 04 00 00 00 1D 01 07"), &mut out);
+        for b in hex(mode) {
+            n.received(&[b], &mut out);
+        }
+        (n, out)
+    }
+
+    const NOISE_FEATURES: &str = "FF 04 00 07 00 1D 01 01 00 00 01 0D 01 20 01";
+
+    #[test]
+    fn modes_read_written_and_noticed() {
+        let (mut n, mut out) = started(NOISE_FEATURES, "FF 04 00 01 00 1D 41 03 01");
+        assert_eq!(out.take_sent(), [hex("FF 04 00 03 00 1D 1A 01 01 02 03")]);
+        n.received(&hex("FF 04 00 06 00 1D 1B 01 01 64 02 50 03 5E"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert_eq!(out.status.right.map(|b| b.percent), Some(80));
+        n.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 1D 40 04 02")]);
+        assert_eq!(out.status.noise, Some(Anc));
+        // No answer to the write: read back
+        let t = n.deadline().unwrap();
+        n.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 40 03")]);
+        n.received(&hex("FF 04 00 01 00 1D 41 03 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        // Changed on the earbuds: a notice, then a read; adaptive seen
+        n.received(&hex("FF 04 00 01 00 1D 40 81 04"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 40 03")]);
+        n.received(&hex("FF 04 00 01 00 1D 41 03 04"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
+        assert_eq!(out.status.noise, Some(Adaptive));
+        // An answered write is read back at once
+        n.set_noise(Off, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 1D 40 04 00")]);
+        n.received(&hex("FF 04 00 00 00 1D 41 04"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 40 03")]);
+    }
+
+    #[test]
+    fn a_refused_mode_is_dropped() {
+        let (mut n, mut out) = started(NOISE_FEATURES, "FF 04 00 01 00 1D 41 03 00");
+        out.take_sent();
+        n.received(&hex("FF 04 00 06 00 1D 1B 01 01 64 02 64 03 64"), &mut out);
+        n.set_noise(Anc, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 1D 40 04 01")]);
+        n.received(&hex("FF 04 00 01 00 1D 41 84 05"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Transparency]);
+        assert_eq!(out.status.noise, Some(Off));
+        assert_eq!(n.read_back, None);
+        n.set_noise(Anc, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn nothing_written_without_feature_32() {
+        // Only the older noise control and batteries: nothing more sent
+        for features in ["FF 04 00 05 00 1D 01 01 00 08 01 0D 01", "FF 04 00 01 00 1D 01 81 05"] {
+            let mut n = Noise::default();
+            let mut out = Out::default();
+            n.start(&mut out);
+            out.take_sent();
+            n.received(&hex(features), &mut out);
+            assert!(out.take_sent().is_empty());
+            assert_eq!(n.deadline(), None);
+            n.set_noise(Off, &mut out);
+            assert!(out.take_sent().is_empty());
+            assert!(out.status.noise_modes.is_empty());
+        }
+        // No answer: the list read twice, then nothing
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        let mut sent = out.take_sent().len();
+        while let Some(t) = n.deadline() {
+            n.timer(t, &mut out);
+            sent += out.take_sent().len();
+        }
+        assert_eq!(sent, 2);
+    }
+
+    #[test]
+    fn a_list_over_two_pages_and_no_battery() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        out.take_sent();
+        // Both pages in one piece is not possible: the second is asked for
+        n.received(&hex("FF 04 00 03 00 1D 01 01 01 00 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 00 02")]);
+        n.received(&hex("FF 04 00 03 00 1D 01 02 00 20 01"), &mut out);
+        assert_eq!(out.take_sent().len(), 2);
+        // A mode not offered (wind): noise control, no mode shown
+        n.received(&hex("FF 04 00 02 00 1D 41 03 03 00"), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.left, None);
+        // Every minute the mode; no battery read without feature 13
+        for _ in 0..BATTERY_EVERY {
+            n.timer(n.refresh.unwrap(), &mut out);
+            assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 40 03")]);
+            n.received(&hex("FF 04 00 01 00 1D 41 03 01"), &mut out);
+        }
+        assert_eq!(out.status.noise, Some(Anc));
     }
 }

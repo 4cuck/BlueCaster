@@ -248,7 +248,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(earfun::SWITCH),
-        control: None,
+        control: Some(earfun::CONTROL),
         untested: true,
     },
     // Panasonic's Technics: LDAC with the connection mode that includes it.
@@ -395,7 +395,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(soundpeats::SWITCH),
-        control: None,
+        control: Some(soundpeats::CONTROL),
         untested: true,
     },
     // QCY: LDAC with the app's LDAC setting, over Bluetooth LE; found by
@@ -421,7 +421,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(moondrop::SWITCH),
-        control: None,
+        control: Some(moondrop::CONTROL),
         untested: true,
     },
     // realme: noise control over OPPO's protocol. Their Device ID record
