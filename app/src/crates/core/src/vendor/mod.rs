@@ -361,13 +361,14 @@ pub const VENDORS: &[Vendor] = &[
         untested: true,
     },
     // Sennheiser: noise control and the battery, over their own control
-    // service
+    // service. Their Device ID record may name the chip's maker instead; the
+    // protocol takes only frames under Sennheiser's own vendor id.
     Vendor {
         id: SENNHEISER,
         name: "Sennheiser",
         ids: &[(ID_SOURCE_BLUETOOTH, 0x0494), (ID_SOURCE_USB, 0x1377)],
         services: &[sennheiser::SERVICE],
-        service_over_device_id: false,
+        service_over_device_id: true,
         options: &[],
         switch: None,
         control: Some(sennheiser::CONTROL),
@@ -767,10 +768,10 @@ mod tests {
         assert!(!vivo.lists_own_service(&[record(oppo::OWN_SERVICE)]));
         // Only vivo's service counts over another maker's Device ID among
         // the tested vendors: the TWS 5 Pro's names Bestechnic (issue #814).
-        // Sony's, Nothing's, Soundcore's and Edifier's too (developer mode
-        // only), and realme's
+        // Sony's, Nothing's, Soundcore's, Edifier's and Sennheiser's too
+        // (developer mode only), and realme's
         let over: Vec<&str> = VENDORS.iter().filter(|v| v.service_over_device_id).map(|v| v.id).collect();
-        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER, REALME]);
+        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER, SENNHEISER, REALME]);
         // Either of Sony's two control services
         let sony = vendor(SONY).unwrap();
         assert!(sony.lists_own_service(&[record("956C7B26-D49A-4BA8-B03F-B17D393CB6E2")]));
@@ -802,7 +803,7 @@ mod tests {
     #[test]
     fn own_service_over_a_chip_makers_device_id() {
         let id = |vendor| Some(DeviceId { source: ID_SOURCE_BLUETOOTH, vendor, product: 1 });
-        for v in [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER] {
+        for v in [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER, SENNHEISER] {
             let v = vendor(v).unwrap();
             let own = Some(DeviceId { source: v.ids[0].0, vendor: v.ids[0].1, product: 1 });
             assert_eq!(v.claim(own, false, false), Claim::DeviceId, "{}", v.id);
@@ -833,6 +834,28 @@ mod tests {
         assert_eq!(huawei.claim(None, false, true), Claim::EarlierDeviceId);
         assert!(Claim::EarlierDeviceId.theirs());
         assert_eq!(huawei.claim(id(0x000A), false, true), Claim::Neither);
+    }
+
+    #[test]
+    fn sennheiser_and_realme_by_their_own_service() {
+        let record = |class: &str| bt_host::SdpRecord { classes: vec![class.into()], ..Default::default() };
+        let id = |source, vendor| Some(DeviceId { source, vendor, product: 1 });
+        // Sennheiser's GAIA service under a chip maker's Device ID (Qualcomm)
+        let sennheiser = vendor(SENNHEISER).unwrap();
+        let listed = sennheiser.lists_own_service(&[record("A2129FF3-081B-4C45-8AFE-469D9C4842EC")]);
+        assert!(listed);
+        assert_eq!(sennheiser.claim(id(ID_SOURCE_BLUETOOTH, 0x000A), listed, false), Claim::ServiceOverDeviceId);
+        assert_eq!(sennheiser.claim(id(ID_SOURCE_USB, 0x1377), false, false), Claim::DeviceId);
+        // Qualcomm's shared GAIA service is not theirs
+        assert!(!sennheiser.lists_own_service(&[record("00001107-d102-11e1-9b23-00025b00a5a5")]));
+        // realme: their 16-bit service over Bestechnic's Device ID. OPPO's
+        // service is not realme's alone (OPPO and OnePlus earbuds list it
+        // too): it claims nothing for realme, and stays OPPO's.
+        let realme = vendor(REALME).unwrap();
+        assert!(realme.lists_own_service(&[record(realme::SERVICE)]));
+        assert_eq!(realme.claim(id(ID_SOURCE_BLUETOOTH, 0x02B0), true, false), Claim::ServiceOverDeviceId);
+        assert!(!realme.lists_own_service(&[record(oppo::OWN_SERVICE)]));
+        assert!(vendor(OPPO).unwrap().lists_own_service(&[record(oppo::OWN_SERVICE)]));
     }
 
     #[test]
