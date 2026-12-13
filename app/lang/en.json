@@ -1551,7 +1551,7 @@
   "ui.settings.updates": "Updates",
   "ui.settings.notifications": "Notifications",
   "ui.settings.notify_connected": "Notify when a device connects",
-  "ui.settings.shortcuts": "Keyboard shortcuts",
+  "ui.settings.shortcuts": "Shortcuts",
   "ui.settings.resync_key": "Reset audio delay",
   "ui.settings.resync_key_hint": "Removes built-up lag; the sound cuts out briefly.",
   "ui.settings.key_connect_toggle": "Connect or disconnect",

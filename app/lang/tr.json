@@ -1551,7 +1551,7 @@
   "ui.settings.updates": "Güncelleştirmeler",
   "ui.settings.notifications": "Bildirimler",
   "ui.settings.notify_connected": "Bir cihaz bağlandığında bildir",
-  "ui.settings.shortcuts": "Klavye kısayolları",
+  "ui.settings.shortcuts": "Kısayollar",
   "ui.settings.resync_key": "Ses gecikmesini sıfırla",
   "ui.settings.resync_key_hint": "Biriken gecikmeyi giderir; ses kısa bir süre kesilir.",
   "ui.settings.key_connect_toggle": "Bağlan veya bağlantıyı kes",

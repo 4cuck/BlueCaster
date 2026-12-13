@@ -1551,7 +1551,7 @@
   "ui.settings.updates": "更新",
   "ui.settings.notifications": "通知",
   "ui.settings.notify_connected": "デバイスの接続時に通知する",
-  "ui.settings.shortcuts": "キーボード ショートカット",
+  "ui.settings.shortcuts": "ショートカット",
   "ui.settings.resync_key": "音声の遅延をリセット",
   "ui.settings.resync_key_hint": "音が遅れたときに遅延を元に戻します。音が一瞬途切れます。",
   "ui.settings.key_connect_toggle": "接続または切断",

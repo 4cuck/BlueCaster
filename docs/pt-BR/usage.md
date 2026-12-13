@@ -335,7 +335,7 @@ Um adaptador que o BlueCaster não pode usar (alguns modelos MediaTek e Qualcomm
 | Guia | Configurações |
 |:------|:--------------|
 | Geral | Aparência: Idioma, tema (Sistema / Claro / Escuro)<br>Inicialização: **Iniciar com o Windows** e **Iniciar na área de notificação** (consulte [Iniciar com o Windows](#autostart)), **Minimizar para a área de notificação** e **Abrir a janela da área de notificação a partir de** (consulte [Ícone e janela da área de notificação](#tray))<br>Notificações: **Notificar quando um dispositivo se conectar** (ativado por padrão); **Notificar quando a bateria estiver fraca**: **Abaixo de 20%** (o padrão), **Abaixo de 10%**, **Abaixo de 5%** ou **Nunca**, uma vez por conexão |
-| Atalhos de teclado | Atalhos para **Conectar ou desconectar**, **Mudar para o próximo dispositivo**, **Silenciar ou reativar o microfone** e **Redefinir atraso de áudio** (consulte [Atraso que aumenta](#growing-delay)). Em **Controle de ruído**, para AirPods: **Próximo modo** e um atalho para cada modo. Para definir um atalho, selecione o botão dele e pressione as teclas: Ctrl, Alt, Shift ou Win com uma letra, um número, F1 a F24, Espaço, uma tecla de seta, Insert, Delete, Home, End, Page Up ou Page Down. Os atalhos funcionam em todos os aplicativos, inclusive em jogos. Se outro aplicativo já usa um atalho, a linha desse atalho avisa. |
+| Atalhos | Atalhos para **Conectar ou desconectar**, **Mudar para o próximo dispositivo**, **Silenciar ou reativar o microfone** e **Redefinir atraso de áudio** (consulte [Atraso que aumenta](#growing-delay)). Em **Controle de ruído**, para AirPods: **Próximo modo** e um atalho para cada modo. Para definir um atalho, selecione o botão dele e pressione as teclas: Ctrl, Alt, Shift ou Win com uma letra, um número, F1 a F24, Espaço, uma tecla de seta, Insert, Delete, Home, End, Page Up ou Page Down. Os atalhos funcionam em todos os aplicativos, inclusive em jogos. Se outro aplicativo já usa um atalho, a linha desse atalho avisa. |
 | Atualizações | **Verificar atualizações**, **Verificar atualizações na inicialização**, **Incluir versões preliminares na busca por atualizações**, **Atualizar agora** (consulte [Atualizações](#updates)) |
 | Avançado | **Modo de desenvolvedor** (consulte [Recursos avançados e modo de desenvolvedor](advanced#developer-mode)), **Abrir pasta de configurações**, **Executar configuração**, **Fazer backup**, **Restaurar**, **Redefinir todas as configurações** |
 
@@ -786,7 +786,7 @@ Alguns fones mantêm um atraso extra depois de uma conexão fraca, até se recon
 
 - O BlueCaster descarta o áudio que não conseguiu chegar aos fones em 100 ms. Assim, o áudio atrasado causa uma falha curta em vez de um atraso permanente.
 - Se uma conexão fraca perder grande parte do áudio, o BlueCaster reinicia a transmissão automaticamente quando a conexão se recupera. O som para por um instante, e depois os fones voltam com o atraso normal.
-- O atraso também pode aumentar com uma boa conexão com o PC, por exemplo quando um fone está longe do outro. Para remover esse atraso, pressione o atalho definido em **Configurações > Atalhos de teclado > Redefinir atraso de áudio**.
+- O atraso também pode aumentar com uma boa conexão com o PC, por exemplo quando um fone está longe do outro. Para remover esse atraso, pressione o atalho definido em **Configurações > Atalhos > Redefinir atraso de áudio**.
 
 ### Limite da fila de envio {#send-queue-limit}
 

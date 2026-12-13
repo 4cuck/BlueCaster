@@ -1551,7 +1551,7 @@
   "ui.settings.updates": "Mises à jour",
   "ui.settings.notifications": "Notifications",
   "ui.settings.notify_connected": "Notifier lorsqu'un appareil se connecte",
-  "ui.settings.shortcuts": "Raccourcis clavier",
+  "ui.settings.shortcuts": "Raccourcis",
   "ui.settings.resync_key": "Réinitialiser le retard audio",
   "ui.settings.resync_key_hint": "Corrige le décalage du son, avec une brève coupure.",
   "ui.settings.key_connect_toggle": "Connecter ou déconnecter",

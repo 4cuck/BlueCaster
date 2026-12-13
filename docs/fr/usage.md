@@ -335,7 +335,7 @@ Un adaptateur que BlueCaster ne peut pas utiliser (certains modèles MediaTek et
 | Onglet | Paramètres |
 |:--------|:-----------|
 | Général | Apparence: Langue, thème (Système / Clair / Sombre)<br>Démarrage: **Démarrer avec Windows** et **Démarrer dans la zone de notification** (voir [Démarrer avec Windows](#autostart)), **Réduire dans la zone de notification** et **Ouvrir la petite fenêtre depuis** (voir [Zone de notification et volet](#tray))<br>Notifications: **Notifier lorsqu'un appareil se connecte** (activé par défaut) ; **Prévenir quand la batterie est faible** : **Sous 20%** (par défaut), **Sous 10%**, **Sous 5%** ou **Jamais**, une fois par connexion |
-| Raccourcis clavier | Raccourcis pour **Connecter ou déconnecter**, **Passer à l’appareil suivant**, **Activer ou désactiver le micro** et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)). Sous **Contrôle du bruit**, pour les AirPods : **Mode suivant** et un raccourci pour chaque mode. Pour définir un raccourci, sélectionnez son bouton et appuyez sur les touches : Ctrl, Alt, Maj ou Win avec une lettre, un chiffre, F1 à F24, Espace, une touche de direction, Inser, Suppr, Début, Fin, Page préc. ou Page suiv. Les raccourcis fonctionnent dans toutes les applications, y compris les jeux. Si une autre application utilise déjà un raccourci, la ligne de ce raccourci l’indique. |
+| Raccourcis | Raccourcis pour **Connecter ou déconnecter**, **Passer à l’appareil suivant**, **Activer ou désactiver le micro** et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)). Sous **Contrôle du bruit**, pour les AirPods : **Mode suivant** et un raccourci pour chaque mode. Pour définir un raccourci, sélectionnez son bouton et appuyez sur les touches : Ctrl, Alt, Maj ou Win avec une lettre, un chiffre, F1 à F24, Espace, une touche de direction, Inser, Suppr, Début, Fin, Page préc. ou Page suiv. Les raccourcis fonctionnent dans toutes les applications, y compris les jeux. Si une autre application utilise déjà un raccourci, la ligne de ce raccourci l’indique. |
 | Mises à jour | **Rechercher des mises à jour**, **Rechercher les mises à jour au démarrage**, **Inclure les préversions dans les mises à jour**, **Mettre à jour maintenant** (voir [Mises à jour](#updates)) |
 | Avancé | **Mode développeur** (voir [Options avancées et mode développeur](advanced#developer-mode)), **Ouvrir le dossier des paramètres**, **Lancer la configuration**, **Sauvegarder**, **Restaurer**, **Réinitialiser tous les paramètres** |
 
@@ -786,7 +786,7 @@ Certains casques gardent un délai supplémentaire après une connexion faible, 
 
 - BlueCaster abandonne l'audio qui n'a pas pu atteindre le casque en 100 ms. Un audio en retard provoque ainsi une courte coupure plutôt qu'un délai durable.
 - Si une connexion faible perd une grande partie de l'audio, BlueCaster redémarre automatiquement le flux dès que la connexion se rétablit. Le son s'interrompt un instant, puis le casque reprend avec son délai normal.
-- Le délai peut aussi augmenter alors que la connexion au PC est bonne, par exemple quand un écouteur est loin de l'autre. Pour supprimer ce délai, appuyez sur le raccourci choisi dans **Paramètres > Raccourcis clavier > Réinitialiser le retard audio**.
+- Le délai peut aussi augmenter alors que la connexion au PC est bonne, par exemple quand un écouteur est loin de l'autre. Pour supprimer ce délai, appuyez sur le raccourci choisi dans **Paramètres > Raccourcis > Réinitialiser le retard audio**.
 
 ### Limite de la file d'envoi {#send-queue-limit}
 

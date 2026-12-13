@@ -1551,7 +1551,7 @@
   "ui.settings.updates": "更新",
   "ui.settings.notifications": "通知",
   "ui.settings.notify_connected": "裝置連線時通知",
-  "ui.settings.shortcuts": "鍵盤快速鍵",
+  "ui.settings.shortcuts": "快速鍵",
   "ui.settings.resync_key": "重設音訊延遲",
   "ui.settings.resync_key_hint": "聲音落後時將延遲恢復正常，聲音會短暫中斷。",
   "ui.settings.key_connect_toggle": "連線或中斷連線",
