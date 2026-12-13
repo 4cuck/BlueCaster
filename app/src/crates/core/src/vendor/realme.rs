@@ -3,13 +3,21 @@
 //! ([`super::oppo`] frames and cuts its packets).
 //!
 //! The earbuds' capabilities say whether they have noise control and a
-//! battery read. With noise control, Off, Transparency and Noise
-//! Cancellation are offered once the mode reads back, and Adaptive only
-//! while the earbuds report it in force (not every model has it). A mode the
-//! earbuds say they lack is dropped. A write's answer means "taken", not
-//! "done", so the mode shown is always the one read back. No notice of a
-//! change made on the earbuds is asked for, so the mode and batteries are
-//! read again now and then.
+//! battery read. The same mode value means another mode on OPPO's and
+//! OnePlus' earbuds, and realme's models have one, three or four levels of
+//! noise cancellation, so the modes come from the product id: a product not
+//! known here gets no noise control. A known product's modes are offered once
+//! the mode reads back. Noise Cancellation is written at the strongest level
+//! the product has; a level the earbuds say they lack is followed by the
+//! next, and a mode the earbuds lack is dropped. A write's answer means "taken", not
+//! "done", so the mode shown is always the one read back (twice: the earbuds
+//! apply a setting about a second after taking it). No notice of a change
+//! made on the earbuds is asked for, so the mode and batteries are read again
+//! now and then.
+//!
+//! Many models answer on the serial port service only: when the capabilities
+//! read goes unanswered, after a few pauses, the next place is tried. The
+//! earbuds' time request is answered, as their app does.
 //!
 //! Multipoint (the earbuds' dual connection) is offered when their feature
 //! read lists it, and like the noise mode is shown as read back after a
@@ -25,7 +33,8 @@
 //! (0x0504), which is shown at once.
 //!
 //! While another app controls the earbuds, its noise, battery and feature
-//! reads are watched: the earbuds' answers show the mode, the batteries and
+//! reads are watched: the earbuds' answers show the mode (by its product's
+//! values, realme's while the product is not seen), the batteries and
 //! multipoint. The preset shows from the answers to its preset reads and
 //! from the earbuds' reports, once its capabilities and product reads found
 //! realme's presets. A write's answer shows nothing ("taken" only), nor does an
@@ -65,7 +74,8 @@ const NOISE_WRITE: u16 = 0x0404;
 const NOISE_KIND: [u8; 2] = [1, 1];
 /// The features read asking for dual connection only: count, id
 const MULTIPOINT_READ: [u8; 2] = [1, DUAL_CONNECTION];
-/// The earbuds asking for the time (not answered: its layout is not known)
+/// The earbuds asking for the time. Some models of OPPO's protocol drop the
+/// link when it goes unanswered.
 const TIME_REQUEST: u16 = 0x0500;
 /// The equalizer preset: read, written, and reported by the earbuds when it
 /// changes
@@ -102,16 +112,61 @@ const OPEN_SETTLE: Duration = Duration::from_millis(300);
 const REQUEST_GAP: Duration = Duration::from_millis(200);
 /// How long an answer is waited for
 const ANSWER_TIMEOUT: Duration = Duration::from_millis(3500);
-/// From a write taken to its read-back
-const READ_BACK: Duration = Duration::from_secs(1);
+/// When the capabilities read went unanswered twice: the pauses before it is
+/// read again, as the earbuds may take a while to settle once connected.
+/// Then nothing of realme's answers at this place.
+const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
+/// From a write taken to its read-backs: the earbuds apply a setting about a
+/// second after taking it, so the first may still show the old one
+const READ_BACKS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+/// Noise reads in a row gone unanswered, before any answered, that end noise
+/// control
+const NOISE_MISSES: u8 = 3;
+/// The values written for Noise Cancellation, strongest first, each only
+/// where the product has it: one the earbuds say they lack is followed by the
+/// next
+const NC_VALUES: [u8; 3] = [DEEP, MEDIUM, LIGHT];
+/// How often the product read is sent when no answer comes
+const PRODUCT_TRIES: u8 = 2;
 /// Between reads of the mode and batteries
 const POLL: Duration = Duration::from_secs(20);
 /// Another app's reads kept for their answers (more: the oldest goes)
 const MAX_ASKED: usize = 16;
 
-/// The mode a value of the earbuds stands for; any level of noise
-/// cancellation counts as Noise Cancellation
-fn mode_of(value: u8) -> Option<NoiseMode> {
+/// The noise values of realme's models, by how many levels of noise
+/// cancellation they have
+const ALL_LEVELS: &[u8] = &[OFF, TRANSPARENCY, DEEP, MEDIUM, LIGHT, SMART];
+const NO_SMART: &[u8] = &[OFF, TRANSPARENCY, DEEP, MEDIUM, LIGHT];
+const ONE_LEVEL: &[u8] = &[OFF, TRANSPARENCY, DEEP];
+
+/// The noise values a product has. None: a product not known here, whose
+/// values may mean other modes (OPPO's and OnePlus' earbuds use other
+/// tables): nothing is offered or written.
+fn noise_values(product: u32) -> Option<&'static [u8]> {
+    match product {
+        // Buds Air 5, Air 5 Pro, Air6, Air6 Pro, Air7, Air7 Pro, Air8, Air8
+        // Pro, T500 Pro, N1 Pro, Wireless 5 ANC, Wireless 6 ANC
+        0x062012 | 0x061C12 | 0x063412 | 0x063012 | 0x064812 | 0x064C12 | 0x066812 | 0x066C12 | 0x066452 | 0x063812
+        | 0x051412 | 0x052052 => Some(ALL_LEVELS),
+        // Buds T310, N1
+        0x063C12 | 0x064012 => Some(NO_SMART),
+        // Buds T300, T200, T200x, T500, Wireless 3
+        0x062412 | 0x065452 | 0x065852 | 0x067052 | 0x050812 => Some(ONE_LEVEL),
+        _ => None,
+    }
+}
+
+/// Whether a product id is realme's (its low byte)
+fn realme_id(product: u32) -> bool {
+    matches!(product & 0xFF, 0x12 | 0x52)
+}
+
+/// The mode a value of the earbuds stands for among `values`; any level of
+/// noise cancellation counts as Noise Cancellation
+fn mode_of(value: u8, values: &[u8]) -> Option<NoiseMode> {
+    if !values.contains(&value) {
+        return None;
+    }
     match value {
         OFF => Some(NoiseMode::Off),
         TRANSPARENCY => Some(NoiseMode::Transparency),
@@ -121,7 +176,21 @@ fn mode_of(value: u8) -> Option<NoiseMode> {
     }
 }
 
-/// The value written for a mode: the strongest noise cancellation
+/// The modes `values` offer, in the order shown
+fn modes_of(values: &[u8]) -> Vec<NoiseMode> {
+    let mut modes: Vec<NoiseMode> = Vec::new();
+    for &value in values {
+        if let Some(mode) = mode_of(value, values)
+            && !modes.contains(&mode)
+        {
+            modes.push(mode);
+        }
+    }
+    modes
+}
+
+/// The value written for a mode other than Noise Cancellation (whose value
+/// depends on the levels the earbuds have)
 fn value_of(mode: NoiseMode) -> u8 {
     match mode {
         NoiseMode::Off => OFF,
@@ -131,12 +200,40 @@ fn value_of(mode: NoiseMode) -> u8 {
     }
 }
 
-/// The mode in a noise read's answer: a status of 0, the mode last
-fn read_mode(payload: &[u8]) -> Option<NoiseMode> {
+/// The value in a noise read's answer: status 0, the kind asked for, the
+/// value. Some(None): read, but in another layout (two value bytes, as
+/// OPPO's and OnePlus' earbuds answer).
+fn read_value(payload: &[u8]) -> Option<Option<u8>> {
     match payload {
-        [0, .., value] if payload.len() <= 4 => mode_of(*value),
+        &[0, 1, 1, value] => Some(Some(value)),
+        [0, ..] => Some(None),
         _ => None,
     }
+}
+
+/// The earbuds' time request answered: the same sequence, status 0, the time
+/// in Unix seconds (UTC)
+fn time_answer(sequence: u8, unix_seconds: u32) -> Vec<u8> {
+    let mut payload = vec![0];
+    payload.extend(unix_seconds.to_le_bytes());
+    packet(TIME_REQUEST | ANSWER, sequence, &payload)
+}
+
+fn unix_seconds() -> u32 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    u32::try_from(since.as_secs()).unwrap_or(u32::MAX)
+}
+
+/// The read-backs of a write taken at `now`
+fn read_backs(now: Instant) -> Vec<Instant> {
+    READ_BACKS.iter().map(|&d| now + d).collect()
+}
+
+/// Takes the read-backs due; whether one was
+fn due(read_backs: &mut Vec<Instant>, now: Instant) -> bool {
+    let before = read_backs.len();
+    read_backs.retain(|&t| t > now);
+    read_backs.len() < before
 }
 
 /// Multipoint from a features read's answer; None: not listed, or a value
@@ -231,16 +328,30 @@ struct Realme {
     /// No request before this
     next_send: Instant,
     capabilities_tries: u8,
+    /// The capabilities read's rounds after a pause ([`SETTLE_AGAIN`])
+    rounds: u8,
+    /// Something of the protocol came on the channel
+    heard: bool,
+    /// The capabilities read went unanswered through every pause and nothing
+    /// else came: not realme's place
+    silent: bool,
     noise: bool,
+    /// Noise reads gone unanswered in a row
+    noise_misses: u8,
+    product_tries: u8,
+    /// The product's noise values, once its id is read and known
+    values: Option<&'static [u8]>,
+    /// [`NC_VALUES`] from this one on are not refused yet
+    nc_from: usize,
     batteries: bool,
     /// The earbuds listed dual connection in their features
     multipoint: bool,
-    /// The mode of the write waiting for its answer
-    writing: Option<NoiseMode>,
+    /// The mode and value of the write waiting for its answer
+    writing: Option<(NoiseMode, u8)>,
     /// Multipoint as the write waiting for its answer asks for it
     writing_multipoint: Option<bool>,
-    read_back: Option<Instant>,
-    multipoint_read_back: Option<Instant>,
+    read_back: Vec<Instant>,
+    multipoint_read_back: Vec<Instant>,
     poll: Option<Instant>,
     /// The capabilities read went unanswered: nothing more is asked
     given_up: bool,
@@ -250,7 +361,7 @@ struct Realme {
     eq: bool,
     /// The preset of the write waiting for its answer
     writing_eq: Option<u8>,
-    eq_read_back: Option<Instant>,
+    eq_read_back: Vec<Instant>,
     /// What another app's reads found: the presets listed, the product
     app_eq_capable: bool,
     app_product: Option<u32>,
@@ -268,19 +379,26 @@ impl Realme {
             waiting: None,
             next_send: Instant::now(),
             capabilities_tries: 0,
+            rounds: 0,
+            heard: false,
+            silent: false,
             noise: false,
+            noise_misses: 0,
+            product_tries: 0,
+            values: None,
+            nc_from: 0,
             batteries: false,
             multipoint: false,
             writing: None,
             writing_multipoint: None,
-            read_back: None,
-            multipoint_read_back: None,
+            read_back: Vec::new(),
+            multipoint_read_back: Vec::new(),
             poll: None,
             given_up: false,
             eq_capable: false,
             eq: false,
             writing_eq: None,
-            eq_read_back: None,
+            eq_read_back: Vec::new(),
             app_eq_capable: false,
             app_product: None,
         }
@@ -322,7 +440,7 @@ impl Realme {
         let Some((command, payload)) = self.queue.pop_front() else { return };
         self.sequence = self.sequence.wrapping_add(1);
         if command == NOISE_WRITE {
-            self.writing = payload.get(2).copied().and_then(mode_of);
+            self.writing = payload.get(2).and_then(|&v| Some((mode_of(v, self.values?)?, v)));
         }
         if command == FEATURE_WRITE {
             self.writing_multipoint = payload.get(1).map(|&v| v == 1);
@@ -339,7 +457,11 @@ impl Realme {
             Some(w) => Some(w.until),
             None => (!self.queue.is_empty()).then_some(self.next_send),
         };
-        [send, self.read_back, self.multipoint_read_back, self.eq_read_back, self.poll].into_iter().flatten().min()
+        [send, self.poll]
+            .into_iter()
+            .flatten()
+            .chain(self.read_back.iter().chain(&self.multipoint_read_back).chain(&self.eq_read_back).copied())
+            .min()
     }
 
     fn timer(&mut self, now: Instant, status: &mut BudsStatus, sent: &mut Vec<Vec<u8>>) {
@@ -359,27 +481,45 @@ impl Realme {
                 self.capabilities_tries += 1;
                 if self.capabilities_tries < 2 {
                     self.queue.push_front((CAPABILITIES_READ, Vec::new()));
+                } else if let Some(&pause) = SETTLE_AGAIN.get(usize::from(self.rounds)) {
+                    // Read again after a pause; nothing else is sent before
+                    self.rounds += 1;
+                    tracing::info!(
+                        "realme: no answer to the capabilities read yet, reading it again in {} s",
+                        pause.as_secs()
+                    );
+                    self.queue.push_front((CAPABILITIES_READ, Vec::new()));
+                    self.next_send = now + pause;
                 } else {
-                    tracing::info!("realme: no answer from the earbuds, no noise control");
+                    tracing::info!("realme: no answer from the earbuds here, no noise control");
                     self.queue.clear();
                     self.given_up = true;
+                    self.silent = !self.heard;
+                }
+            }
+            if w.command == PRODUCT_READ {
+                self.product_tries += 1;
+                if self.product_tries < PRODUCT_TRIES {
+                    self.queue.push_front((PRODUCT_READ, Vec::new()));
                 }
             }
             if w.command == NOISE_READ && status.noise_modes.is_empty() {
-                tracing::info!("realme: the noise mode does not read, no noise control");
-                self.noise = false;
+                self.noise_misses += 1;
+                if self.noise_misses < NOISE_MISSES {
+                    self.ask(NOISE_READ, &NOISE_KIND);
+                } else {
+                    tracing::info!("realme: the noise mode does not read, no noise control");
+                    self.noise = false;
+                }
             }
         }
-        if self.read_back.is_some_and(|t| t <= now) {
-            self.read_back = None;
+        if due(&mut self.read_back, now) {
             self.ask(NOISE_READ, &NOISE_KIND);
         }
-        if self.multipoint_read_back.is_some_and(|t| t <= now) {
-            self.multipoint_read_back = None;
+        if due(&mut self.multipoint_read_back, now) {
             self.ask(FEATURES_READ, &MULTIPOINT_READ);
         }
-        if self.eq_read_back.is_some_and(|t| t <= now) {
-            self.eq_read_back = None;
+        if due(&mut self.eq_read_back, now) {
             self.ask(EQ_READ, &[]);
         }
         if self.poll.is_some_and(|t| t <= now) {
@@ -393,16 +533,19 @@ impl Realme {
 
     fn received(&mut self, data: &[u8], now: Instant, status: &mut BudsStatus, sent: &mut Vec<Vec<u8>>) {
         for answer in self.packets.feed(data) {
+            self.heard = true;
+            // Answered at once, between requests or not
+            if answer.command == TIME_REQUEST {
+                tracing::debug!("realme: the earbuds ask for the time");
+                sent.push(time_answer(answer.sequence, unix_seconds()));
+                continue;
+            }
             self.answer(answer, now, status);
         }
         self.send_due(now, sent);
     }
 
     fn answer(&mut self, answer: Answer, now: Instant, status: &mut BudsStatus) {
-        if answer.command == TIME_REQUEST {
-            tracing::info!("realme: the earbuds ask for the time, not answered");
-            return;
-        }
         if answer.command == EQ_REPORT {
             if self.eq
                 && let &[id] = &answer.payload[..]
@@ -411,12 +554,29 @@ impl Realme {
             }
             return;
         }
-        let matches = self
-            .waiting
-            .as_ref()
-            .is_some_and(|w| answer.command == w.command | ANSWER && answer.sequence == w.sequence);
-        if !matches {
+        // The answer to the request in flight, known by its command: only one
+        // is ever in flight, and a few models answer with a sequence of
+        // their own
+        let matches = self.waiting.as_ref().is_some_and(|w| answer.command == w.command | ANSWER);
+        // A late answer to the capabilities read, while it waits to be sent
+        // again after a pause
+        let late = self.waiting.is_none()
+            && answer.command == CAPABILITIES_READ | ANSWER
+            && self.queue.front().is_some_and(|(c, _)| *c == CAPABILITIES_READ);
+        if late {
+            self.queue.pop_front();
+        } else if !matches {
             return;
+        }
+        if let Some(w) = &self.waiting
+            && w.sequence != answer.sequence
+        {
+            tracing::debug!(
+                "realme: answer to {:04X} with sequence {:02X}, sent {:02X}",
+                w.command,
+                answer.sequence,
+                w.sequence
+            );
         }
         let command = answer.command & !ANSWER;
         self.waiting = None;
@@ -442,7 +602,8 @@ impl Realme {
             }
             PRODUCT_READ => {
                 if let Some(product) = read_product(&payload) {
-                    tracing::info!("realme: product {product:06X}");
+                    self.values = noise_values(product);
+                    tracing::info!("realme: product {product:06X}, noise values known {}", self.values.is_some());
                     // The capabilities come first
                     if self.eq_capable && presets_known(product) {
                         self.eq = true;
@@ -470,16 +631,29 @@ impl Realme {
     }
 
     fn noise_read(&mut self, payload: &[u8], status: &mut BudsStatus) {
-        let Some(mode) = read_mode(payload) else {
+        self.noise_misses = 0;
+        let Some(value) = read_value(payload) else {
             tracing::info!("realme: noise mode not read ({payload:02X?})");
             return;
         };
-        if status.noise_modes.is_empty() {
-            status.noise_modes = vec![NoiseMode::Off, NoiseMode::Transparency, NoiseMode::NoiseCancellation];
+        // A product not known: its values may mean other modes
+        let Some(values) = self.values else {
+            tracing::info!("realme: noise read {payload:02X?}, product not known, no noise control");
+            self.noise = false;
+            return;
+        };
+        let first = status.noise_modes.is_empty();
+        if first {
+            status.noise_modes = modes_of(values);
         }
-        if mode == NoiseMode::Adaptive && !status.noise_modes.contains(&mode) {
-            status.noise_modes.push(mode);
-        }
+        // Read, but not a mode known: the modes stay offered, none shown
+        let Some(mode) = value.and_then(|v| mode_of(v, values)) else {
+            if first || status.noise.is_some() {
+                tracing::info!("realme: noise mode not known ({payload:02X?})");
+            }
+            status.noise = None;
+            return;
+        };
         if status.noise != Some(mode) {
             tracing::info!("realme: noise mode {mode:?}");
         }
@@ -487,18 +661,33 @@ impl Realme {
     }
 
     fn noise_written(&mut self, payload: &[u8], now: Instant, status: &mut BudsStatus) {
-        let Some(mode) = self.writing.take() else { return };
-        match payload.first() {
-            Some(0) => {
+        let Some((mode, written)) = self.writing.take() else { return };
+        // Another level of noise cancellation the product has: a write of
+        // its own
+        let mut next = None;
+        if payload.first() == Some(&NO_SUCH_MODE)
+            && let Some(i) = NC_VALUES.iter().position(|&v| v == written)
+        {
+            self.nc_from = self.nc_from.max(i + 1);
+            next = self.nc_value();
+        }
+        match (payload.first(), next) {
+            (Some(0), _) => {
                 tracing::info!("realme: {mode:?} taken, read back");
-                self.read_back = Some(now + READ_BACK);
+                self.read_back = read_backs(now);
             }
-            Some(&NO_SUCH_MODE) => {
+            (Some(&NO_SUCH_MODE), Some(value)) => {
+                if !self.queue.iter().any(|(c, _)| *c == NOISE_WRITE) {
+                    tracing::info!("realme: the earbuds have no noise cancellation {written:02X}, writing {value:02X}");
+                    self.queue.push_back((NOISE_WRITE, [&NOISE_KIND[..], &[value]].concat()));
+                }
+            }
+            (Some(&NO_SUCH_MODE), None) => {
                 tracing::info!("realme: the earbuds have no {mode:?}");
                 status.noise_modes.retain(|&m| m != mode);
             }
-            Some(&NOT_WORN) => tracing::info!("realme: {mode:?} refused, the earbuds are not worn"),
-            other => tracing::info!("realme: {mode:?} refused ({other:02X?})"),
+            (Some(&NOT_WORN), _) => tracing::info!("realme: {mode:?} refused, the earbuds are not worn"),
+            (other, _) => tracing::info!("realme: {mode:?} refused ({other:02X?})"),
         }
     }
 
@@ -514,7 +703,7 @@ impl Realme {
         match payload.first() {
             Some(0) => {
                 tracing::info!("realme: equalizer preset {id} taken, read back");
-                self.eq_read_back = Some(now + READ_BACK);
+                self.eq_read_back = read_backs(now);
             }
             Some(&NOT_WORN) => tracing::info!("realme: equalizer preset {id} refused, the earbuds are not worn"),
             other => tracing::info!("realme: equalizer preset {id} refused ({other:02X?})"),
@@ -542,7 +731,7 @@ impl Realme {
         match payload.first() {
             Some(0) => {
                 tracing::info!("realme: multipoint {on} taken, read back");
-                self.multipoint_read_back = Some(now + READ_BACK);
+                self.multipoint_read_back = read_backs(now);
             }
             Some(&NO_SUCH_MODE) => {
                 tracing::info!("realme: the earbuds have no multipoint");
@@ -598,7 +787,9 @@ impl Realme {
             let Some(asked) = self.asked.remove(i) else { continue };
             match command {
                 NOISE_READ if asked.payload == NOISE_KIND => {
-                    if let Some(mode) = read_mode(&answer.payload) {
+                    if let Some(Some(value)) = read_value(&answer.payload)
+                        && let Some(mode) = mode_of(value, self.app_values())
+                    {
                         if status.noise != Some(mode) {
                             tracing::info!("realme: another app reads noise mode {mode:?}");
                         }
@@ -630,6 +821,23 @@ impl Realme {
         }
     }
 
+    /// The Noise Cancellation value to write: the strongest level the product
+    /// has that the earbuds did not refuse
+    fn nc_value(&self) -> Option<u8> {
+        let values = self.values?;
+        NC_VALUES.iter().skip(self.nc_from).copied().find(|v| values.contains(v))
+    }
+
+    /// The values another app's noise reads may show: the product's, else
+    /// realme's whole table while the product id is realme's or not seen
+    /// (the earbuds were found by realme's company id). Another product: none.
+    fn app_values(&self) -> &'static [u8] {
+        match self.app_product {
+            Some(product) => noise_values(product).unwrap_or(if realme_id(product) { ALL_LEVELS } else { &[] }),
+            None => ALL_LEVELS,
+        }
+    }
+
     /// Another app's reads found the presets listed and realme's ids
     fn app_eq(&self) -> bool {
         self.app_eq_capable && self.app_product.is_some_and(presets_known)
@@ -649,8 +857,19 @@ impl Realme {
         if !status.noise_modes.contains(&mode) || self.given_up {
             return;
         }
+        let value = match mode {
+            NoiseMode::NoiseCancellation => {
+                let Some(value) = self.nc_value() else { return };
+                value
+            }
+            _ => value_of(mode),
+        };
+        // Only values of the product's table are ever written
+        if !self.values.is_some_and(|values| values.contains(&value)) {
+            return;
+        }
         self.queue.retain(|(c, _)| *c != NOISE_WRITE);
-        self.queue.push_back((NOISE_WRITE, [&NOISE_KIND[..], &[value_of(mode)]].concat()));
+        self.queue.push_back((NOISE_WRITE, [&NOISE_KIND[..], &[value]].concat()));
         self.send_due(now, sent);
     }
 
@@ -717,6 +936,12 @@ impl Protocol for Realme {
     fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
         Realme::observe(self, data, from_earbuds, &mut out.status);
     }
+
+    /// The capabilities read went unanswered through every pause, and
+    /// nothing else of the protocol came
+    fn wrong_place(&self) -> bool {
+        self.silent
+    }
 }
 
 #[cfg(test)]
@@ -743,6 +968,11 @@ mod tests {
 
     /// A run up to the features read, answered with `features`
     fn running_with(mode: u8, features: &[u8]) -> (Realme, BudsStatus, Instant) {
+        running_on(T310, mode, features)
+    }
+
+    /// A run of `product` (low byte first) up to the features read
+    fn running_on(product: [u8; 3], mode: u8, features: &[u8]) -> (Realme, BudsStatus, Instant) {
         let mut r = Realme::new();
         let mut s = BudsStatus::default();
         let mut sent = Vec::new();
@@ -757,7 +987,7 @@ mod tests {
         r.timer(t + REQUEST_GAP, &mut s, &mut sent);
         assert_eq!(sent, [hex("AA 07 00 00 03 01 02 00 00")]);
         sent.clear();
-        r.received(&answer(PRODUCT_READ, 2, &[0, 0x12, 0x3C, 0x06]), t, &mut s, &mut sent);
+        r.received(&answer(PRODUCT_READ, 2, &[0, product[0], product[1], product[2]]), t, &mut s, &mut sent);
         r.timer(t + REQUEST_GAP, &mut s, &mut sent);
         assert_eq!(sent, [packet(NOISE_READ, 3, &[1, 1])]);
         sent.clear();
@@ -783,11 +1013,32 @@ mod tests {
 
     #[test]
     fn modes_and_batteries_read() {
-        assert_eq!(read_mode(&[0, 1, 1, DEEP]), Some(NoiseMode::NoiseCancellation));
-        assert_eq!(read_mode(&[0, MEDIUM]), Some(NoiseMode::NoiseCancellation));
-        assert_eq!(read_mode(&[0, 1, 1, SMART]), Some(NoiseMode::Adaptive));
-        assert_eq!(read_mode(&[1]), None);
-        assert_eq!(read_mode(&[0, 1, 1, 0x40]), None);
+        assert_eq!(read_value(&[0, 1, 1, DEEP]), Some(Some(DEEP)));
+        assert_eq!(read_value(&[0, 1, 1, 0x40]), Some(Some(0x40)));
+        assert_eq!(read_value(&[1]), None);
+        assert_eq!(read_value(&[]), None);
+        // Read, but in another layout: OPPO's and OnePlus' two bytes, or short
+        assert_eq!(read_value(&[0, 1, 1, 0x08, 0x00]), Some(None));
+        assert_eq!(read_value(&[0, MEDIUM]), Some(None));
+        assert_eq!(read_value(&[0]), Some(None));
+        // A value means a mode only where the product has it
+        assert_eq!(mode_of(DEEP, ONE_LEVEL), Some(NoiseMode::NoiseCancellation));
+        assert_eq!(mode_of(MEDIUM, ONE_LEVEL), None);
+        assert_eq!(mode_of(SMART, NO_SMART), None);
+        assert_eq!(mode_of(SMART, ALL_LEVELS), Some(NoiseMode::Adaptive));
+        assert_eq!(mode_of(0x40, ALL_LEVELS), None);
+        assert_eq!(modes_of(ONE_LEVEL), [NoiseMode::Off, NoiseMode::Transparency, NoiseMode::NoiseCancellation]);
+        assert_eq!(
+            modes_of(ALL_LEVELS),
+            [NoiseMode::Off, NoiseMode::Transparency, NoiseMode::NoiseCancellation, NoiseMode::Adaptive]
+        );
+        assert_eq!(noise_values(0x063C12), Some(NO_SMART));
+        assert_eq!(noise_values(0x064C12), Some(ALL_LEVELS));
+        assert_eq!(noise_values(0x065852), Some(ONE_LEVEL));
+        // No noise control (Buds T110), OnePlus Buds 4, an id not known
+        assert_eq!(noise_values(0x062812), None);
+        assert_eq!(noise_values(0x065414), None);
+        assert_eq!(noise_values(0x200005), None);
         let mut s = BudsStatus::default();
         assert!(read_batteries(&hex("00 03 01 64 02 E4 03 00"), &mut s));
         assert_eq!(s.left, Some(BudBattery { percent: 100, charging: false }));
@@ -811,12 +1062,22 @@ mod tests {
         r.received(&answer(NOISE_WRITE, 6, &[0]), t, &mut s, &mut sent);
         assert_eq!(s.noise, Some(NoiseMode::Off), "taken is not done");
         let at = r.deadline().unwrap();
-        assert_eq!(at, t + READ_BACK);
+        assert_eq!(at, t + READ_BACKS[0]);
         r.timer(at, &mut s, &mut sent);
         assert_eq!(sent, [packet(NOISE_READ, 7, &[1, 1])]);
         sent.clear();
-        r.received(&answer(NOISE_READ, 7, &[0, 1, 1, DEEP]), at, &mut s, &mut sent);
+        // Not applied yet: the second read-back shows it
+        r.received(&answer(NOISE_READ, 7, &[0, 1, 1, OFF]), at, &mut s, &mut sent);
+        assert_eq!(s.noise, Some(NoiseMode::Off));
+        let at = r.deadline().unwrap();
+        assert_eq!(at, t + READ_BACKS[1]);
+        r.timer(at, &mut s, &mut sent);
+        assert_eq!(sent, [packet(NOISE_READ, 8, &[1, 1])]);
+        sent.clear();
+        r.received(&answer(NOISE_READ, 8, &[0, 1, 1, DEEP]), at, &mut s, &mut sent);
         assert_eq!(s.noise, Some(NoiseMode::NoiseCancellation));
+        assert!(r.read_back.is_empty());
+        assert_eq!(r.deadline(), Some(t - Duration::from_secs(1) + POLL), "the poll only");
     }
 
     #[test]
@@ -825,23 +1086,76 @@ mod tests {
         let mut sent = Vec::new();
         let t = t + Duration::from_secs(1);
         r.set_noise(NoiseMode::NoiseCancellation, t, &s, &mut sent);
-        assert_eq!(sent.len(), 1);
-        r.received(&answer(NOISE_WRITE, 6, &[NO_SUCH_MODE]), t, &mut s, &mut sent);
+        assert_eq!(sent, [packet(NOISE_WRITE, 6, &[1, 1, DEEP])]);
+        // Each strength the earbuds lack is followed by the next, each written once
+        for (sequence, next) in [(6, MEDIUM), (7, LIGHT)] {
+            sent.clear();
+            r.received(&answer(NOISE_WRITE, sequence, &[NO_SUCH_MODE]), t, &mut s, &mut sent);
+            assert!(s.noise_modes.contains(&NoiseMode::NoiseCancellation));
+            r.timer(t + REQUEST_GAP, &mut s, &mut sent);
+            assert_eq!(sent, [packet(NOISE_WRITE, sequence + 1, &[1, 1, next])]);
+        }
+        sent.clear();
+        r.received(&answer(NOISE_WRITE, 8, &[NO_SUCH_MODE]), t, &mut s, &mut sent);
+        r.timer(t + REQUEST_GAP, &mut s, &mut sent);
+        assert!(sent.is_empty(), "no strength left");
         assert_eq!(s.noise_modes, [NoiseMode::Off, NoiseMode::Transparency]);
         assert_eq!(s.noise, Some(NoiseMode::Transparency));
         // Not worn: refused this time, the mode stays offered
         let t = t + Duration::from_secs(1);
         r.set_noise(NoiseMode::Off, t, &s, &mut sent);
-        assert_eq!(sent.len(), 2);
-        r.received(&answer(NOISE_WRITE, 7, &[NOT_WORN]), t, &mut s, &mut sent);
+        assert_eq!(sent.len(), 1);
+        r.received(&answer(NOISE_WRITE, 9, &[NOT_WORN]), t, &mut s, &mut sent);
+        r.timer(t + REQUEST_GAP, &mut s, &mut sent);
+        assert_eq!(sent.len(), 1, "never written again");
         assert!(s.noise_modes.contains(&NoiseMode::Off));
-        assert_eq!(r.read_back, None);
+        assert!(r.read_back.is_empty());
     }
 
     #[test]
-    fn adaptive_is_offered_once_seen_and_a_poll_reads_a_button_change() {
-        let (mut r, mut s, t) = running(SMART);
-        assert!(s.noise_modes.contains(&NoiseMode::Adaptive));
+    fn a_strength_that_works_is_kept_and_a_refusal_otherwise_keeps_the_mode() {
+        let (mut r, mut s, t) = running(OFF);
+        let mut sent = Vec::new();
+        let t = t + Duration::from_secs(1);
+        r.set_noise(NoiseMode::NoiseCancellation, t, &s, &mut sent);
+        r.received(&answer(NOISE_WRITE, 6, &[NO_SUCH_MODE]), t, &mut s, &mut sent);
+        r.timer(t + REQUEST_GAP, &mut s, &mut sent);
+        r.received(&answer(NOISE_WRITE, 7, &[0]), t, &mut s, &mut sent);
+        assert_eq!(sent, [packet(NOISE_WRITE, 6, &[1, 1, DEEP]), packet(NOISE_WRITE, 7, &[1, 1, MEDIUM])]);
+        assert_eq!(r.read_back.len(), 2);
+        // The next write of Noise Cancellation starts at the strength taken
+        sent.clear();
+        let t = t + Duration::from_secs(1);
+        r.set_noise(NoiseMode::Off, t, &s, &mut sent);
+        r.received(&answer(NOISE_WRITE, 8, &[0]), t, &mut s, &mut sent);
+        let t = t + REQUEST_GAP;
+        r.set_noise(NoiseMode::NoiseCancellation, t, &s, &mut sent);
+        assert_eq!(sent.last(), Some(&packet(NOISE_WRITE, 9, &[1, 1, MEDIUM])));
+        // Refused for another reason: no other strength, still offered
+        sent.clear();
+        r.received(&answer(NOISE_WRITE, 9, &[NOT_WORN]), t, &mut s, &mut sent);
+        r.timer(t + REQUEST_GAP, &mut s, &mut sent);
+        assert!(sent.iter().all(|f| sent_request(f).0 != NOISE_WRITE));
+        assert!(s.noise_modes.contains(&NoiseMode::NoiseCancellation));
+    }
+
+    #[test]
+    fn adaptive_is_offered_where_the_product_has_it_and_a_poll_reads_a_button_change() {
+        // The Buds T310 has no Smart: the value shows no mode
+        let (_, s, _) = running(SMART);
+        assert!(!s.noise_modes.contains(&NoiseMode::Adaptive));
+        assert_eq!(s.noise, None);
+        // The Buds Air7 Pro has it, offered while another mode is in force
+        let (mut r, s, t) = running_on(AIR7_PRO, OFF, &[0, 1, DUAL_CONNECTION, 1]);
+        assert_eq!(
+            s.noise_modes,
+            [NoiseMode::Off, NoiseMode::Transparency, NoiseMode::NoiseCancellation, NoiseMode::Adaptive]
+        );
+        let mut sent = Vec::new();
+        r.set_noise(NoiseMode::Adaptive, t + Duration::from_secs(1), &s, &mut sent);
+        assert_eq!(sent, [packet(NOISE_WRITE, 6, &[1, 1, SMART])]);
+        let (mut r, mut s, t) = running_on(AIR7_PRO, SMART, &[0, 1, DUAL_CONNECTION, 1]);
+        assert_eq!(s.noise, Some(NoiseMode::Adaptive));
         let mut sent = Vec::new();
         let at = r.deadline().unwrap();
         assert_eq!(at, t + POLL);
@@ -1023,7 +1337,7 @@ mod tests {
         r.received(&answer(FEATURE_WRITE, 6, &[0]), t, &mut s, &mut sent);
         assert_eq!(s.multipoint, Some(true), "taken is not done");
         let at = r.deadline().unwrap();
-        assert_eq!(at, t + READ_BACK);
+        assert_eq!(at, t + READ_BACKS[0]);
         r.timer(at, &mut s, &mut sent);
         assert_eq!(sent, [packet(FEATURES_READ, 7, &MULTIPOINT_READ)]);
         sent.clear();
@@ -1034,8 +1348,8 @@ mod tests {
         let t = at + Duration::from_secs(1);
         Realme::set_multipoint(&mut r, true, t, &mut sent);
         r.received(&answer(FEATURE_WRITE, 8, &[0]), t, &mut s, &mut sent);
-        r.timer(t + READ_BACK, &mut s, &mut sent);
-        r.received(&answer(FEATURES_READ, 9, &[0, 1, DUAL_CONNECTION, 0]), t + READ_BACK, &mut s, &mut sent);
+        r.timer(t + READ_BACKS[0], &mut s, &mut sent);
+        r.received(&answer(FEATURES_READ, 9, &[0, 1, DUAL_CONNECTION, 0]), t + READ_BACKS[0], &mut s, &mut sent);
         assert_eq!(s.multipoint, Some(false));
         assert_eq!(sent.len(), 2);
     }
@@ -1049,7 +1363,7 @@ mod tests {
         Realme::set_multipoint(&mut r, false, t, &mut sent);
         r.received(&answer(FEATURE_WRITE, 6, &[NOT_NOW]), t, &mut s, &mut sent);
         assert_eq!(s.multipoint, Some(true));
-        assert_eq!(r.multipoint_read_back, None);
+        assert!(r.multipoint_read_back.is_empty());
         // The earbuds lack the feature after all: no longer offered
         let t = t + Duration::from_secs(1);
         Realme::set_multipoint(&mut r, false, t, &mut sent);
@@ -1126,15 +1440,160 @@ mod tests {
         let mut r = Realme::new();
         let mut s = BudsStatus::default();
         let mut sent = Vec::new();
+        let begin = Instant::now();
+        r.start(begin);
+        let mut end = begin;
+        while let Some(at) = r.deadline() {
+            assert!(!r.wrong_place());
+            r.timer(at, &mut s, &mut sent);
+            end = at;
+        }
+        // Twice, then once after each pause: the capabilities read only
+        assert_eq!(sent.len(), 2 + SETTLE_AGAIN.len());
+        assert!(sent.iter().all(|f| sent_request(f).0 == CAPABILITIES_READ));
+        let total = end - begin;
+        assert!(total > Duration::from_secs(30) && total < Duration::from_secs(45), "{total:?}");
+        assert!(r.given_up);
+        assert!(Protocol::wrong_place(&r), "the next place is tried");
+        assert!(s.noise_modes.is_empty());
+        r.set_noise(NoiseMode::Off, Instant::now(), &s, &mut sent);
+        assert_eq!(sent.len(), 2 + SETTLE_AGAIN.len());
+    }
+
+    #[test]
+    fn capabilities_answered_after_a_pause() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        let mut sent = Vec::new();
+        let t = Instant::now();
+        r.start(t);
+        // Two tries unanswered, then the first pause
+        for _ in 0..3 {
+            r.timer(r.deadline().unwrap(), &mut s, &mut sent);
+        }
+        assert_eq!(sent.len(), 2);
+        let paused = r.deadline().unwrap();
+        // Late, while paused: taken, and the read not sent again
+        r.received(&answer(CAPABILITIES_READ, 2, &CAPS), paused - Duration::from_secs(1), &mut s, &mut sent);
+        assert!(r.noise && !r.given_up);
+        r.timer(paused, &mut s, &mut sent);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent_request(&sent[2]).0, PRODUCT_READ);
+
+        // Answered after the second pause
+        let mut r = Realme::new();
+        let mut sent = Vec::new();
+        r.start(t);
+        for _ in 0..5 {
+            r.timer(r.deadline().unwrap(), &mut s, &mut sent);
+        }
+        assert_eq!(sent.len(), 3);
+        let (command, sequence) = sent_request(&sent[2]);
+        r.received(&answer(command, sequence, &CAPS), r.deadline().unwrap(), &mut s, &mut sent);
+        assert!(r.noise && !r.given_up && !r.wrong_place());
+    }
+
+    #[test]
+    fn earbuds_that_say_something_else_are_not_the_wrong_place() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        let mut sent = Vec::new();
         r.start(Instant::now());
+        // The earbuds ask for the time: the protocol is here
+        r.received(&packet(TIME_REQUEST, 0, &[]), Instant::now(), &mut s, &mut sent);
         while let Some(at) = r.deadline() {
             r.timer(at, &mut s, &mut sent);
         }
-        assert_eq!(sent.len(), 2, "the capabilities read, once more");
         assert!(r.given_up);
+        assert!(!r.wrong_place());
+        // Refused capabilities: realme's, not the wrong place either
+        let (mut r, mut sent) = (Realme::new(), Vec::new());
+        let t = Instant::now();
+        r.start(t);
+        r.timer(t + OPEN_SETTLE, &mut s, &mut sent);
+        r.received(&answer(CAPABILITIES_READ, 1, &[1]), t + OPEN_SETTLE, &mut s, &mut sent);
+        assert!(r.given_up && !r.wrong_place());
+    }
+
+    #[test]
+    fn answers_are_known_by_their_command() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        let mut sent = Vec::new();
+        let t = Instant::now();
+        r.start(t);
+        r.timer(t + OPEN_SETTLE, &mut s, &mut sent);
+        // The sequence left at 0
+        r.received(&answer(CAPABILITIES_READ, 0, &CAPS), t + OPEN_SETTLE, &mut s, &mut sent);
+        assert!(r.noise && r.batteries);
+        // An answer to another command is not the one waited for
+        r.timer(t + OPEN_SETTLE + REQUEST_GAP, &mut s, &mut sent);
+        assert_eq!(sent_request(sent.last().unwrap()).0, PRODUCT_READ);
+        r.received(&answer(NOISE_READ, 2, &[0, 1, 1, OFF]), t, &mut s, &mut sent);
+        assert!(r.waiting.is_some());
+        assert_eq!(s.noise, None);
+    }
+
+    #[test]
+    fn a_missed_noise_read_is_read_again() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        let mut t = Instant::now();
+        r.start(t);
+        // Two noise reads unanswered, the third answered
+        let misses = std::cell::Cell::new(0);
+        let earbuds = |command| match command {
+            CAPABILITIES_READ => Some(CAPS.to_vec()),
+            PRODUCT_READ => Some(vec![0, 0x12, 0x3C, 0x06]),
+            NOISE_READ if misses.get() < 2 => {
+                misses.set(misses.get() + 1);
+                None
+            }
+            NOISE_READ => Some(vec![0, 1, 1, TRANSPARENCY]),
+            BATTERY_READ => Some(hex("00 03 01 64 02 64 03 00")),
+            FEATURES_READ => Some(vec![0, 0]),
+            _ => None,
+        };
+        let commands = run(&mut r, &mut s, &mut t, earbuds);
+        assert_eq!(commands.iter().filter(|&&c| c == NOISE_READ).count(), 3);
+        assert_eq!(s.noise, Some(NoiseMode::Transparency));
+        assert_eq!(s.noise_modes.len(), 3);
+
+        // Never answered: given up after a few, the rest goes on
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        r.start(t);
+        let commands = run(&mut r, &mut s, &mut t, |command| match command {
+            NOISE_READ => None,
+            other => earbuds(other),
+        });
+        assert_eq!(commands.iter().filter(|&&c| c == NOISE_READ).count(), usize::from(NOISE_MISSES));
+        assert!(!r.noise);
         assert!(s.noise_modes.is_empty());
-        r.set_noise(NoiseMode::Off, Instant::now(), &s, &mut sent);
-        assert_eq!(sent.len(), 2);
+        assert!(s.left.is_some());
+    }
+
+    #[test]
+    fn an_unknown_mode_still_offers_the_modes() {
+        let (mut r, mut s, t) = running(0x40);
+        assert_eq!(s.noise_modes, [NoiseMode::Off, NoiseMode::Transparency, NoiseMode::NoiseCancellation]);
+        assert_eq!(s.noise, None);
+        // Writable, and a known value read later shows
+        let mut sent = Vec::new();
+        let t = t + Duration::from_secs(1);
+        r.set_noise(NoiseMode::Off, t, &s, &mut sent);
+        assert_eq!(sent, [packet(NOISE_WRITE, 6, &[1, 1, OFF])]);
+        r.received(&answer(NOISE_WRITE, 6, &[0]), t, &mut s, &mut sent);
+        r.timer(t + READ_BACKS[0], &mut s, &mut sent);
+        r.received(&answer(NOISE_READ, 7, &[0, 1, 1, OFF]), t, &mut s, &mut sent);
+        assert_eq!(s.noise, Some(NoiseMode::Off));
+        // A refused read offers nothing
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        r.waiting = Some(Waiting { command: NOISE_READ, sequence: 1, until: t + ANSWER_TIMEOUT });
+        r.received(&answer(NOISE_READ, 1, &[1]), t, &mut s, &mut sent);
+        assert!(s.noise_modes.is_empty());
+        assert_eq!(s.noise, None);
     }
 
     /// The command and sequence of a frame sent
@@ -1177,6 +1636,112 @@ mod tests {
 
     /// The Buds T310's product id, low byte first
     const T310: [u8; 3] = [0x12, 0x3C, 0x06];
+    /// The Buds Air7 Pro's and the T200x's
+    const AIR7_PRO: [u8; 3] = [0x12, 0x4C, 0x06];
+    const T200X: [u8; 3] = [0x52, 0x58, 0x06];
+
+    #[test]
+    fn noise_control_only_for_a_product_known() {
+        // OnePlus Buds 4: 01 would be another mode there; an id not known
+        for product in [[0x14, 0x54, 0x06], [0x05, 0x00, 0x20]] {
+            let (mut r, s, t) = running_on(product, OFF, &[0, 0]);
+            assert!(s.noise_modes.is_empty());
+            assert_eq!(s.noise, None);
+            assert!(!r.noise);
+            let mut sent = Vec::new();
+            r.set_noise(NoiseMode::Off, t + Duration::from_secs(1), &s, &mut sent);
+            assert!(sent.is_empty());
+            // The poll reads the batteries only
+            let at = r.deadline().unwrap();
+            let mut s = s;
+            r.timer(at, &mut s, &mut sent);
+            assert_eq!(sent, [packet(BATTERY_READ, 6, &[])]);
+        }
+    }
+
+    #[test]
+    fn the_product_read_is_sent_again_once() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        let mut t = Instant::now();
+        r.start(t);
+        let commands = run(&mut r, &mut s, &mut t, |command| match command {
+            CAPABILITIES_READ => Some(CAPS.to_vec()),
+            NOISE_READ => Some(vec![0, 1, 1, OFF]),
+            _ => None,
+        });
+        assert_eq!(commands[..4], [CAPABILITIES_READ, PRODUCT_READ, PRODUCT_READ, NOISE_READ]);
+        assert!(s.noise_modes.is_empty(), "no product, no noise control");
+        assert_eq!(s.noise, None);
+    }
+
+    #[test]
+    fn one_level_of_noise_cancellation_and_its_refusal() {
+        let (mut r, mut s, t) = running_on(T200X, OFF, &[0, 0]);
+        assert_eq!(s.noise_modes, [NoiseMode::Off, NoiseMode::Transparency, NoiseMode::NoiseCancellation]);
+        // A medium or light value would mean nothing there: never written
+        let mut sent = Vec::new();
+        let t = t + Duration::from_secs(1);
+        r.set_noise(NoiseMode::NoiseCancellation, t, &s, &mut sent);
+        assert_eq!(sent, [packet(NOISE_WRITE, 6, &[1, 1, DEEP])]);
+        r.received(&answer(NOISE_WRITE, 6, &[NO_SUCH_MODE]), t, &mut s, &mut sent);
+        r.timer(t + REQUEST_GAP, &mut s, &mut sent);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(s.noise_modes, [NoiseMode::Off, NoiseMode::Transparency]);
+    }
+
+    #[test]
+    fn the_time_request_is_answered() {
+        // The worked frame: 2026-12-14 00:00:00 UTC
+        assert_eq!(time_answer(9, 1_797_206_400), hex("AA 0C 00 00 00 85 09 05 00 00 80 31 1F 6B"));
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        let mut sent = Vec::new();
+        let t = Instant::now();
+        r.start(t);
+        r.timer(t + OPEN_SETTLE, &mut s, &mut sent);
+        assert_eq!(sent.len(), 1);
+        // Answered at once, with its sequence, while the capabilities read waits
+        r.received(&hex("AA 0B 00 00 00 05 09 04 00 00 00 00 00"), t + OPEN_SETTLE, &mut s, &mut sent);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1][..10], hex("AA 0C 00 00 00 85 09 05 00 00"));
+        let seconds = u32::from_le_bytes(sent[1][10..14].try_into().unwrap());
+        assert!(seconds > 1_700_000_000);
+        assert!(r.waiting.is_some());
+        // Watching another app: not answered
+        let mut out = Out::default();
+        Protocol::observe(&mut Realme::new(), &hex("AA 0B 00 00 00 05 09 04 00 00 00 00 00"), true, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn another_apps_noise_read_by_its_product() {
+        let read = |r: &mut Realme, s: &mut BudsStatus, value: u8| {
+            r.observe(&packet(NOISE_READ, 1, &NOISE_KIND), false, s);
+            r.observe(&answer(NOISE_READ, 1, &[0, 1, 1, value]), true, s);
+        };
+        let product = |r: &mut Realme, s: &mut BudsStatus, id: [u8; 3]| {
+            r.observe(&packet(PRODUCT_READ, 2, &[]), false, s);
+            r.observe(&answer(PRODUCT_READ, 2, &[0, id[0], id[1], id[2]]), true, s);
+        };
+        // OnePlus Buds 4: nothing shown
+        let (mut r, mut s) = (Realme::new(), BudsStatus::default());
+        product(&mut r, &mut s, [0x14, 0x54, 0x06]);
+        read(&mut r, &mut s, OFF);
+        assert_eq!(s.noise, None);
+        // The T310 has no Smart
+        let (mut r, mut s) = (Realme::new(), BudsStatus::default());
+        product(&mut r, &mut s, T310);
+        read(&mut r, &mut s, SMART);
+        assert_eq!(s.noise, None);
+        read(&mut r, &mut s, DEEP);
+        assert_eq!(s.noise, Some(NoiseMode::NoiseCancellation));
+        // realme's id not known here: realme's values
+        let (mut r, mut s) = (Realme::new(), BudsStatus::default());
+        product(&mut r, &mut s, [0x52, 0x74, 0x06]);
+        read(&mut r, &mut s, SMART);
+        assert_eq!(s.noise, Some(NoiseMode::Adaptive));
+    }
 
     #[test]
     fn preset_frames() {
@@ -1211,7 +1776,7 @@ mod tests {
         assert_eq!(sent[0], packet(EQ_WRITE, sequence, &[3]));
         r.received(&answer(command, sequence, &[0]), t, &mut s, &mut sent);
         assert_eq!(s.eq.as_ref().unwrap().preset, Some(1));
-        t += READ_BACK;
+        t += READ_BACKS[0];
         assert_eq!(run(&mut r, &mut s, &mut t, presets_buds(T310, 3)), [EQ_READ]);
         assert_eq!(s.eq.as_ref().unwrap().preset, Some(3));
         // Changed elsewhere: the earbuds report it
@@ -1242,7 +1807,7 @@ mod tests {
         r.set_eq_preset(1, t, &mut sent);
         let (command, sequence) = sent_request(&sent[0]);
         r.received(&answer(command, sequence, &[NOT_WORN]), t, &mut s, &mut sent);
-        assert_eq!(r.eq_read_back, None);
+        assert!(r.eq_read_back.is_empty());
         assert_eq!(s.eq.unwrap().preset, Some(0));
     }
 
