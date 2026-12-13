@@ -2812,7 +2812,14 @@ fn le_setup(
         host.le_disconnect_all();
         let ids = le_connect_group(host, devices, &mut std::io::stdout()).ok_or_else(String::new)?;
         let one = bt_host::LeStreamRequest { one_cis_per_device: true, ..request.clone() };
-        return host.le_start_stream(ids, one, &bluecaster_core::le_silence_set);
+        let r = host.le_start_stream(ids, one.clone(), &bluecaster_core::le_silence_set);
+        return match &r {
+            Err(e) if host.le_short_frames_failed() => le_setup_ten_ms(host, devices, &one, e),
+            _ => r,
+        };
+    }
+    if host.le_short_frames_failed() {
+        return le_setup_ten_ms(host, devices, request, e);
     }
     if !host.le_duplex_failed() {
         return r;
@@ -2823,6 +2830,22 @@ fn le_setup(
     let ids = le_connect_group(host, devices, &mut std::io::stdout()).ok_or_else(String::new)?;
     let usual = bt_host::LeStreamRequest { duplex_refused: true, ..request.clone() };
     host.le_start_stream(ids, usual, &bluecaster_core::le_silence_set)
+}
+
+/// LC3 LL's 7.5 ms presets failed: `request` again with 10 ms frames
+/// first, on a new link, as the app does
+fn le_setup_ten_ms(
+    host: &bt_host::BtHost,
+    devices: &[String],
+    request: &bt_host::LeStreamRequest,
+    why: &str,
+) -> Result<bt_host::LeStreamStarted, String> {
+    tracing::warn!("LE Audio: {}", bluecaster_core::short_frames_failed_line(why));
+    host.le_stop_stream();
+    host.le_disconnect_all();
+    let ids = le_connect_group(host, devices, &mut std::io::stdout()).ok_or_else(String::new)?;
+    let ten = bt_host::LeStreamRequest { short_frames_refused: true, ..request.clone() };
+    host.le_start_stream(ids, ten, &bluecaster_core::le_silence_set)
 }
 
 /// The LE Audio source of the command line: the test tone, a virtual

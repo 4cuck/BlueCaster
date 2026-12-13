@@ -848,7 +848,7 @@ BlueCaster's controller (H4 over TCP) and one or two sinks on a Bumble
 | `vcp.py` | `vcp-set`, `vcp-remote`, `vcp-change-counter`, `vcp-earbuds`, `vcp-press-during-write`, `vcp-press-before-write` |
 | `mcp.py` | `mcp-read`, `mcp-control`, `mcp-unsupported`, `mcp-ccid`, `mcp-long-read`, `mcp-resume` |
 | `ccp.py` | `ccp-read`, `ccp-incoming-accept`, `ccp-terminate`, `ccp-invalid` |
-| `tmap_gmap.py` | `tmap-role`, `gmap-low-latency`, `gmap-earbuds`, `gmap-off`, `gmap-not-ugt`, `gmap-media-context` |
+| `tmap_gmap.py` | `tmap-role`, `gmap-low-latency`, `gmap-earbuds`, `gmap-off`, `gmap-not-ugt`, `gmap-not-ugt-10ms`, `gmap-media-context` |
 | `bas.py` | `bas-level`, `bas-earbuds` |
 | `mic.py` | `mic-stereo`, `mic-earbuds`, `mic-mono-16k`. Run with `--headset-mic --mic-output <out>/le-<case>/mic.wav`. Checks the planned microphone preset, Receiver Start / Stop Ready, the headset's SDUs in BlueCaster's capture, mic.wav's frame count and the 1 kHz tone in every 100 ms |
 
@@ -964,7 +964,18 @@ A case runs `bluecaster-core.exe --cli --hci-tcp 127.0.0.1:<port> --le-audio
   available). When a device has no GMAP role (or is not a UGT with the Sink
   feature), the BAP low-latency presets go first instead (`48_6_1, 48_4_1,
   48_2_1, 32_2_1, 24_2_1, 16_2_1`, at most 20 ms on the radio), with the
-  Media context.
+  Media context. Without the microphone, the 48 kHz presets with 7.5 ms
+  frames come first (`48_5_1, 48_3_1, 48_1_1`,
+  `presets::short_frames_first`, issue #828). With 7.5 ms frames, audio
+  plays about one frame sooner, because the jitter buffer counts in
+  frames. RTN stays at BAP's 5. Under LC3 LL, RTN 1 is the only difference
+  between a `_gr` preset and its `_1` twin. A sink whose PAC records lack
+  7.5 ms frames still gets 48_6_1. If a stream with 7.5 ms frames fails to
+  start ("the stream with 7.5 ms frames failed"), BlueCaster restarts the
+  stream on a new link and puts 48_6_1 first for the rest of the session
+  (`short_frames_refused`). This fallback does not cover a stall after the
+  stream starts. Emulator cases: `gmap-not-ugt`, `gmap-not-ugt-10ms`
+  (`--reject-7500-enable`).
 - **Game context next to the microphone, chosen by hand** (issue #743): in
   developer mode, the LC3 and LC3 LL settings' Developer tab has a media
   preset, a microphone preset and **Game audio with the microphone**.

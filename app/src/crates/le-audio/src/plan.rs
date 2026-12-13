@@ -97,6 +97,13 @@ pub struct StreamRequest {
     /// WH-CH530 failed with 0x3E on a Realtek adapter, PR #809). Without
     /// such a preset the plan is the same as without this.
     pub one_cis_per_device: bool,
+    /// The 48 kHz BAP low-latency presets with 7.5 ms frames were put
+    /// ahead of 48_6_1 (LC3 LL without a GMAP role, issue #828): a failed
+    /// stream with one of them is worth another try without them
+    pub short_frames_first: bool,
+    /// A stream with [`StreamRequest::short_frames_first`] failed: the
+    /// BAP low-latency order as it was before (48_6_1 first)
+    pub short_frames_refused: bool,
 }
 
 impl StreamRequest {
@@ -157,6 +164,8 @@ impl Default for StreamRequest {
             duplex_sinks: None,
             duplex_refused: false,
             one_cis_per_device: false,
+            short_frames_first: false,
+            short_frames_refused: false,
         }
     }
 }

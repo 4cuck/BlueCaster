@@ -286,6 +286,33 @@ pub fn low_latency_first(order: &[String]) -> Vec<String> {
     out
 }
 
+/// The 48 kHz BAP low-latency presets with 7.5 ms frames, best first
+/// ([`short_frames_first`])
+pub const SHORT_FRAME_LL_ORDER: [&str; 3] = ["48_5_1", "48_3_1", "48_1_1"];
+
+/// `order` with [`SHORT_FRAME_LL_ORDER`] ahead of its first 48 kHz preset
+/// (LC3 LL without a GMAP role: 48_5_1 before 48_6_1). The jitter buffer
+/// counts in frames, so 7.5 ms frames play about one frame earlier: issue
+/// #828's earbuds played 48_3_gr 6 ms earlier than the 10 ms GMAP presets
+/// at the same buffer setting, and 48_3_gr differs from 48_3_1 only in
+/// RTN under LC3 LL. Two 117-octet channels also fit one CIS where two of
+/// 155 do not (a 251-byte ISO buffer, issue #799). plan_stream skips what
+/// the sink PAC records do not allow. Without a 48 kHz preset in `order`:
+/// `order` as it is.
+pub fn short_frames_first(order: &[String]) -> Vec<String> {
+    let Some(at) = order.iter().position(|n| n.starts_with("48_")) else {
+        return order.to_vec();
+    };
+    let mut out: Vec<String> = order[..at].to_vec();
+    out.extend(SHORT_FRAME_LL_ORDER.iter().map(|s| s.to_string()));
+    for n in &order[at..] {
+        if !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    out
+}
+
 /// The microphone of a conversational stream, best first: low latency, at
 /// most 32 kHz (plan_stream tries those with the sink preset's frame
 /// duration first)
@@ -343,6 +370,37 @@ mod tests {
         assert_eq!(low_latency_first(&order), order);
         let gr = vec!["48_3_gr".to_string(), "48_2_2".to_string()];
         assert_eq!(low_latency_first(&gr), ["48_2_1", "48_3_gr", "48_2_2"]);
+    }
+
+    #[test]
+    fn short_frames_first_puts_7_5_ms_ahead_of_48_6_1() {
+        let v = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // LC3 LL's order without a GMAP role (issue #828)
+        let ll = low_latency_first(&v(&DEFAULT_PRESET_ORDER));
+        let order = short_frames_first(&ll);
+        assert_eq!(order[..6], v(&["48_5_1", "48_3_1", "48_1_1", "48_6_1", "48_4_1", "48_2_1"])[..]);
+        // Nothing lost, nothing twice
+        assert!(ll.iter().all(|n| order.contains(n)));
+        assert_eq!(order.len(), ll.len() + 3);
+        // Applied twice: the same
+        assert_eq!(short_frames_first(&order), order);
+        // Each one 48 kHz, 7.5 ms, BAP low latency (RTN 5, 15 ms)
+        let table = PresetTable::new();
+        for n in SHORT_FRAME_LL_ORDER {
+            let p = table.find(n).unwrap();
+            assert_eq!((p.sampling_hz, p.frame_us, p.rtn, p.max_transport_latency_ms), (48000, 7500, 5, 15), "{n}");
+        }
+        // Ahead of the first 48 kHz one, after anything before it
+        assert_eq!(
+            short_frames_first(&v(&["48_3_gr", "48_6_1"])),
+            v(&["48_5_1", "48_3_1", "48_1_1", "48_3_gr", "48_6_1"])
+        );
+        assert_eq!(
+            short_frames_first(&v(&["32_2_1", "48_6_1"])),
+            v(&["32_2_1", "48_5_1", "48_3_1", "48_1_1", "48_6_1"])
+        );
+        // No 48 kHz preset: unchanged
+        assert_eq!(short_frames_first(&v(&["32_2_1", "16_2_1"])), v(&["32_2_1", "16_2_1"]));
     }
 
     /// v1's table (le_audio_presets.cpp at b819893), written out field by
