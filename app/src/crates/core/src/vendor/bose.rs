@@ -27,6 +27,11 @@
 //! is read as one level (headphones, shown for both sides) or one per bud
 //! and the case.
 //!
+//! While another app controls the headphones, its traffic is only watched:
+//! the mode comes from the headphones' statuses, read by the newest
+//! generation that reported one. An older generation counts only once the
+//! headphones said they lack the newer ones; until then no mode is shown.
+//!
 //! Not tried with real headphones yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -211,8 +216,9 @@ fn steps_max(payload: &[u8]) -> Option<u8> {
 }
 
 /// What a generation's read gave
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 enum Read {
+    #[default]
     Waiting,
     Status(Vec<u8>),
     /// An error: not this generation
@@ -236,8 +242,56 @@ struct Asked {
     read_back: bool,
 }
 
+/// Another app's traffic, watched ([`Protocol::observe`])
+#[derive(Default)]
+struct Watch {
+    /// The headphones' side only: the app's requests prove nothing
+    buds: Frames,
+    modes: Read,
+    steps: Read,
+    level: Read,
+}
+
+impl Watch {
+    fn read_of(&mut self, function: Function) -> Option<&mut Read> {
+        match function {
+            AUDIO_MODE => Some(&mut self.modes),
+            CNC => Some(&mut self.steps),
+            ANR => Some(&mut self.level),
+            _ => None,
+        }
+    }
+
+    /// Whether a status of `function` has the size and values its
+    /// generation reports (there is no checksum to tell)
+    fn plausible(function: Function, payload: &[u8]) -> bool {
+        match function {
+            AUDIO_MODE => payload.len() == 1,
+            CNC => payload.len() == 3 && steps_max(payload).is_some_and(|max| payload[1] <= max),
+            ANR => payload.len() == 2,
+            _ => false,
+        }
+    }
+
+    /// The mode in force, by the newest generation reported, an older one
+    /// only once the newer ones are known to be lacking
+    fn mode(&self) -> Option<NoiseMode> {
+        match (&self.modes, &self.steps, &self.level) {
+            (Read::Status(p), _, _) => Generation::Modes.mode(p),
+            (Read::Lacks, Read::Status(p), _) => Generation::Steps { max: steps_max(p)? }.mode(p),
+            (Read::Lacks, Read::Lacks, Read::Status(p)) => Generation::Level.mode(p),
+            _ => None,
+        }
+    }
+}
+
+/// Error codes: the block, or the function, does not exist
+const NO_BLOCK: u8 = 3;
+const NO_FUNCTION: u8 = 4;
+
 struct Bmap {
     frames: Frames,
+    watch: Watch,
     stage: Stage,
     modes: Read,
     steps: Read,
@@ -255,6 +309,7 @@ impl Bmap {
     fn new() -> Bmap {
         Bmap {
             frames: Frames::default(),
+            watch: Watch::default(),
             stage: Stage::Ready,
             modes: Read::Waiting,
             steps: Read::Waiting,
@@ -402,6 +457,37 @@ impl Bmap {
     }
 }
 
+impl Bmap {
+    /// A frame from the headphones to another app
+    fn on_watched(&mut self, f: Frame) {
+        match f.operator {
+            STATUS if f.function == BATTERY => {
+                if !f.payload.is_empty() {
+                    self.on_battery(&f.payload);
+                }
+            }
+            STATUS | RESULT if Watch::plausible(f.function, &f.payload) => {
+                if let Some(r) = self.watch.read_of(f.function) {
+                    *r = Read::Status(f.payload);
+                }
+            }
+            ERROR if f.payload.len() == 1 => {
+                let w = &mut self.watch;
+                let lacking: Vec<&mut Read> = match (f.function, f.payload[0]) {
+                    ((31, _), NO_BLOCK) => vec![&mut w.modes],
+                    ((1, _), NO_BLOCK) => vec![&mut w.steps, &mut w.level],
+                    (function, NO_FUNCTION) => w.read_of(function).into_iter().collect(),
+                    _ => Vec::new(),
+                };
+                for r in lacking.into_iter().filter(|r| **r == Read::Waiting) {
+                    *r = Read::Lacks;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Protocol for Bmap {
     fn name(&self) -> &'static str {
         "Bose"
@@ -459,6 +545,17 @@ impl Protocol for Bmap {
                 }
             }
         }
+        out.status = self.status.clone();
+    }
+
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for f in self.watch.buds.feed(data) {
+            self.on_watched(f);
+        }
+        self.status.noise = self.watch.mode();
         out.status = self.status.clone();
     }
 }
@@ -637,5 +734,86 @@ mod tests {
         // Unknown level
         b.received(&hex("02 02 03 04 FF FF FF 03"), &mut out);
         assert_eq!(out.status.case, None);
+    }
+
+    /// Feeds another app's traffic: requests and the headphones' frames
+    fn watch(b: &mut Bmap, out: &mut Out, steps: &[(bool, &str)]) {
+        for &(from_earbuds, bytes) in steps {
+            b.observe(&hex(bytes), from_earbuds, out);
+        }
+    }
+
+    #[test]
+    fn watched_audio_modes_in_pieces_and_interleaved() {
+        let mut b = Bmap::new();
+        let mut out = Out::default();
+        watch(
+            &mut b,
+            &mut out,
+            &[
+                (false, "1F 03 01"),
+                (true, "02 02 03 10 3C FF FF 01 3C FF"),
+                // The app's frame ends in the middle of the headphones' one
+                (false, "00 02 02 01 00"),
+                (true, "FF 02 50 FF FF 03 3C FF FF 04 1F 03"),
+                (true, "03 01 01"),
+            ],
+        );
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        assert_eq!(out.status.left.map(|l| l.percent), Some(60));
+        assert_eq!(out.status.case.map(|l| l.percent), Some(80));
+        assert!(out.status.noise_modes.is_empty());
+        assert!(b.sent.is_empty());
+        // The app asks for Quiet: nothing shown until the headphones report it
+        watch(&mut b, &mut out, &[(false, "1F 03 05 02 00 00")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        watch(&mut b, &mut out, &[(true, "1F 03 06 01 00")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // A change on the headphones: a notification of Aware
+        watch(&mut b, &mut out, &[(true, "1F 03 03 01 01")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+    }
+
+    #[test]
+    fn watched_older_generations_need_the_newer_ones_lacking() {
+        let mut b = Bmap::new();
+        let mut out = Out::default();
+        // Steps alone: the headphones may still have audio modes
+        watch(&mut b, &mut out, &[(true, "01 05 03 03 0B 00 01")]);
+        assert_eq!(out.status.noise, None);
+        watch(&mut b, &mut out, &[(true, "1F 03 04 01 03")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        watch(&mut b, &mut out, &[(true, "01 05 03 03 0B 03 01")]);
+        assert_eq!(out.status.noise, None);
+
+        // A level: only once neither newer generation exists
+        let mut b = Bmap::new();
+        watch(&mut b, &mut out, &[(true, "01 06 03 02 01 0B 1F 03 04 01 03")]);
+        assert_eq!(out.status.noise, None);
+        // A refused write (invalid data) does not tell the steps are lacking
+        watch(&mut b, &mut out, &[(true, "01 05 04 01 06")]);
+        assert_eq!(out.status.noise, None);
+        watch(&mut b, &mut out, &[(true, "01 05 04 01 04")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        watch(&mut b, &mut out, &[(true, "01 06 03 02 00 0B")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+    }
+
+    #[test]
+    fn watched_garbage_changes_nothing() {
+        let mut b = Bmap::new();
+        let mut out = Out::default();
+        watch(&mut b, &mut out, &[(true, "1F 03 03 01 00")]);
+        // Unknown functions, statuses of the wrong size, a short error
+        watch(&mut b, &mut out, &[(true, "05 01 03 02 AA BB 1F 03 03 02 01 00 01 05 03 03 0B 0C 01 1F 03 04 00")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // The app's bytes never count
+        watch(&mut b, &mut out, &[(false, "1F 03 03 01 01")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // A protocol state not seen: nothing to show
+        let mut b = Bmap::new();
+        let mut out = Out::default();
+        watch(&mut b, &mut out, &[(true, "00 01 03 05 31 2E 31 2E 30"), (true, "FF FF FF")]);
+        assert_eq!(out.status, BudsStatus::default());
     }
 }

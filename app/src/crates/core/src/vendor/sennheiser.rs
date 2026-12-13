@@ -25,6 +25,11 @@
 //! the switches are read back; a mode is shown once the headphones report
 //! it. The battery is one level, shown for both sides.
 //!
+//! While another app controls the headphones, its traffic is only watched:
+//! the mode comes from the switches the headphones report. It is shown only
+//! once every switch it depends on is known (transparency's, read or
+//! lacking; adaptive's, while noise cancellation is on).
+//!
 //! Sennheiser's older headphones speak other protocols, on other services:
 //! they are not controlled. Not tried with real headphones yet: used only
 //! in developer mode ([`super::Vendor::untested`]).
@@ -227,6 +232,9 @@ struct Asked {
 
 struct Gaia {
     packets: Packets,
+    /// Another app's traffic from the headphones ([`Protocol::observe`]);
+    /// the app's requests prove nothing
+    watched: Packets,
     stage: Stage,
     anc: Read,
     hearing: Read,
@@ -243,6 +251,7 @@ impl Gaia {
     fn new() -> Gaia {
         Gaia {
             packets: Packets::default(),
+            watched: Packets::default(),
             stage: Stage::Ready,
             anc: Read::Waiting,
             hearing: Read::Waiting,
@@ -310,12 +319,50 @@ impl Gaia {
         }
     }
 
+    /// The mode another app's traffic shows: None until the switches it
+    /// depends on are known
+    fn watched_mode(&self) -> Option<NoiseMode> {
+        let hearing = match self.hearing {
+            Read::On(on) => on,
+            Read::Lacks => false,
+            Read::Waiting => return None,
+        };
+        match self.anc.on()? {
+            true if hearing => None,
+            true => match self.adaptive {
+                Read::On(true) => Some(NoiseMode::Adaptive),
+                Read::On(false) | Read::Lacks => Some(NoiseMode::NoiseCancellation),
+                Read::Waiting => None,
+            },
+            false if hearing => Some(NoiseMode::Transparency),
+            false => Some(NoiseMode::Off),
+        }
+    }
+
     fn on_packet(&mut self, p: Packet) {
         if p.vendor != VENDOR {
             return;
         }
-        let kind = p.kind();
-        match (p.command(), kind) {
+        if !self.learn(&p)
+            && matches!((p.command(), p.kind()), (ANC_SET | HEARING_SET | PAIRS_SET, ERROR))
+            && let Some(a) = self.asked.take()
+        {
+            let code = p.payload.first().copied().unwrap_or(0);
+            tracing::info!("Sennheiser: {:?} refused (error {code})", a.mode);
+            self.refused.push(a.mode);
+        }
+        if let Stage::Probe(_) = self.stage
+            && [self.anc, self.hearing, self.adaptive].iter().all(|r| *r != Read::Waiting)
+        {
+            self.decide();
+        }
+        self.update();
+    }
+
+    /// Takes what a packet of the headphones reports: the battery, a
+    /// switch, or a read's error. False: nothing of that.
+    fn learn(&mut self, p: &Packet) -> bool {
+        match (p.command(), p.kind()) {
             (BATTERY_GET, ANSWER | NOTIFICATION) => {
                 let level =
                     p.payload.first().filter(|&&l| l <= 100).map(|&l| BudBattery { percent: l, charging: false });
@@ -346,21 +393,9 @@ impl Gaia {
                     *r = Read::Lacks;
                 }
             }
-            (ANC_SET | HEARING_SET | PAIRS_SET, ERROR) => {
-                if let Some(a) = self.asked.take() {
-                    let code = p.payload.first().copied().unwrap_or(0);
-                    tracing::info!("Sennheiser: {:?} refused (error {code})", a.mode);
-                    self.refused.push(a.mode);
-                }
-            }
-            _ => {}
+            _ => return false,
         }
-        if let Stage::Probe(_) = self.stage
-            && [self.anc, self.hearing, self.adaptive].iter().all(|r| *r != Read::Waiting)
-        {
-            self.decide();
-        }
-        self.update();
+        true
     }
 
     fn decide(&mut self) {
@@ -447,6 +482,19 @@ impl Protocol for Gaia {
                 self.asked = Some(Asked { until: now + CONFIRM_WAIT, read_back: true, ..a });
             }
         }
+        out.status = self.status.clone();
+    }
+
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for p in self.watched.feed(data) {
+            if p.vendor == VENDOR {
+                self.learn(&p);
+            }
+        }
+        self.status.noise = self.watched_mode();
         out.status = self.status.clone();
     }
 }
@@ -599,5 +647,82 @@ mod tests {
         let n = g.sent.len();
         g.set_noise(NoiseMode::Off, &mut out);
         assert_eq!(g.sent.len(), n);
+    }
+
+    /// Feeds another app's traffic: requests and the headphones' packets
+    fn watch(g: &mut Gaia, out: &mut Out, steps: &[(bool, &str)]) {
+        for &(from_earbuds, bytes) in steps {
+            g.observe(&hex(bytes), from_earbuds, out);
+        }
+    }
+
+    #[test]
+    fn watched_in_pieces_and_interleaved() {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        watch(
+            &mut g,
+            &mut out,
+            &[
+                (false, "FF 03 00 00 04"),
+                (true, "FF 03 00 01 04 95 07"),
+                (false, "95 1A 05 FF 03 00 00 04 95 18 05"),
+                (true, "03 2A FF 03 00 01 04 95 1B 05 01 FF 03"),
+                (false, "FF 03 00 00 04 95 1A 01"),
+                (true, "00 01 04 95 19 85 05"),
+            ],
+        );
+        assert_eq!(out.status.left.map(|b| b.percent), Some(42));
+        // Noise cancellation on, no transparency switch, adaptive unknown
+        assert_eq!(out.status.noise, None);
+        watch(&mut g, &mut out, &[(true, "FF 03 00 06 04 95 1B 01 01 02 02 00 03 01")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        assert!(out.status.noise_modes.is_empty());
+        assert!(g.sent.is_empty());
+        // The app turns noise cancellation off: shown once the headphones
+        // report it, not on their empty answer
+        watch(&mut g, &mut out, &[(false, "FF 03 00 01 04 95 1A 04 00"), (true, "FF 03 00 00 04 95 1B 04")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1A 85 00")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+    }
+
+    #[test]
+    fn watched_transparency_by_notification() {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        // The noise cancellation switch alone: transparency's unknown
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1B 05 00")]);
+        assert_eq!(out.status.noise, None);
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 19 05 00")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Transparency switched on at the headphones
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 18 85 01")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // Both on: no mode of ours
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1A 85 01")]);
+        assert_eq!(out.status.noise, None);
+    }
+
+    #[test]
+    fn watched_garbage_changes_nothing() {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1B 05 00 FF 03 00 01 04 95 19 05 00")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Another vendor, a stray value, an unknown command, a bad checksum
+        let mut bad = hex("FF 03 01 01 04 95 1B 05 01");
+        bad.push(0);
+        watch(
+            &mut g,
+            &mut out,
+            &[(true, "FF 03 00 01 00 1D 1B 05 01 FF 03 00 01 04 95 1B 05 07 12 34 FF 03 00 01 04 95 09 00 05")],
+        );
+        g.observe(&bad, true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // The app's bytes never count
+        watch(&mut g, &mut out, &[(false, "FF 03 00 01 04 95 1B 05 01")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert_eq!(out.status.left, None);
     }
 }
