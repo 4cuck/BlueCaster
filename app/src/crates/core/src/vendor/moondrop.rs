@@ -41,6 +41,13 @@
 //! When the list holds feature 13, the batteries are read with its command 1
 //! (pairs of 1 left, 2 right, 3 case and a percentage; FF: not known).
 //!
+//! While another app controls the earbuds, the mode and batteries are taken
+//! from the earbuds' answers to that app's reads, once their answers to its
+//! read of the feature list held feature 32 (for the mode) or 13 (for the
+//! batteries). Without that list nothing is shown. A notice of feature 32
+//! alone changes nothing: what it holds is not known, and the app's read
+//! after it tells.
+//!
 //! No Device ID record or service tells Moondrop's earbuds apart yet, so only
 //! developer mode's "Always" uses the protocol. Not tried with real earbuds
 //! yet: used only in developer mode ([`super::Vendor::untested`]).
@@ -569,6 +576,8 @@ struct Noise {
     stopped: bool,
     /// Feature 13 in the list
     battery: bool,
+    /// Another app's feature list is being read, page by page
+    listing: bool,
     /// Reads still to send, one at a time
     reads: VecDeque<Read>,
     /// The read sent: when, and how often
@@ -736,6 +745,56 @@ impl Noise {
     }
 }
 
+impl Noise {
+    /// A packet of the earbuds to another app ([`Protocol::observe`])
+    fn seen(&mut self, p: &Packet) {
+        let page = |command| match reply(p, BASIC, command) {
+            Some(Reply::Answer(payload)) => feature_page(&payload),
+            _ => None,
+        };
+        if let Some((more, features)) = page(FEATURES_FIRST) {
+            // A new list: the one before no longer counts
+            self.features = features;
+            self.pages = 1;
+            self.listing = true;
+            self.listed(more);
+        } else if let Some((more, features)) = page(FEATURES_NEXT).filter(|_| self.listing) {
+            self.features.extend(features);
+            self.pages += 1;
+            self.listed(more);
+        } else if self.ready
+            && let Some(Reply::Answer(payload)) = reply(p, NOISE, NOISE_READ)
+        {
+            match payload.first() {
+                Some(&v) if v <= NOISE_LAST => self.value = Some(v),
+                _ => {}
+            }
+        } else if self.battery
+            && let Some(Reply::Answer(payload)) = reply(p, BATTERY, BATTERY_READ)
+            && let Some(buds) = batteries(&payload)
+        {
+            self.buds = buds;
+        }
+    }
+
+    /// A page of the feature list seen; `more` follow
+    fn listed(&mut self, more: bool) {
+        if more && self.pages < MAX_PAGES {
+            return;
+        }
+        self.listing = false;
+        self.ready = self.features.contains(&NOISE);
+        self.battery = self.features.contains(&BATTERY);
+        tracing::info!("Moondrop: features {:?} seen", self.features);
+        if !self.ready {
+            self.value = None;
+        }
+        if !self.battery {
+            self.buds = [None; 3];
+        }
+    }
+}
+
 impl Protocol for Noise {
     fn name(&self) -> &'static str {
         "Moondrop"
@@ -768,6 +827,19 @@ impl Protocol for Noise {
         out.send(packet(NOISE, NOISE_WRITE, &[noise_value(mode)]));
         self.asked = Some(mode);
         self.read_back = Some(Instant::now() + READ_BACK);
+    }
+
+    /// Only the earbuds' answers tell anything: an answer names its feature
+    /// and command, so the app's requests are not needed
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for p in self.packets.feed(data) {
+            self.seen(&p);
+        }
+        out.status.noise = if self.ready { self.value.and_then(noise_mode) } else { None };
+        [out.status.left, out.status.right, out.status.case] = self.buds;
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -1207,5 +1279,111 @@ mod tests {
             n.received(&hex("FF 04 00 01 00 1D 41 03 01"), &mut out);
         }
         assert_eq!(out.status.noise, Some(Anc));
+    }
+
+    /// Feeds another app's traffic, `(from_earbuds, bytes)` in order; the
+    /// mode and the left bud's battery then
+    fn watch(n: &mut Noise, out: &mut Out, traffic: &[(bool, &str)]) -> (Option<NoiseMode>, Option<u8>) {
+        for &(from_earbuds, bytes) in traffic {
+            n.observe(&hex(bytes), from_earbuds, out);
+        }
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+        (out.status.noise, out.status.left.map(|b| b.percent))
+    }
+
+    #[test]
+    fn another_apps_traffic_shows_mode_and_batteries() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        // Answers before the feature list: taken for nothing
+        assert_eq!(
+            watch(&mut n, &mut out, &[(true, "FF 04 00 01 00 1D 41 03 01"), (true, "FF 04 00 02 00 1D 1B 01 01 64")]),
+            (None, None)
+        );
+        // The list over two pages, the app's requests between the pieces
+        let first = hex("FF 04 00 05 00 1D 01 01 01 00 01 0D 01");
+        n.observe(&hex("FF 04 00 00 00 1D 00 01"), false, &mut out);
+        n.observe(&first[..6], true, &mut out);
+        n.observe(&hex("FF 04 00 00 00 1D"), false, &mut out);
+        n.observe(&first[6..], true, &mut out);
+        n.observe(&hex("00 02"), false, &mut out);
+        let next = hex("FF 04 00 03 00 1D 01 02 00 20 01");
+        n.observe(&next, true, &mut out);
+        // The mode, the batteries of real earbuds, in one piece
+        let got = watch(
+            &mut n,
+            &mut out,
+            &[
+                (false, "FF 04 00 00 00 1D 40 03 FF 04 00 03 00 1D 1A 01 01 02 03"),
+                (true, "FF 04 00 01 00 1D 41 03 02 FF 04 00 06 00 1D 1B 01 01 64 02 64 03 5E"),
+            ],
+        );
+        assert_eq!(got, (Some(Transparency), Some(100)));
+        assert_eq!(out.status.case.map(|b| b.percent), Some(94));
+        // The app's write alone, and its empty answer: no change
+        let got = watch(&mut n, &mut out, &[(false, "FF 04 00 01 00 1D 40 04 01"), (true, "FF 04 00 00 00 1D 41 04")]);
+        assert_eq!(got.0, Some(Transparency));
+        // Changed on the earbuds: the notice alone changes nothing, the read after it does
+        assert_eq!(watch(&mut n, &mut out, &[(true, "FF 04 00 01 00 1D 40 81 04")]).0, Some(Transparency));
+        let got = watch(&mut n, &mut out, &[(false, "FF 04 00 00 00 1D 40 03"), (true, "FF 04 00 01 00 1D 41 03 04")]);
+        assert_eq!(got.0, Some(Adaptive));
+        // Wind: no mode of ours
+        assert_eq!(watch(&mut n, &mut out, &[(true, "FF 04 00 01 00 1D 41 03 03")]).0, None);
+        assert_eq!(watch(&mut n, &mut out, &[(true, "FF 04 00 01 00 1D 41 03 01")]).0, Some(Anc));
+        // Errors, values not known, other features, garbage: no change
+        let got = watch(
+            &mut n,
+            &mut out,
+            &[
+                (true, "FF 04 00 01 00 1D 41 83 05"),
+                (true, "FF 04 00 01 00 1D 41 03 09"),
+                (true, "FF 04 00 00 00 1D 41 03"),
+                (true, "FF 04 00 04 00 1D 11 03 00 02 00 00"),
+                (true, "FF 04 00 01 00 0A 41 03 00"),
+                (true, "FF 04 01 01 00 1D 41 03 00 00"),
+                (true, "41 54 0D 0A FF FF 05 00"),
+                (true, "FF 04 00 01 00 1D 1B 01 01"),
+            ],
+        );
+        assert_eq!(got, (Some(Anc), Some(100)));
+        for b in 0..=255u8 {
+            n.observe(&[0xFF, b, 0x00, b], b % 2 == 0, &mut out);
+        }
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn another_apps_traffic_without_feature_32() {
+        // Only the older noise control and batteries: batteries, no mode
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        let got = watch(
+            &mut n,
+            &mut out,
+            &[
+                (true, "FF 04 00 05 00 1D 01 01 00 08 01 0D 01"),
+                (true, "FF 04 00 04 00 1D 11 03 00 01 00 00"),
+                (true, "FF 04 00 01 00 1D 41 03 01"),
+                (true, "FF 04 00 04 00 1D 1B 01 01 50 02 51"),
+            ],
+        );
+        assert_eq!(got, (None, Some(80)));
+        // A second page never seen: the list is not taken
+        let mut n = Noise::default();
+        let got = watch(
+            &mut n,
+            &mut out,
+            &[(true, "FF 04 00 03 00 1D 01 01 01 20 01"), (true, "FF 04 00 01 00 1D 41 03 01")],
+        );
+        assert_eq!(got.0, None);
+        // A page 2 without a page 1 is not a list either
+        let mut n = Noise::default();
+        let got = watch(
+            &mut n,
+            &mut out,
+            &[(true, "FF 04 00 03 00 1D 01 02 00 20 01"), (true, "FF 04 00 01 00 1D 41 03 01")],
+        );
+        assert_eq!(got.0, None);
     }
 }

@@ -45,6 +45,12 @@
 //! back. No notice of a change made on the earbuds is known, so the mode is
 //! read again every 30 seconds, the batteries every 5 minutes.
 //!
+//! While another app controls the earbuds, the mode and batteries are taken
+//! from the earbuds' answers to that app's reads, and the mode from their
+//! answer to its write too, which carries the new mode. Nothing is taken
+//! until the earbuds answered that app's firmware read with a string of
+//! SoundPEATS' shape: before it, the earbuds may be another maker's.
+//!
 //! No Device ID record or service of SoundPEATS' own is known: only developer
 //! mode's "Always" uses the protocol. Not tried with real earbuds yet
 //! ([`super::Vendor::untested`]); the LDAC write was never seen on the wire.
@@ -727,6 +733,28 @@ impl Protocol for Noise {
         self.wake = Some(Instant::now() + READ_BACK);
     }
 
+    /// Only the earbuds' answers tell anything; the app's requests do not
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        let now = Instant::now();
+        for p in self.packets.feed(data) {
+            if self.phase == Phase::Settling {
+                self.phase = Phase::Identifying;
+            }
+            self.take(&p, now);
+        }
+        // Nothing is ever sent: the reads queued on the way stay unsent
+        self.reads.clear();
+        self.pending = None;
+        self.refresh = None;
+        out.status.noise = if self.offered { self.mode } else { None };
+        out.status.left = self.left;
+        out.status.right = self.right;
+        out.status.case = self.case;
+    }
+
     fn deadline(&self) -> Option<Instant> {
         [self.pending.map(|(_, at, _)| at + READ_WAIT), self.wake, self.refresh].into_iter().flatten().min()
     }
@@ -1076,5 +1104,67 @@ mod tests {
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.noise, None);
         assert_eq!(out.status.left.map(|b| b.percent), Some(100));
+    }
+
+    #[test]
+    fn another_apps_traffic_shows_mode_and_batteries() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        let mut see = |n: &mut Noise, from_earbuds: bool, bytes: &[u8]| {
+            n.observe(bytes, from_earbuds, &mut out);
+            assert!(out.take_sent().is_empty());
+            assert!(out.status.noise_modes.is_empty());
+            (out.status.noise, out.status.left.map(|b| b.percent), out.status.case.map(|b| b.percent))
+        };
+        // Answers before the firmware string: taken for nothing
+        assert_eq!(see(&mut n, true, &hex("FF 03 00 02 00 0A 83 10 00 02")), (None, None, None));
+        // The app's reads in one piece; the answers in pieces between them
+        see(&mut n, false, &hex("FF 04 00 00 00 0A 03 09 FF 04 00 00 00 0A 03 10 FF 04 00 00 00 0A 03 06"));
+        let firmware = firmware_answer("S5_20250605_V0.4.9");
+        see(&mut n, true, &firmware[..7]);
+        see(&mut n, false, &hex("FF 04 00 00"));
+        see(&mut n, true, &firmware[7..]);
+        see(&mut n, false, &hex("00 0A 03 23"));
+        let mut answers = hex("FF 03 00 02 00 0A 83 10 00 02");
+        answers.extend(hex("FF 03 00 02 00 0A 83 06 00 64 FF 03 00 02 00 0A 83 23"));
+        assert_eq!(see(&mut n, true, &answers), (Some(Transparency), Some(100), None));
+        assert_eq!(see(&mut n, true, &hex("00 5F")), (Some(Transparency), Some(100), Some(95)));
+        // The app's write alone: no change; the earbuds' answer carries the mode
+        assert_eq!(see(&mut n, false, &hex("FF 04 00 01 00 0A 03 11 01")).0, Some(Transparency));
+        assert_eq!(see(&mut n, true, &hex("FF 03 00 02 00 0A 83 10 00 01")).0, Some(Anc));
+        // A change made on the earbuds, seen at the app's next read
+        assert_eq!(see(&mut n, true, &hex("FF 03 00 02 00 0A 83 10 00 00")).0, Some(Off));
+        // A refused write, a refused read, a value not known, garbage: no change
+        for bytes in [
+            "FF 03 00 01 00 0A 83 11 01",
+            "FF 03 00 01 00 0A 83 10 01",
+            "FF 03 00 02 00 0A 83 10 00 07",
+            "FF 03 00 02 00 0A 03 10 00 02",
+            "FF 03 00 02 00 1D 83 10 00 02",
+            "41 54 0D 0A FF FF 05 00",
+        ] {
+            assert_eq!(see(&mut n, true, &hex(bytes)), (Some(Off), Some(100), Some(95)), "{bytes}");
+        }
+        assert_eq!(n.deadline(), None);
+    }
+
+    #[test]
+    fn another_apps_traffic_with_other_earbuds() {
+        // Another maker's firmware string: nothing taken after it
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.observe(&hex("FF 04 00 05 00 0A 83 09 00 41 42 43 44"), true, &mut out);
+        n.observe(&hex("FF 03 00 02 00 0A 83 10 00 01 FF 03 00 02 00 0A 83 06 00 64"), true, &mut out);
+        assert_eq!(out.status, ipc::BudsStatus::default());
+        // No firmware read seen: nothing either
+        let mut n = Noise::default();
+        n.observe(&hex("FF 04 00 00 00 0A 03 10"), false, &mut out);
+        n.observe(&hex("FF 03 00 02 00 0A 83 10 00 01"), true, &mut out);
+        assert_eq!(out.status, ipc::BudsStatus::default());
+        for b in 0..=255u8 {
+            n.observe(&[0xFF, b, 0x00, b], b % 2 == 0, &mut out);
+        }
+        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert!(out.take_sent().is_empty());
     }
 }
