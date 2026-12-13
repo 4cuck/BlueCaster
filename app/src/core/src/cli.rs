@@ -2161,6 +2161,7 @@ fn pc_link_receive(a: &Args, service: &Service) {
         std::thread::sleep(Duration::from_millis(20));
     }
     match (service.pc_link_port(), service.pc_link_status().and_then(|s| s.error)) {
+        (Some(p), _) if lan_audio::loopback_only() => outln!("pc link: listening on UDP port {p} (127.0.0.1 only)"),
         (Some(p), _) => outln!("pc link: listening on UDP port {p}"),
         (None, Some(e)) => eoutln!("pc link: {}", e.key),
         (None, None) => eoutln!("pc link: not listening yet"),

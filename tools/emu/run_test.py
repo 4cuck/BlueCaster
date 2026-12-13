@@ -2872,6 +2872,8 @@ def run_voice_case(args, case, port):
         env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'), BLUECASTER_LOG='debug')
         if agent or pc_link:
             env['BLUECASTER_INSTANCE'] = f'emu-voice-{case}-{port}'  # its own agent pipe
+        if pc_link:
+            env.update(PC_LINK_LOOPBACK)
         killer = (start_voice_agent_killer(os.path.join(out, 'bluecaster.log'), VOICE_AGENT_KILL[case])
                   if case in VOICE_AGENT_KILL else None)
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
@@ -2955,6 +2957,11 @@ def run_voice_case(args, case, port):
     return failures, ' | '.join(detail)
 
 
+# Both cores of the -pc-link cases keep the link on 127.0.0.1: a new build
+# that listens on the network gets a Windows Firewall prompt (administrator)
+PC_LINK_LOOPBACK = {'BLUECASTER_PC_LINK_LOOPBACK': '1'}
+
+
 def start_pc_link_sender(args, out, port, agent=False):
     """The sending core of the -pc-link cases: the test tone over the PC
     audio link (a test pairing), asking for the headset microphone, which
@@ -2969,7 +2976,7 @@ def start_pc_link_sender(args, out, port, agent=False):
         udp = str(s.getsockname()[1])
     key = os.urandom(32).hex()
     env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config-sender'), BLUECASTER_LOG='debug',
-               BLUECASTER_INSTANCE=f'emu-voice-pc-link-sender-{port}')
+               BLUECASTER_INSTANCE=f'emu-voice-pc-link-sender-{port}', **PC_LINK_LOOPBACK)
     log = open(os.path.join(out, 'sender.log'), 'w', encoding='utf-8', errors='replace')
     receiver_log = os.path.join(out, 'bluecaster.log')
 

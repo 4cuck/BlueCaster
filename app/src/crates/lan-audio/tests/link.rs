@@ -59,11 +59,15 @@ fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
+/// Every test's PCs are on this PC: loopback sockets only (no firewall
+/// prompt for the test build)
 fn receiving_pc() -> Identity {
+    lan_audio::set_loopback_only();
     Identity { id: [0xA1; 16], name: "Living room".into() }
 }
 
 fn sending_pc(n: u8) -> Identity {
+    lan_audio::set_loopback_only();
     Identity { id: [n; 16], name: format!("Desk PC {n}") }
 }
 
@@ -238,13 +242,12 @@ fn discovery_over_loopback() {
     assert_eq!(found.len(), 1);
     assert_eq!((found[0].id, found[0].name.as_str(), found[0].pairing_open), ([0xA1; 16], "Living room", false));
     assert_eq!(found[0].addr, SocketAddr::from(([127, 0, 0, 1], port)));
-    // IPv6 too, where the system has it (the receiver binds dual-stack)
-    if std::net::UdpSocket::bind("[::1]:0").is_ok() {
-        let found =
-            lan_audio::probe(&[SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))], Duration::from_secs(1));
-        assert_eq!(found.len(), 1, "no answer over ::1");
-        assert!(found[0].addr.is_ipv6() && found[0].id == [0xA1; 16]);
-    }
+    // Not over ::1: on loopback only the receiver binds 127.0.0.1 alone
+    // (dual-stack would mean every address, and the firewall's prompt)
+    assert!(
+        lan_audio::probe(&[SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))], Duration::from_millis(300))
+            .is_empty()
+    );
     // find returns as soon as the one asked for answers
     let started = Instant::now();
     let f = lan_audio::find(port, &[0xA1; 16], &[SocketAddr::from(([127, 0, 0, 1], port))], Duration::from_secs(3));

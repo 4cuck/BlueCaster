@@ -935,8 +935,12 @@ impl Drop for Receiver {
     }
 }
 
-/// Dual-stack IPv6 where available (takes IPv4 too), else IPv4 only
+/// Dual-stack IPv6 where available (takes IPv4 too), else IPv4 only;
+/// 127.0.0.1 alone when the link stays on this PC
 pub(crate) fn bind(port: u16) -> io::Result<UdpSocket> {
+    if crate::loopback_only() {
+        return UdpSocket::bind((Ipv4Addr::LOCALHOST, port));
+    }
     let dual = || -> io::Result<UdpSocket> {
         let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
         s.set_only_v6(false)?;
