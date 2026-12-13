@@ -1630,6 +1630,62 @@ mod tests {
     }
 
     #[test]
+    fn every_noise_value_and_its_answer() {
+        // Each value's write, and the answer that takes it
+        for (raw, request, ack) in [
+            (0x00, "AA BB CC 09 01 00 A0 52", "DD EE FF 09 01 01 00 B6 73"),
+            (0x01, "AA BB CC 09 01 01 61 92", "DD EE FF 09 01 01 01 97 63"),
+            (0x02, "AA BB CC 09 01 02 21 93", "DD EE FF 09 01 01 02 F4 53"),
+            (0xA0, "AA BB CC 09 01 A0 A0 2A", "DD EE FF 09 01 01 A0 5C C6"),
+            (0xA1, "AA BB CC 09 01 A1 61 EA", "DD EE FF 09 01 01 A1 7D D6"),
+            (0xA2, "AA BB CC 09 01 A2 21 EB", "DD EE FF 09 01 01 A2 1E E6"),
+            (0xB0, "AA BB CC 09 01 B0 A1 E6", "DD EE FF 09 01 01 B0 6D D4"),
+            (0xB1, "AA BB CC 09 01 B1 60 26", "DD EE FF 09 01 01 B1 4C C4"),
+            (0xB2, "AA BB CC 09 01 B2 20 27", "DD EE FF 09 01 01 B2 2F F4"),
+            (0xC0, "AA BB CC 09 01 C0 A0 02", "DD EE FF 09 01 01 C0 FA AA"),
+            (0xC1, "AA BB CC 09 01 C1 61 C2", "DD EE FF 09 01 01 C1 DB BA"),
+            (0xC2, "AA BB CC 09 01 C2 21 C3", "DD EE FF 09 01 01 C2 B8 8A"),
+            (0xD0, "AA BB CC 09 01 D0 A1 CE", "DD EE FF 09 01 01 D0 CB B8"),
+            (0xD1, "AA BB CC 09 01 D1 60 0E", "DD EE FF 09 01 01 D1 EA A8"),
+            (0xD2, "AA BB CC 09 01 D2 20 0F", "DD EE FF 09 01 01 D2 89 98"),
+        ] {
+            assert_eq!(noise_frame(raw), hex(request), "{raw:#04X}");
+            let got = Frames::default().feed(&hex(ack));
+            assert_eq!(got, [Frame::Answer { command: NOISE, status: 0x01, data: vec![raw] }], "{raw:#04X}");
+        }
+        // A mode switch keeps the depth read last, as UGREEN's app writes
+        // it: from adaptive, off and transparency keep D
+        use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
+        for (read, mode, written) in [
+            (0xD1, Off, 0xD0),
+            (0xD1, Transparency, 0xD2),
+            (0xA1, Off, 0xA0),
+            (0xA1, Transparency, 0xA2),
+            (0xC0, Anc, 0xC1),
+            (0xB2, Anc, 0xB1),
+            (0xC2, Adaptive, 0xD1),
+            (0x00, Anc, 0x01),
+        ] {
+            assert_eq!(noise_raw(mode, Some(read)), written, "{read:#04X} {mode:?}");
+        }
+        // State answers of three models, their checksums valid, each its
+        // noise value in data byte 3
+        for (state, raw) in [
+            ("DD EE FF 04 01 13 64 64 4B A2 00 00 00 00 01 05 07 08 01 04 06 08 01 00 00 73 7B", 0xA2),
+            ("DD EE FF 04 01 16 64 0A 1E A0 00 00 00 00 01 05 06 08 01 04 07 08 01 00 00 06 00 00 60 FE", 0xA0),
+            (
+                "DD EE FF 04 01 1E 14 FF FF A0 00 01 00 00 08 0B 00 07 00 00 00 00 02 00 00 09 00 00 04 05 00 00 00 \
+                 0C 0D 0E D0 E3",
+                0xA0,
+            ),
+        ] {
+            let got = Frames::default().feed(&hex(state));
+            let [Frame::Answer { command: STATE_READ, status: 0x01, data }] = &got[..] else { panic!("{got:?}") };
+            assert_eq!(data[STATE_NOISE], raw);
+        }
+    }
+
+    #[test]
     fn noise_control_run() {
         let (mut p, mut out) = noise_run(0xB1);
         assert_eq!(out.status.noise_modes, NO_ADAPTIVE);
