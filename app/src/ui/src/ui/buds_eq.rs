@@ -1,19 +1,21 @@
-//! The earbuds' multipoint switch and equalizer on Home's card, and the
-//! custom equalizer's dialog. Every value shows as the earbuds report it: a
+//! The headphones' own settings beyond noise control, outside Home: their
+//! equalizer as a section of the Equalizer dialog ([`HeadphoneEq`]), and
+//! connecting to two devices at once in the device's other settings
+//! ([`multipoint_toggle`]). Both show only while the device streams and its
+//! headphones offer them. Every value shows as the headphones report it: a
 //! change shows once they confirm it. While another app controls the
-//! earbuds every control shows, disabled.
+//! headphones every control shows, disabled.
 //!
 //! The decisions (what shows, labels, gains) are in `ui_model::view::buds`,
 //! tested there; this module draws them.
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::button::Button;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, AsyncApp, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 use ipc::{EqBand, Method, StreamStatus};
@@ -21,91 +23,114 @@ use ui_model::i18n::t;
 use ui_model::view::buds::{
     self as model, EqChoice, EqDialog, clamp_gain, eq_band_label, eq_gain_text, gains_with, reset_gains,
 };
+use ui_model::view::multi::stream_address;
 
 use crate::app;
 use crate::theme::{self, ActivePalette as _};
-use crate::ui::{self, ButtonKind, IconName, dialog, icon};
+use crate::ui::{self, ButtonKind};
 
 /// How long gains sent stay on the sliders while the earbuds have not
 /// confirmed them yet (then the sliders show what they report)
 const CONFIRM_WAIT: Duration = Duration::from_secs(3);
 
-/// A label on the left, the controls on the right (the card's earbud lines)
-fn line(label: String, control: impl IntoElement, cx: &App) -> AnyElement {
-    let p = *cx.palette();
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(theme::S3)
-        .min_w_0()
-        // A long label (some languages) wraps rather than losing its end
-        .child(div().flex_1().min_w_0().text_color(p.text_2).child(label))
-        .child(div().flex_none().child(control))
-        .into_any_element()
+/// The stream's status while it plays on the device at `address`
+fn stream_of(address: &str, cx: &App) -> Option<StreamStatus> {
+    let snap = app::core(cx).read(cx).snap()?;
+    stream_address(snap).filter(|a| a.eq_ignore_ascii_case(address)).map(|_| snap.stream.clone())
 }
 
-/// Connecting to two devices at once, as the earbuds report it
-pub fn multipoint_row(key: &str, s: &StreamStatus, cx: &App) -> Option<AnyElement> {
-    let on = model::multipoint(s)?;
-    let label = t("ui.home.multipoint");
-    let switch = Switch::new(SharedString::from(format!("multipoint-{key}")))
-        .checked(on)
-        .disabled(ui_model::view::stream::read_only_buds(s))
-        .accessibility_label(label.clone())
-        .on_change(|on: &bool, _, cx| app::send(Method::StreamSetMultipoint { on: *on }, cx));
-    Some(line(label, switch, cx))
+/// Connecting to two devices at once, as the headphones report it
+pub fn multipoint_toggle(address: &str, cx: &App) -> Option<AnyElement> {
+    let s = stream_of(address, cx)?;
+    let on = model::multipoint(&s)?;
+    Some(
+        ui::toggle(
+            "multipoint",
+            t("ui.home.multipoint"),
+            None,
+            on,
+            ui_model::view::stream::read_only_buds(&s),
+            |on: &bool, _, cx| app::send(Method::StreamSetMultipoint { on: *on }, cx),
+            cx,
+        )
+        .into_any_element(),
+    )
 }
 
-/// The equalizer: its presets and Custom in a list, the custom bands'
-/// dialog behind a gear beside it (the gear alone without presets)
-pub fn eq_row(key: &str, s: &StreamStatus, cx: &App) -> Option<AnyElement> {
-    let row = model::eq_row(s)?;
-    let label = t("ui.home.eq");
-    let mut controls = div().flex().items_center().gap(theme::S2);
-    if !row.choices.is_empty() {
-        let mut list: Vec<ui::Choice<Option<EqChoice>>> =
-            row.choices.into_iter().map(|(c, name)| ui::Choice::new(Some(c), name)).collect();
-        if row.current.is_none() {
-            list.insert(0, ui::Choice::new(None, t("ui.codec.none")).disabled(true));
-        }
-        controls = controls.child(ui::select_labelled(
-            SharedString::from(format!("eq-{key}")),
-            label.clone(),
-            &row.current,
-            list,
-            row.disabled,
-            |choice: &Option<EqChoice>, window, cx| match *choice {
-                Some(EqChoice::Preset(preset)) => app::send(Method::StreamSetEqPreset { preset }, cx),
-                Some(EqChoice::Custom) => open_eq_dialog(window, cx),
-                None => {}
-            },
-        ));
+/// The headphones' own equalizer in the Equalizer dialog: their presets
+/// and Custom in a list, the custom bands' sliders below while Custom is
+/// in force or chosen (at once without presets)
+pub struct HeadphoneEq {
+    address: String,
+    /// Custom was chosen in the list (the headphones switch once a band moves)
+    custom: bool,
+    controls: Entity<EqControls>,
+    _core: Subscription,
+}
+
+impl HeadphoneEq {
+    pub fn new(address: String, window: &mut Window, cx: &mut Context<Self>) -> HeadphoneEq {
+        let core = app::core(cx);
+        let sub = cx.observe(&core, |_, _, cx| cx.notify());
+        let controls = cx.new(|cx| EqControls::new(window, cx));
+        HeadphoneEq { address, custom: false, controls, _core: sub }
     }
-    if row.edit {
-        // A gear in a button of its own, as a codec's settings
-        let edit = t("ui.home.eq_custom_title");
-        controls = controls.child(
-            Button::new(SharedString::from(format!("eq-edit-{key}")))
-                .icon(icon(IconName::Settings))
-                .accessibility_label(edit.clone())
-                .tooltip(edit)
-                .on_click(|_, window, cx| open_eq_dialog(window, cx)),
+}
+
+impl Render for HeadphoneEq {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(row) = stream_of(&self.address, cx).and_then(|s| model::eq_row(&s)) else {
+            self.custom = false;
+            return div();
+        };
+        let p = *cx.palette();
+        let label = t("eq.headphones");
+        let mut head = div().flex().flex_wrap().items_center().justify_between().gap(theme::S3).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme::S1)
+                .flex_1()
+                .min_w(px(200.))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label.clone()))
+                .child(ui::hint(t("eq.headphones_hint"), cx)),
         );
+        let sliders = row.edit && (row.choices.is_empty() || self.custom || row.current == Some(EqChoice::Custom));
+        if !row.choices.is_empty() {
+            let mut list: Vec<ui::Choice<Option<EqChoice>>> =
+                row.choices.into_iter().map(|(c, name)| ui::Choice::new(Some(c), name)).collect();
+            if row.current.is_none() {
+                list.insert(0, ui::Choice::new(None, t("ui.codec.none")).disabled(true));
+            }
+            let this = cx.entity().downgrade();
+            head = head.child(div().min_w(px(160.)).child(ui::select_labelled(
+                "headphone-eq",
+                label,
+                &row.current,
+                list,
+                row.disabled,
+                move |choice: &Option<EqChoice>, _, cx| {
+                    let custom = *choice == Some(EqChoice::Custom);
+                    let _ = this.update(cx, |this, cx| {
+                        this.custom = custom;
+                        cx.notify();
+                    });
+                    if let Some(EqChoice::Preset(preset)) = *choice {
+                        app::send(Method::StreamSetEqPreset { preset }, cx);
+                    }
+                },
+            )));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::S4)
+            .pt(theme::S4)
+            .border_t_1()
+            .border_color(p.border)
+            .child(head)
+            .when(sliders, |d| d.child(self.controls.clone()))
     }
-    Some(line(label, controls, cx))
-}
-
-/// Opens the custom equalizer's dialog; it closes with its close control
-pub fn open_eq_dialog(window: &mut Window, cx: &mut App) {
-    let controls = cx.new(|cx| EqControls::new(window, cx));
-    dialog::ask(
-        dialog::Question::new(t("ui.home.eq_custom_title")),
-        move |_, _| controls.clone().into_any_element(),
-        |_, _| {},
-        window,
-        cx,
-    );
 }
 
 /// One band's slider and the gain it holds while dragged

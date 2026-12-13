@@ -181,6 +181,19 @@ pub fn noise_choices(s: &StreamStatus) -> (Vec<(NoiseMode, String)>, Option<Nois
     (choices, b.noise.filter(|m| shown.contains(m)))
 }
 
+/// The mode a click on the noise control button asks for: the one after
+/// the mode in force, as the earbuds' own button cycles (the first while
+/// unknown); None with fewer than two modes or while another app controls
+/// the earbuds
+pub fn next_noise(s: &StreamStatus) -> Option<NoiseMode> {
+    let (choices, current) = noise_choices(s);
+    if choices.len() < 2 || read_only_buds(s) {
+        return None;
+    }
+    let at = current.and_then(|c| choices.iter().position(|(m, _)| *m == c));
+    Some(choices[at.map_or(0, |i| (i + 1) % choices.len())].0)
+}
+
 /// Another app controls the earbuds' listening mode: shown, not chosen here
 pub fn read_only_buds(s: &StreamStatus) -> bool {
     s.buds.as_ref().is_some_and(|b| b.read_only)

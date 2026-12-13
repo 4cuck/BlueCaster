@@ -26,7 +26,7 @@ La fenêtre affiche vos appareils et permet de choisir leurs codecs et leurs ré
 {: .note }
 Fermer la fenêtre n'arrête pas la diffusion. La fenêtre n'est qu'une vue de `bluecaster-core.exe`, qui continue de s'exécuter en arrière-plan (voir [Zone de notification et volet](#tray)).
 
-### Accueil
+### Accueil {#home}
 
 L'Accueil affiche une carte par appareil audio enregistré, avec son état et sa batterie. La carte de l'appareil connecté ajoute les commandes utiles pendant l'écoute.
 
@@ -39,9 +39,10 @@ L'Accueil affiche une carte par appareil audio enregistré, avec son état et sa
 - **Qualité de liaison** : un petit graphique pendant la diffusion.
 - **Paramètres des écouteurs** (expérimental ; en mode développeur uniquement tant que la fonction n'a pas été testée avec de vrais écouteurs) : les paramètres de votre modèle apparaissent quelques secondes après le début de la diffusion.
   - La batterie de chaque écouteur et du boîtier.
-  - **Contrôle du bruit** avec les modes de votre modèle (**Désactivé**, **Réduction du bruit**, **Transparence**, **Adaptatif**).
-  - **Égaliseur** : les préréglages propres aux écouteurs. Si les écouteurs ont des bandes réglables, **Personnalisé** et le bouton en forme d'engrenage ouvrent un curseur pour chaque bande. Ces paramètres appartiennent aux écouteurs et sont distincts de l'égaliseur de BlueCaster.
-  - **Connexion simultanée à deux appareils**. Certains écouteurs redémarrent quand ce paramètre change. Le flux se reconnecte ensuite automatiquement.
+  - Boutons sous l'icône du casque (aussi dans la barre latérale et le volet de la zone de notification) :
+    - **Contrôle du bruit** : chaque clic passe au mode suivant pris en charge par votre modèle (**Désactivé**, **Réduction du bruit**, **Transparence**, **Adaptatif**), comme le bouton des écouteurs.
+    - **Connexion multipoint** (connexion simultanée à deux appareils) : active ou désactive ce paramètre. Certains écouteurs redémarrent quand ce paramètre change. Le flux se reconnecte ensuite automatiquement. Le même interrupteur se trouve dans **Autres paramètres**, sur l'écran Périphériques audio.
+  - L'égaliseur propre aux écouteurs se trouve dans la boîte de dialogue [Égaliseur](#equalizer).
   - Fabricants pris en charge : Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme et TOZO. Les informations affichées dépendent de ce que chaque modèle transmet.
   - Quand une autre application de ce PC contrôle les écouteurs via BlueCaster, ces paramètres affichent les valeurs choisies dans cette application. Pour les modifier, utilisez cette application. BlueCaster reprend la main à la fermeture de cette application.
 - **Erreurs** : elles affichent leur cause et, s'il existe, un bouton qui corrige le problème (**Remplacer par le pilote WinUSB**, **Redémarrer le Bluetooth**, **Réessayer**, ...).
@@ -250,6 +251,12 @@ Avertissements sous **Source d'entrée** :
 
 - Les changements s'appliquent pendant la diffusion, sans reconnexion.
 - Pour éviter que les hausses ne saturent, BlueCaster baisse le niveau de la plus forte hausse de la courbe. Monter une bande rend donc le reste plus faible, plutôt que cette bande plus forte.
+
+**Égaliseur du casque**, en bas de la boîte de dialogue, règle l'égaliseur propre aux écouteurs, avec les mêmes préréglages et bandes que l'application du fabricant. Il apparaît pendant la diffusion vers des écouteurs pris en charge (voir [Accueil](#home) pour la liste des fabricants).
+
+- Le réglage est enregistré dans les écouteurs. Il s'applique donc aussi quand vous écoutez sur votre téléphone.
+- Choisissez **Personnalisé** pour afficher un curseur pour chaque bande.
+- L'égaliseur de BlueCaster et celui des écouteurs s'additionnent. Pour affiner le son sur le PC, choisissez un préréglage plat dans l'égaliseur du casque.
 
 #### Tous les appareils audio {#all-audio-devices}
 

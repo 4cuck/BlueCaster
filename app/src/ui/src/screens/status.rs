@@ -127,6 +127,64 @@ fn device_pill(entry: Option<&AudioEntry>, index: usize, collapsed: bool, cx: &A
             .child(div().text_color(p.text_2).child("|"))
     });
     let info = live && stream.info.is_some();
+    let state_line = div()
+        .flex()
+        // A long state goes under the battery, not out of the block
+        .flex_wrap()
+        .items_center()
+        .gap_x(theme::S1)
+        .min_w_0()
+        .children(battery)
+        .child(div().min_w_0().max_w_full().text_color(st_text).child(match added {
+            Some(o) => multi::output_status(o),
+            None => model::pill_state_text(snap, state),
+        }));
+    // While it streams: the headphones' quick buttons and the EQ's button
+    // in a column under the state's dot, from the state's line down beside
+    // the codec (the microphone's line below stays clear)
+    let under_dot = |el: AnyElement| div().ml(px(-26.)).min_w_0().child(el);
+    let chips = match entry {
+        Some(e) if info => crate::ui::quick_chips::quick_chips(e, cx),
+        _ => Vec::new(),
+    };
+    let badge = info.then(|| stream::codec_badge(CodecBadge { pill: true, ..CodecBadge::default() }, cx)).flatten();
+    let eq = entry.filter(|_| info).map(|e| crate::ui::media_eq::eq_chip(e, cx));
+    let (state_line, codec) = if chips.is_empty() {
+        let codec = badge.map(|badge| {
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::S2)
+                .min_w_0()
+                .children(eq)
+                .child(div().flex_1().min_w_0().child(badge))
+                .into_any_element()
+        });
+        (Some(state_line), codec)
+    } else {
+        let row = div()
+            .flex()
+            .items_start()
+            .gap(theme::S2)
+            .min_w_0()
+            .child(div().flex_none().flex().flex_col().gap(theme::S1).children(chips).children(eq))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(theme::S1)
+                    .min_w_0()
+                    .child(state_line)
+                    .children(
+                        added.and_then(multi::output_codec).map(|c| div().min_w_0().text_color(p.text_2).child(c)),
+                    )
+                    .children(badge),
+            )
+            .into_any_element();
+        (None, Some(row))
+    };
+    let stacked = state_line.is_none();
     let text = div()
         .flex()
         .flex_col()
@@ -148,38 +206,14 @@ fn device_pill(entry: Option<&AudioEntry>, index: usize, collapsed: bool, cx: &A
                     .child(name),
             )
         })
-        .child(
-            div()
-                .flex()
-                // A long state goes under the battery, not out of the block
-                .flex_wrap()
-                .items_center()
-                .gap_x(theme::S1)
-                .min_w_0()
-                .children(battery)
-                .child(div().min_w_0().max_w_full().text_color(st_text).child(match added {
-                    Some(o) => multi::output_status(o),
-                    None => model::pill_state_text(snap, state),
-                })),
-        )
-        .children(added.and_then(multi::output_codec).map(|c| div().min_w_0().text_color(p.text_2).child(c)))
-        // The codec, then its details below it, as on Home and in the tray (issue #86)
-        // As Home's card: the EQ's button leads the codec's line, the
-        // microphone's its own line; the buttons under the state's dot
-        .when(info, |d| {
-            let under_dot = |el: AnyElement| div().ml(px(-26.)).min_w_0().child(el);
-            let codec = stream::codec_badge(CodecBadge { pill: true, ..CodecBadge::default() }, cx).map(|badge| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme::S2)
-                    .min_w_0()
-                    .children(entry.map(|e| crate::ui::media_eq::eq_chip(e, cx)))
-                    .child(div().flex_1().min_w_0().child(badge))
-                    .into_any_element()
-            });
-            d.children(codec.map(under_dot)).children(entry.and_then(|e| stream::mic_row(e, cx)).map(under_dot))
+        .children(state_line)
+        .when(!stacked, |d| {
+            d.children(added.and_then(multi::output_codec).map(|c| div().min_w_0().text_color(p.text_2).child(c)))
         })
+        // The codec, then its details below it, as on Home and in the tray (issue #86);
+        // the microphone's button and line below, the buttons under the state's dot
+        .children(codec.map(under_dot))
+        .when(info, |d| d.children(entry.and_then(|e| stream::mic_row(e, cx)).map(under_dot)))
         .children(also_on.map(|a| div().min_w_0().text_color(p.text_2).child(a)));
     block.items_start().py(theme::S2).px(theme::S3).child(div().pt(px(1.)).child(open)).child(text).into_any_element()
 }

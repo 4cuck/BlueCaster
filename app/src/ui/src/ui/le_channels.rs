@@ -234,7 +234,15 @@ pub fn channels_line(device: &Device, cx: &App) -> gpui_kit::Stateful<gpui_kit::
             let d = d.clone();
             super::dialog::ask(
                 super::dialog::Question::new(t("ui.profile.more_settings")),
-                move |_, cx| div().flex().flex_col().gap(theme::S3).children(le_channels(&d, cx)).into_any_element(),
+                move |_, cx| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::S3)
+                        .children(le_channels(&d, cx))
+                        .children(super::buds_eq::multipoint_toggle(&d.address, cx))
+                        .into_any_element()
+                },
                 |_, _| {},
                 window,
                 cx,
