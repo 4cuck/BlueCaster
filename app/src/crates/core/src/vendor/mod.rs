@@ -31,6 +31,7 @@ pub mod moondrop;
 pub mod nothing;
 pub mod oppo;
 pub mod qcy;
+pub mod realme;
 pub mod sony;
 pub mod soundcore;
 pub mod soundpeats;
@@ -119,6 +120,7 @@ pub const CAMBRIDGE_AUDIO: &str = "cambridge_audio";
 pub const SOUNDPEATS: &str = "soundpeats";
 pub const QCY: &str = "qcy";
 pub const MOONDROP: &str = "moondrop";
+pub const REALME: &str = "realme";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -358,6 +360,19 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: Some(moondrop::SWITCH),
         control: None,
+        untested: true,
+    },
+    // realme: noise control over OPPO's protocol. Their Device ID record
+    // names the chip's maker; some list realme's own service.
+    Vendor {
+        id: REALME,
+        name: "realme",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x08A4)],
+        services: &[realme::SERVICE],
+        service_over_device_id: true,
+        options: &[],
+        switch: None,
+        control: Some(realme::CONTROL),
         untested: true,
     },
 ];
@@ -649,9 +664,9 @@ mod tests {
         // Only vivo's service counts over another maker's Device ID among
         // the tested vendors: the TWS 5 Pro's names Bestechnic (issue #814).
         // Sony's, Nothing's, Soundcore's and Edifier's too (developer mode
-        // only)
+        // only), and realme's
         let over: Vec<&str> = VENDORS.iter().filter(|v| v.service_over_device_id).map(|v| v.id).collect();
-        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER]);
+        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER, REALME]);
         // Either of Sony's two control services
         let sony = vendor(SONY).unwrap();
         assert!(sony.lists_own_service(&[record("956C7B26-D49A-4BA8-B03F-B17D393CB6E2")]));
