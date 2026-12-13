@@ -3269,6 +3269,11 @@ fn buds_line(b: &ipc::BudsStatus) -> String {
         let now = b.noise.map_or("unknown".to_owned(), |m| format!("{m:?}"));
         line += &format!(", noise control {now} of {}", modes.join("/"));
     }
+    if b.noise_read_only
+        && let Some(now) = b.noise
+    {
+        line += &format!(", noise control {now:?} (set in another app)");
+    }
     if !b.ear.is_empty() {
         let ear: Vec<String> = b.ear.iter().map(|e| format!("{e:?}")).collect();
         line += &format!(", ear {}", ear.join("/"));

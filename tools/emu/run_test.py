@@ -2074,6 +2074,24 @@ LINK_CASES = {
                            r'refused in \d+ ms: rfcomm.service_reserved', True),
         ('bluecaster.log', r'rfcomm.open of [^\n]*' + SINK_ADDRESS, False),
     ]),
+    # Sony headphones' noise control (vendor::control), developer mode: read
+    # once the stream runs, noise cancelling asked for over the IPC
+    'sony-noise': (['--sony', 'on', '--sony-nc'] + SONY_SINK, ['--duration', '14', '--ipc'], [
+        ('bluecaster.log', r'Sony: control channel open for noise control', True),
+        ('sink.log', r'Sony control: 0C 6617', True),
+        ('sink.log', r'Sony control: noise control 0101000000', True),
+    ]),
+    # Another app (an IPC client) opens the same service: BlueCaster's
+    # channel closes first, the app's traffic shows the mode read only, and
+    # BlueCaster's control comes back when the app disconnects
+    'sony-noise-other-app': (['--sony', 'on', '--sony-nc'] + SONY_SINK, ['--duration', '22', '--ipc'], [
+        ('bluecaster.log', r'Sony: control channel open for noise control.*'
+                           r'another app opens a channel to the earbuds, closing ours.*'
+                           r'Sony: watching the other app.s channel.*'
+                           r'the other app has gone, BlueCaster controls the earbuds again.*'
+                           r'Sony: control channel open for noise control', True),
+        ('sink.log', r'Sony control: noise control 0101000000', True),
+    ]),
 }
 # Dual-mode pairing cases (issue #86): sink options, BlueCaster runs ('le' or
 # 'classic'), whether the last LE pairing leaves a link key, and patterns
@@ -2329,6 +2347,7 @@ def main_scan(args):
 
 
 ECHO_UUID = '5D6A7B8C-0E1F-4A2B-9C3D-4E5F60718293'   # emu_sink.py EchoService.UUID
+SONY_V2_UUID = '956C7B26-D49A-4BA8-B03F-B17D393CB6E2'  # emu_sink.py SonyHeadphones.UUIDS
 
 
 class IpcClient:
@@ -2524,7 +2543,86 @@ def buttons_client(instance, log):
 
 # Link cases with an IPC client beside the run: case -> function(instance,
 # log) -> failures, on a thread of its own from the start of bluecaster-core
-LINK_CLIENTS = {'rfcomm': rfcomm_client, 'avrcp-keys': buttons_client}
+def sony_command(seq, payload):
+    """A command frame of Sony's control protocol (emu_sink.sony_frame)"""
+    body = bytes([0x0C, seq]) + struct.pack('>I', len(payload)) + payload
+    body += bytes([sum(body) & 0xFF])
+    out = b'\x3E'
+    for b in body:
+        out += bytes([0x3D, b & 0xEF]) if b in (0x3C, 0x3D, 0x3E) else bytes([b])
+    return out + b'\x3C'
+
+
+def logged(instance_log, pattern, timeout):
+    """True once BlueCaster's log has a line that matches (the --cli core
+    sends no stream events: its earbuds' status is in its "Buds:" lines)"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if re.search(pattern, read_text(instance_log)):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def noise_client(instance, log):
+    """The 'sony-noise' case's client: BlueCaster's own noise control of
+    Sony headphones, asked for noise cancelling"""
+    failures = []
+    bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
+    c = IpcClient(instance, 'emu-noise/1', log)
+    try:
+        if not logged(bc_log, r'Buds: .*noise control Off of Off/NoiseCancellation/Transparency', 40):
+            return ['no noise control offered']
+        _, error = c.request('stream.set_noise_control', {'mode': 'noise_cancellation'})
+        if error:
+            failures.append(f'stream.set_noise_control: {error}')
+        if not logged(bc_log, r'Buds: .*noise control NoiseCancellation of ', 10):
+            failures.append('noise cancelling never shown')
+    finally:
+        c.close()
+    return failures
+
+
+def other_app_client(instance, log):
+    """The 'sony-noise-other-app' case's client: another app that opens the
+    headphones' control service itself. BlueCaster's own channel closes, the
+    mode the app sets shows read only, and BlueCaster controls them again
+    once the app disconnects."""
+    import base64
+    failures = []
+    bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
+    c = IpcClient(instance, 'emu-other-app/1', log)
+    try:
+        if not logged(bc_log, r'Buds: .*noise control Off of ', 40):
+            return ['BlueCaster never offered noise control']
+        opened, error = c.request('rfcomm.open', {'address': SINK_ADDRESS, 'uuid': SONY_V2_UUID})
+        if error:
+            return [f'rfcomm.open of the control service: {error}']
+        channel = opened['channel_id']
+        seq = 0
+        for payload in (b'\x00\x00', b'\x06\x00', b'\x66\x17', b'\x68\x17\x01\x01\x00\x00\x00'):
+            _, error = c.request('rfcomm.send', {'channel_id': channel,
+                                                 'data': base64.b64encode(sony_command(seq, payload)).decode()})
+            if error:
+                failures.append(f'rfcomm.send: {error}')
+            seq ^= 1
+            time.sleep(0.4)
+        if not logged(bc_log, r'Buds: [^\n]*noise control NoiseCancellation \(set in another app\)', 10):
+            failures.append('the mode the other app set never showed read only')
+        _, error = c.request('stream.set_noise_control', {'mode': 'off'})
+        if not error:
+            failures.append('stream.set_noise_control taken while the other app controls them')
+    finally:
+        c.close()
+    if not logged(bc_log, r'the other app has gone.*\n.*[\s\S]*Buds: .*noise control NoiseCancellation of ', 15):
+        failures.append('BlueCaster never controlled them again')
+    return failures
+
+
+LINK_CLIENTS = {'rfcomm': rfcomm_client, 'avrcp-keys': buttons_client, 'sony-noise': noise_client,
+                'sony-noise-other-app': other_app_client}
+# The settings.json a link case starts with
+LINK_SETTINGS = {'sony-noise': {'debug_mode': True}, 'sony-noise-other-app': {'debug_mode': True}}
 
 
 def run_link_case(args, case, port):
@@ -2545,6 +2643,10 @@ def run_link_case(args, case, port):
         # installed core's, nor another run's
         env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'), BLUECASTER_LOG='debug',
                    BLUECASTER_INSTANCE=f'emu-{case}-{port}')
+        if case in LINK_SETTINGS:
+            os.makedirs(env['BLUECASTER_CONFIG_DIR'])
+            with open(os.path.join(env['BLUECASTER_CONFIG_DIR'], 'settings.json'), 'w', encoding='utf-8') as f:
+                json.dump(LINK_SETTINGS[case], f)
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             proc = subprocess.Popen(
                 [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS]

@@ -840,12 +840,14 @@ class SonyHeadphones:
     no_ldac: the mode changes, LDAC is never listed (multipoint on).
     restart: a mode write raises the alert that asks to confirm it; on yes
     the mode changes and the headphones drop the link and answer no
-    page for RESTART_SECONDS."""
+    page for RESTART_SECONDS. nc (v2): noise control (setting 17), off at
+    first; a write is told back in a notification."""
 
     UUIDS = {'v2': '956C7B26-D49A-4BA8-B03F-B17D393CB6E2', 'v1': '96CC203E-5068-46AD-B32D-E316F5E069BA'}
 
-    def __init__(self, device, generation, mode_on, silent, no_ldac, restart):
+    def __init__(self, device, generation, mode_on, silent, no_ldac, restart, nc=False):
         self.device, self.v2 = device, generation == 'v2'
+        self.nc = bytes([0x01, 0x00, 0x00, 0x00, 0x00]) if nc else None
         self.mode, self.silent, self.no_ldac, self.restart = 0 if mode_on else 1, silent, no_ldac, restart
         self.connection = None
         self.buf = b''
@@ -909,13 +911,19 @@ class SonyHeadphones:
             asyncio.get_event_loop().call_later(0.2, lambda: self.send(dlc, b'\x15\x02\x01' if self.v2 else b'\x1B\x00\x01'))
         elif p[:2] == b'\x06\x00':
             if self.v2:
-                functions = [0x20, 0x12, 0xE3, 0xE2, 0x90, 0x61]
+                functions = [0x20, 0x12, 0xE3, 0xE2, 0x90, 0x61] + ([0x6B] if self.nc else [])
                 self.send(dlc, bytes([0x07, 0x00, len(functions)]) + b''.join(bytes([f, 0]) for f in functions))
             else:
                 functions = [0x11, 0x13, 0xE1, 0xE2, 0x61]
                 self.send(dlc, bytes([0x07, 0x00, len(functions)]) + bytes(functions))
         elif p[0] == 0x94:
             log.info('Sony control: alerts on')
+        elif self.nc and p == b'\x66\x17':
+            self.send(dlc, b'\x67\x17' + self.nc)
+        elif self.nc and p[:2] == b'\x68\x17' and len(p) == 7:
+            self.nc = p[2:]
+            log.info('Sony control: noise control %s', self.nc.hex())
+            self.send(dlc, b'\x69\x17' + self.nc)
         elif p[:2] == bytes([0xE2, mode_type]):
             self.send(dlc, bytes([0xE3, mode_type, 0x00, 0x00]))
         elif p[:2] == bytes([0xE6, mode_type]):
@@ -1453,7 +1461,7 @@ async def main(args):
     sony = None
     if args.sony:
         sony = SonyHeadphones(device, args.sony_generation, args.sony == 'on', args.sony_silent, args.sony_no_ldac,
-                              args.sony_restart)
+                              args.sony_restart, args.sony_nc)
     nothing = None
     if args.nothing:
         nothing = NothingEarbuds(device, {'standard': 0, 'lhdc': 1, 'ldac': 2}[args.nothing], args.nothing_model,
@@ -2090,6 +2098,8 @@ if __name__ == '__main__':
     parser.add_argument('--sony-generation', choices=['v1', 'v2'], default='v2', help='the protocol generation')
     parser.add_argument('--sony-silent', action='store_true', help='with --sony, answer nothing')
     parser.add_argument('--sony-no-ldac', action='store_true', help='with --sony, never list LDAC')
+    parser.add_argument('--sony-nc', action='store_true',
+                        help='with --sony (v2), offer noise control, off at first')
     parser.add_argument('--sony-restart', action='store_true',
                         help='with --sony, ask to confirm a mode write, then drop the link and answer no page for 8 s')
     parser.add_argument('--nothing', choices=['standard', 'lhdc', 'ldac'],
