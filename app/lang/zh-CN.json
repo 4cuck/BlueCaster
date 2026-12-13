@@ -1559,6 +1559,7 @@
   "ui.settings.key_connect_toggle": "连接或断开连接",
   "ui.settings.key_next_device": "切换到下一个设备",
   "ui.settings.key_mic_mute": "麦克风静音/取消静音",
+  "ui.settings.key_noise_cycle": "下一个模式",
   "ui.settings.key_set": "设置快捷键",
   "ui.settings.key_recording": "请按快捷键…",
   "ui.settings.key_recording_hint": "按住 Ctrl、Alt、Shift 或 Win 再按一个键。按 Esc 取消。",

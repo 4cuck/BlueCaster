@@ -15,6 +15,8 @@ pub fn action_label(action: HotkeyAction) -> String {
         HotkeyAction::NoiseCancellation => "ui.home.noise_cancellation",
         HotkeyAction::NoiseTransparency => "ui.home.noise_transparency",
         HotkeyAction::NoiseAdaptive => "ui.home.noise_adaptive",
+        HotkeyAction::NoiseCycle => "ui.settings.key_noise_cycle",
+        HotkeyAction::NoiseOff => "ui.home.noise_off",
     })
 }
 

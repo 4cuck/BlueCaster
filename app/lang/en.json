@@ -1559,6 +1559,7 @@
   "ui.settings.key_connect_toggle": "Connect or disconnect",
   "ui.settings.key_next_device": "Switch to the next device",
   "ui.settings.key_mic_mute": "Mute or unmute the microphone",
+  "ui.settings.key_noise_cycle": "Next mode",
   "ui.settings.key_set": "Set shortcut",
   "ui.settings.key_recording": "Press a shortcut…",
   "ui.settings.key_recording_hint": "Hold Ctrl, Alt, Shift or Win and press a key. Press Esc to cancel.",

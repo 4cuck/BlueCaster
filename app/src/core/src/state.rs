@@ -5247,6 +5247,15 @@ impl CoreState {
                     None => tracing::info!("shortcut key {name}: the earbuds take no {mode:?} now"),
                 }
             }
+            HotkeyAction::NoiseCycle => match self.service.cycle_noise_control() {
+                Some(mode) => tracing::info!("shortcut key {name}: {mode:?}"),
+                None => tracing::info!("shortcut key {name}: no earbuds with noise control"),
+            },
+            HotkeyAction::NoiseOff => {
+                if !self.service.set_noise_control(ipc::NoiseMode::Off) {
+                    tracing::info!("shortcut key {name}: the earbuds take no Off now");
+                }
+            }
         }
     }
 

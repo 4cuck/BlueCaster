@@ -1559,6 +1559,7 @@
   "ui.settings.key_connect_toggle": "Conectar o desconectar",
   "ui.settings.key_next_device": "Cambiar al siguiente dispositivo",
   "ui.settings.key_mic_mute": "Silenciar o activar el micrófono",
+  "ui.settings.key_noise_cycle": "Siguiente modo",
   "ui.settings.key_set": "Asignar atajo",
   "ui.settings.key_recording": "Pulse un atajo…",
   "ui.settings.key_recording_hint": "Mantenga pulsada Ctrl, Alt, Mayús o Win y pulse una tecla. Pulse Esc para cancelar.",

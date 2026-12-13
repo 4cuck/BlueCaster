@@ -445,7 +445,7 @@ impl Settings {
     fn shortcuts(&self, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (s, failed) = (&snap.settings, &snap.hotkeys_failed);
         let (noise, general): (Vec<HotkeyAction>, Vec<HotkeyAction>) =
-            HotkeyAction::ALL.into_iter().partition(|a| a.noise_mode().is_some());
+            HotkeyAction::ALL.into_iter().partition(|a| a.is_noise());
         let mut section = ui::section(t("ui.settings.shortcuts"), None, cx)
             .id("shortcut-keys")
             .track_focus(&self.key_focus)

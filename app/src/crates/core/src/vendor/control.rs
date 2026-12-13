@@ -146,6 +146,13 @@ pub fn toggled_noise_mode(modes: &[NoiseMode], now: Option<NoiseMode>, mode: Noi
     if now == Some(mode) && modes.contains(&NoiseMode::Off) { Some(NoiseMode::Off) } else { Some(mode) }
 }
 
+/// The Next mode key: the mode after `now` in `modes`, round; the first one
+/// while `now` is unknown or not offered
+pub fn next_noise_mode(modes: &[NoiseMode], now: Option<NoiseMode>) -> Option<NoiseMode> {
+    let i = now.and_then(|n| modes.iter().position(|&m| m == n)).map_or(0, |i| i + 1);
+    modes.get(i % modes.len().max(1)).copied()
+}
+
 /// What the service holds while a stream to earbuds with noise control
 /// runs: AirPods' session or a [`Session`]
 pub trait Earbuds: Send {
@@ -154,6 +161,9 @@ pub trait Earbuds: Send {
     /// A mode's shortcut key: asks for `mode`, or for Off while `mode` is in
     /// force already. Returns the mode asked for; None: `mode` not offered now.
     fn toggle_noise(&self, mode: NoiseMode) -> Option<NoiseMode>;
+    /// The Next mode key: asks for the mode after the one in force. Returns
+    /// the mode asked for; None: no noise control now.
+    fn cycle_noise(&self) -> Option<NoiseMode>;
     /// Chooses an equalizer preset; false: not one the earbuds offer now
     fn set_eq_preset(&self, _preset: usize) -> bool {
         false
@@ -237,6 +247,12 @@ impl Earbuds for Session {
             let s = status.as_ref()?;
             toggled_noise_mode(&s.noise_modes, s.noise, mode)?
         };
+        self.tx.send(Msg::Noise(next)).ok()?;
+        Some(next)
+    }
+
+    fn cycle_noise(&self) -> Option<NoiseMode> {
+        let next = self.with_status(|s| next_noise_mode(&s.noise_modes, s.noise))?;
         self.tx.send(Msg::Noise(next)).ok()?;
         Some(next)
     }
@@ -570,5 +586,15 @@ mod tests {
         // No places at all: opens are tried as before (each logs no channel)
         let mut t = Tries::default();
         assert_eq!(t.begin(0), Some(0));
+    }
+
+    #[test]
+    fn next_mode_goes_round() {
+        use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+        let modes = [Off, Anc, Transparency];
+        assert_eq!(next_noise_mode(&modes, Some(Off)), Some(Anc));
+        assert_eq!(next_noise_mode(&modes, Some(Transparency)), Some(Off));
+        assert_eq!(next_noise_mode(&modes, None), Some(Off));
+        assert_eq!(next_noise_mode(&[], Some(Off)), None);
     }
 }
