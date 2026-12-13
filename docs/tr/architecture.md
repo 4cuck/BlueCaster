@@ -365,7 +365,7 @@ Bazı kulak içi kulaklıklar bir codec'i veya bit hızını ancak üreticinin u
 | **Huawei / Honor** | Bir profil LDAC ister ve kulaklık LDAC'ı listelemez. Otomatik için hiçbir zaman çalışmaz | Kulaklığın "önce ses kalitesi" modunu açar ve yeniden bağlanır. LDAC yine de görünmezse ve mod önceden kapalıysa modül, kulaklıktaki modu yeniden kapatır |
 | **OPPO** | LHDC V5 akışı yapılırken (elle seçilmiş veya Otomatik tarafından) | Kulaklıktan bir kez Hi-Res ister ve kulaklığın ardından listelediği codec'leri okumak için bir kez yeniden bağlanır. Sonuç, `device.forget_codecs` silene kadar cihazın codec'leriyle (`device_codecs.json`) birlikte kaydedilir |
 
-Geliştirici modunun Üreticiler sekmesi, her modülün ne zaman çalışacağını (Otomatik, Her zaman, Hiçbir zaman) belirler ve üreticinin kendi seçeneklerini sunar.
+Geliştirici > Akış > Üreticiler bölümü, her modülün ne zaman çalışacağını (Otomatik, Her zaman, Hiçbir zaman) belirler ve üreticinin kendi seçeneklerini sunar.
 
 ### Eşleştirmeler (`link_keys`, `win-sys::bt_keys`)
 

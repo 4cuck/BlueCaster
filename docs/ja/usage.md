@@ -316,7 +316,7 @@ HCI キャプチャは、求められた場合以外は含めないでくださ�
 
 #### BlueCaster が使えないアダプター {#unsupported-adapters}
 
-BlueCaster が使えないアダプター（一部の MediaTek と Qualcomm）は、ドライバーがそのままです。WinUSB とファームウェアのボタンは無効になります。**開発者 > 機能 > チップツールと非対応アダプター** をオンにすると、それでも WinUSB を割り当てたり、報告用にチップの情報を読んだりできます（[チップ](advanced#developer-chip)を参照）。
+BlueCaster が使えないアダプター（一部の MediaTek と Qualcomm）は、ドライバーがそのままです。WinUSB とファームウェアのボタンは無効になります。**ツール > ツールの選択** で **チップツールと非対応アダプター** をオンにすると、それでも WinUSB を割り当てたり、報告用にチップの情報を読んだりできます（[チップ](advanced#developer-chip)を参照）。
 
 #### Bluetooth と Wi-Fi {#adapter-bluetooth-wifi}
 

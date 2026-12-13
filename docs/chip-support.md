@@ -140,7 +140,7 @@ Before writing a loader, try the captured sequence on the adapter with a **chip 
 
 ### Running a script
 
-1. In developer mode, open **Developer > Chip**.
+1. In developer mode, open **Tools > Choose tools** and turn on **Chip tools and unsupported adapters**. Then open **Tools > Chip**.
 2. Choose the adapter (on WinUSB).
 3. Type the script or open a file.
 4. Click **Run**. Each line's answer appears below.

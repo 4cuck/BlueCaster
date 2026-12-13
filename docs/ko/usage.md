@@ -316,7 +316,7 @@ BlueCaster는 한 번만 일어난 문제도 나중에 조사할 수 있도록 �
 
 #### BlueCaster가 사용할 수 없는 어댑터 {#unsupported-adapters}
 
-BlueCaster가 사용할 수 없는 어댑터(일부 MediaTek, Qualcomm 모델)는 드라이버를 그대로 둡니다. 이런 어댑터의 WinUSB 버튼과 펌웨어 버튼은 비활성화됩니다. **개발자 > 기능 > 칩 도구 및 미지원 어댑터**를 켜면 그래도 WinUSB를 할당하고, 보고용으로 칩 정보를 읽을 수 있습니다([칩](advanced#developer-chip) 참조).
+BlueCaster가 사용할 수 없는 어댑터(일부 MediaTek, Qualcomm 모델)는 드라이버를 그대로 둡니다. 이런 어댑터의 WinUSB 버튼과 펌웨어 버튼은 비활성화됩니다. **도구 > 도구 선택**에서 **칩 도구 및 미지원 어댑터**를 켜면 그래도 WinUSB를 할당하고, 보고용으로 칩 정보를 읽을 수 있습니다([칩](advanced#developer-chip) 참조).
 
 #### Bluetooth와 Wi-Fi {#adapter-bluetooth-wifi}
 

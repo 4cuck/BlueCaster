@@ -24,24 +24,26 @@ Tools for testing devices, tuning the link and checking what BlueCaster sends. M
 
 **Settings > Developer mode** takes effect without a restart. Developer mode adds:
 
-- the [Developer](#developer) screen
+- the [Developer](#developer) and **Tools** screens
 - the SBC **Frame setup** in the codec settings (see [Codec options](#developer-codec-options))
 - more details in the log
 - the **Microphone earbud** setting for LE Audio earbuds (see [Microphone earbud](#mic-earbud))
 
-The following also need their own switch on **Developer > Features**:
+The following also need their own switch:
 
-- the **Opus (PipeWire)** codec: **Opus (PipeWire) codec**
-- the **Services** tag on **Audio Devices** and its pairing keys: **Show services** and **Show pairing keys** (see [Services and Pairing Keys](#shared-pairing))
-- **Read chip info** on **Adapters**: **Chip tools and unsupported adapters** (see [Chip](#developer-chip))
+- the **Opus (PipeWire)** codec: **Opus (PipeWire) codec** on **Developer > Stream > Codec settings**
+- the **Services** tag on **Audio Devices** and its pairing keys: **Show services** and **Show pairing keys** on **Developer > Debug** (see [Services and Pairing Keys](#shared-pairing))
+- **Read chip info** on **Adapters**: **Chip tools and unsupported adapters** on **Tools > Choose tools** (see [Chip](#developer-chip))
 
 ## Developer {#developer}
 
-The **Developer** screen is for testing devices and troubleshooting. Some of its settings work only with certain devices. The screen has four tabs: **Features**, **Codecs**, **Logging** and **Debug**. Tools you turn on in **Features** appear on the **Tools** screen.
+The **Developer** screen is for testing devices and troubleshooting. Some of its settings work only with certain devices. The screen has five tabs: **Features**, **Stream**, **Adapters**, **Logging** and **Debug**.
+
+In developer mode, the menu also shows the **Tools** screen. Choose the tools it offers under **Tools > Choose tools**.
 
 ### Features {#developer-app-settings}
 
-The **Features** tab has a switch for each developer feature. A feature that is off is hidden and not used.
+The **Features** tab groups its switches under **Audio**, **Display** and **Updates**. A feature that is off is hidden and not used.
 
 | Setting | What it does | Default |
 |:--------|:-------------|:--------|
@@ -50,13 +52,14 @@ The **Features** tab has a switch for each developer feature. A feature that is 
 | **Hide the virtual audio device warning** | Removes the warning about a missing VB-Audio cable (see [Virtual cables](usage#virtual-cables)) | Off |
 | **Include Alphas in Update Checks** | Also offers alpha releases: builds between betas, for example with new chip support, released more often and tested less | On in alpha builds |
 
-The other switches turn on features this page describes: Crossfeed, Blend, Opus (PipeWire), services and pairing keys, the chip tools, and each tool on the **Tools** screen.
+The tab also has **Crossfeed** (see [Crossfeed](#crossfeed)) and **Show battery level on the tray icon** (see [Tray and Flyout](usage#tray)).
 
 ### Codec settings {#developer-codec-settings}
 
-On the **Codecs** tab, under **Codec settings**:
+On the **Stream** tab, under **Codec settings**:
 
-- Switches for finding out why a device stays silent: RTP marker bit, logging the first media packets, AAC configuration and encoder options.
+- **Opus (PipeWire) codec**: adds the **Opus (PipeWire)** card to **Codecs** (see [Opus (PipeWire)](#opus-pipewire)).
+- Switches for finding out why a device stays silent: RTP marker bit, AAC configuration and encoder options.
 - Each saved device's **Max media packet size** (see [Max Media Packet Size](#max-packet)).
 - **Use each codec's settings when the codec is auto-selected**: with Auto-select on, a codec card's **…** opens without turning Auto-select off. The codec Auto picks then connects with those settings instead of Auto's.
 - **Match the sample rate and bit depth to the PC's output**: a sample rate or bit depth set to Auto follows the format of the output device in Windows' sound settings, instead of 48 kHz.
@@ -79,7 +82,7 @@ All of these are off by default and take effect when the next stream starts. Whi
 
 ### Vendors {#developer-vendors}
 
-On the **Codecs** tab, **Vendors** sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC and low latency, OPPO for Hi-Res, vivo for LE Audio, AirPods for battery and noise control (see [Codecs](usage#codecs)).
+On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC and low latency, OPPO for Hi-Res, vivo for LE Audio, AirPods for battery and noise control (see [Codecs](usage#codecs)).
 
 - Each vendor has **Vendor protocol**:
   - **Auto** (the default): earbuds that report that vendor as their maker, whatever their name
@@ -97,19 +100,27 @@ On the **Codecs** tab, **Vendors** sets whether BlueCaster uses earbuds' own pro
 - Changes take effect when the next stream starts. While any setting is changed, a banner says so, and **Turn all off** resets them.
 - These settings are not used while developer mode is off.
 
+### Adapters {#developer-adapters}
+
+- **Blend mode for avoiding Wi-Fi channels** (see [Blend](#afh-blend)).
+- **Use firmware from the adapter's driver for Realtek chips other than RTL8761B**.
+- **Show devices that are not Bluetooth adapters**: for an adapter that is missing from the **Adapters** list.
+- **MediaTek LE Audio**: experiments for MediaTek adapters.
+
 ### Logging {#developer-logging}
 
 - How long log files are kept (default 7 days).
 - The daily size limit (default 100 MB).
 - Verbose logging that stays on: no 24-hour or 1-hour limit, and active from the moment the core starts.
 - The stream health line, every 10 seconds.
+- **Log the first packets**: writes the size, timestamp and first bytes of each packet to the log.
 - **Add marker**: writes a numbered line to the log, so you can find that moment later.
 
 Turning developer mode off restores the defaults.
 
 ### Peer Receiver Test {#developer-receiver}
 
-This tool appears on the **Tools** screen when **Developer > Features > Peer Receiver Test** is on. The tool streams to the measuring receiver on another PC, and compares what was sent with what arrived (see [Peer Receiver Test](#receiver)).
+To use this tool, turn on **Peer Receiver Test** under **Tools > Choose tools**. The tool streams to the measuring receiver on another PC, and compares what was sent with what arrived (see [Peer Receiver Test](#receiver)).
 
 ### A2DP sink {#developer-sink}
 
@@ -125,7 +136,7 @@ Plays other PCs' audio on this PC's headphones over your home network. The PCs p
 
 ### TWS {#developer-tws}
 
-This tool appears on the **Tools** screen when **Developer > Features > TWS** is on. It contains the **TWS matrix mixer** and **Earbud shift**.
+To use this tool, turn on **TWS** under **Tools > Choose tools**. It contains the **TWS matrix mixer** and **Earbud shift**.
 
 **Earbud shift** re-centres the sound on true wireless earbuds whose left and right sides play out of step over LE Audio.
 
@@ -140,7 +151,7 @@ If a shift centres the sound, please report it on GitHub with your earbuds, adap
 
 ### Chip {#developer-chip}
 
-- Appears on the **Tools** screen when **Developer > Features > Chip tools and unsupported adapters** is on.
+- To use this tool, turn on **Chip tools and unsupported adapters** under **Tools > Choose tools**.
 - Runs a chip script on an adapter with WinUSB: requests to the chip, typed in or loaded from a file.
 - The tool is for anyone adding support for a chip (see [Adding Chip Support](chip-support#chip-scripts)).
 - Lines that may change the chip run only after you click **Run them**.
@@ -153,8 +164,13 @@ With the same switch on, **Adapters** also has:
 
 ### Debug {#developer-debug}
 
-Experiments, all off by default. Under **Pairing keys and Windows**:
+Experiments, all off by default.
 
+- **Show services** (see [Services and Pairing Keys](#shared-pairing)).
+
+Under **Pairing keys and Windows**:
+
+- **Show pairing keys** (see [Pairing keys](#pairing-keys)).
 - **Also copy the LE keys to Windows when restoring the original driver**: on **Restore original driver**, writes BlueCaster's LE keys (Long Term Key, EDIV, Rand, key size, Identity Resolving Key) to Windows.
   - Only for devices whose LE keys Windows already keeps for that adapter.
   - Windows' old keys are saved in `pairing\replaced_windows_keys.json`, readable only by your Windows user.
@@ -184,7 +200,7 @@ The **Source-timed** switch is in the settings of aptX Adaptive and aptX Adaptiv
 
 ### Opus (PipeWire) {#opus-pipewire}
 
-- The **Opus (PipeWire)** card is PipeWire's Opus 05 codec, for PipeWire sinks. The card appears only with **Developer > Features > Opus (PipeWire) codec** on.
+- The **Opus (PipeWire)** card is PipeWire's Opus 05 codec, for PipeWire sinks. The card appears only with **Developer > Stream > Codec settings > Opus (PipeWire) codec** on.
 - BlueCaster uses Opus 05 only when you choose it, wherever its card is. With that switch off, Opus 05 is not used even when chosen.
 
 #### Opus 05 details {#opus-05}
@@ -287,7 +303,7 @@ If BlueCaster exits unexpectedly, the device stays muted. Unmute it in Windows.
 
 **Max media packet size** sets the upper limit for the audio data in each Bluetooth packet, from 679 to 1679 bytes. Audio devices that need a different value can each have their own.
 
-- Set it on **Developer > Codecs > Codec settings**, one field per saved device, or with `--max-packet <bytes>` in CLI mode.
+- Set it on **Developer > Stream > Codec settings**, one field per saved device, or with `--max-packet <bytes>` in CLI mode.
 - The audio device's own limit (MTU) always applies too, and BlueCaster uses the smaller of the two.
 - Changes take effect from the next connection.
 - The value stays saved, but is not used while developer mode is off. The default applies instead.
@@ -300,7 +316,7 @@ If BlueCaster exits unexpectedly, the device stays muted. Unmute it in Windows.
 
 ## Send Queue Limit {#send-queue-limit}
 
-**Developer > Codecs > Codec settings > Send queue limit** sets how long a media packet may wait in the send queue before it is dropped: 50 to 2000 ms (empty = 100 ms).
+**Developer > Stream > Codec settings > Send queue limit** sets how long a media packet may wait in the send queue before it is dropped: 50 to 2000 ms (empty = 100 ms).
 
 - The limit adds no delay itself, and on a good link no packet comes close to it. The limit does not reduce the delay on a good link (see [Latency](usage#latency)).
 - The limit matters only when the radio stalls. A shorter limit then trades a gap in the sound for less delay afterwards.
@@ -375,7 +391,7 @@ In developer mode, the device card also shows **Reported maker**: the maker that
 
 ### Blend {#afh-blend}
 
-With **Developer > Features > Blend mode for avoiding Wi-Fi channels** on, **Avoid Wi-Fi channels** also offers **Blend**, with **Mild**, **Medium** or **Strong**. Blend avoids what Auto avoids, plus Bluetooth channels where two signals point to interference:
+With **Developer > Adapters > Blend mode for avoiding Wi-Fi channels** on, **Avoid Wi-Fi channels** also offers **Blend**, with **Mild**, **Medium** or **Strong**. Blend avoids what Auto avoids, plus Bluetooth channels where two signals point to interference:
 
 - Wi-Fi networks heard within 11 MHz, counted from -90 dBm, in full at -50 dBm.
 - How often the adapter itself left the channel out of its recent channel maps.
@@ -389,7 +405,7 @@ With **Developer > Features > Blend mode for avoiding Wi-Fi channels** on, **Avo
 - The stricter the setting, the more readily a channel is avoided, and the fewer channels always stay in use.
 - At Mild or Medium, a loud network alone is not enough if the adapter keeps using the channel without trouble.
 - While Blend is active, BlueCaster scans for Wi-Fi every 2 minutes. The scan needs location access, just as **Scan** does. Without it, the adapter's map alone decides.
-- With the Features switch or developer mode off, Blend runs as Auto.
+- With the switch or developer mode off, Blend runs as Auto.
 - In `settings.json` and with `--afh`, the values are `blend-mild`, `blend-medium` and `blend-strong`.
 
 {: .warning }
@@ -434,7 +450,7 @@ The link quality view shows what BlueCaster sends. To see what actually arrives,
 
 You do not need to quit anything first: the window uses the running BlueCaster.
 
-1. Turn on **Developer > Features > Peer Receiver Test**, then open **Tools > Peer Receiver Test**.
+1. Open **Tools > Choose tools** and turn on **Peer Receiver Test**, then open **Tools > Peer Receiver Test**.
 2. Leave **Receiver** empty to find the receiver on the local network, or enter its address. **Connect** connects to its statistics.
 3. Choose the codec, its settings and the source (**Test tone** or **System audio**). If needed, set the L2CAP MTU and playout buffer the receiver offers.
 4. Click **Start**. The test checks each step, and shows what this PC sent next to what the receiver counted.
@@ -457,7 +473,7 @@ Notes:
 
 A phone or another PC streams to BlueCaster, and the audio plays on a Windows output.
 
-- Turn on **Developer > Features > A2DP sink**, then turn on **Receive audio** in **Tools > A2DP sink**.
+- Open **Tools > Choose tools** and turn on **A2DP sink**. Then turn on **Receive audio** in **Tools > A2DP sink**.
 - For 3 minutes, other devices find the PC as an audio receiver. Pair and connect from the phone. A device that paired before can connect later while the tool is on.
 - Choose the output in the tool. The default output is used otherwise.
 - The phone's volume sets the playback volume (AVRCP absolute volume).
@@ -507,7 +523,7 @@ From the command line: add `--sink-adapter <instance ID>` to `--a2dp-sink`. The 
 
 Windows audio plays on up to 3 more headphones at once, alongside the stream's own headphones (A2DP only).
 
-- Turn on **Developer > Features > More headphones**, then choose **Add** next to the saved headphones you want in **Tools > More headphones**.
+- Open **Tools > Choose tools** and turn on **More headphones**. Then choose **Add** next to the saved headphones you want in **Tools > More headphones**.
 - Added headphones connect whenever a stream is running. They reconnect automatically after being turned off or going out of range. **Remove** disconnects them.
 - **Codec.** Added headphones each use their own codec. On **Auto**, BlueCaster picks a codec with a moderate bit rate so that all streams fit on one adapter: the stream's codec if it's AAC, aptX Adaptive, aptX or SBC and the headphones support it, otherwise the first codec on that list that they support. AAC runs at 192 kbps, SBC at bitpool 35, and aptX Adaptive starts at its middle bit rate with ABR. Auto never picks aptX HD, LDAC, LHDC V5, SBC XQ or Opus for added headphones. The **Codec** list shows what Auto picked. You can choose any codec the headphones support, and BlueCaster uses it unchanged. Changing the codec reconnects the headphones.
 - If headphones on Auto keep dropping audio (at least 2% of packets for 15 seconds), BlueCaster reconnects them once at a lower bit rate: AAC at 128 kbps or SBC at bitpool 29. They keep that bit rate until the stream ends or you choose another codec.
@@ -528,7 +544,7 @@ Hear other PCs on the headphones connected to this PC. Each PC sends what it pla
 
 Pair the PCs once with a code, as you would a Bluetooth device:
 
-1. On every PC, turn on **Settings > Developer mode**, then **Developer > Features > PC audio link**.
+1. On every PC, turn on **Settings > Developer mode**. Then open **Tools > Choose tools** and turn on **PC audio link**.
 2. On the PC with the headphones, choose **Play other PCs' audio** in **Tools > PC audio link**. When Windows asks, allow BlueCaster through Windows Firewall.
 3. On that PC, select **Allow a new PC** under **Paired PCs**. A 6-digit code appears and stays valid for 2 minutes.
 4. On the sending PC, choose **Send this PC's audio**, then select **Search** under **Receiving PCs on the network**.
@@ -567,14 +583,14 @@ All PCs use port 51210 unless you change **Port**. Use the same port on every PC
 
 ## Services and Pairing Keys {#shared-pairing}
 
-With **Developer > Features > Show services** on, a saved device has a **Services** tag on **Audio Devices**.
+With **Developer > Debug > Show services** on, a saved device has a **Services** tag on **Audio Devices**.
 
 - For an LE Audio entry, the tag lists the GATT services the device had at its last connection, with no keys.
 - For a classic device, the tag opens the pairing keys (with **Show pairing keys** on) and the services list.
 
 ### Pairing keys {#pairing-keys}
 
-With **Developer > Features > Show pairing keys** on, **Pairing keys** comes first, collapsed until you click it. It is a **Name** / **Value** table like the services:
+With **Developer > Debug > Show pairing keys** on, **Pairing keys** comes first, collapsed until you click it. It is a **Name** / **Value** table like the services:
 
 | Name | Value |
 |:-----|:------|

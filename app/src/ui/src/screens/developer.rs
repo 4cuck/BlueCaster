@@ -1,16 +1,19 @@
-//! Developer (shown while developer mode is on). Features first: which
-//! experimental features developer mode shows and runs, one switch each, by
-//! group (ui_model::view::developer::feature_groups). Then Codecs, Tools
-//! (keyboards and mice, an Auracast broadcast, the earbuds' matrix mixer,
-//! the peer receiver test, the chip tools, measurements; each one turned
-//! off in Features is left out), Logging and Debug.
-//! Codecs: overrides of the codec and the media path for finding out why a sink stays
+//! Developer (shown while developer mode is on), one topic per tab.
+//! Features: experimental features that belong to no other tab, one switch
+//! each, by group (ui_model::view::developer::feature_groups). Stream: the
+//! codec and the media path's overrides for finding out why a sink stays
 //! silent (issue #87; read when the next stream is set up), each saved
-//! device's max media packet size (issue #86), when vendors' own protocols
-//! are used (issue #237: kept by vendor id, the vendors as the core lists
-//! them, so a new vendor needs only its option labels here), and how the core
-//! logs: retention, the daily size cap, verbose logging that stays on, the
-//! stream health line every interval (issue #84) and marker lines.
+//! device's max media packet size (issue #86), the LE Audio stream's
+//! experiments and when vendors' own protocols are used (issue #237: kept by
+//! vendor id, the vendors as the core lists them, so a new vendor needs only
+//! its option labels here). Adapters: the adapter's firmware and radio, the
+//! MediaTek experiments. Logging: retention, the daily size cap, verbose
+//! logging that stays on, the stream health line every interval (issue #84),
+//! the first packets' dump and marker lines. Debug: unsupported features
+//! shown, the services and pairing keys.
+//! Tools is a page of its own (keyboards and mice, an Auracast broadcast, the
+//! earbuds' matrix mixer, the peer receiver test, the chip tools,
+//! measurements, ...), with the switches that offer each tool.
 //! The search above the tabs shows the lines of every tab that match what is
 //! typed, each the same control as on its tab: every tab is drawn from its
 //! [`Section`]s, which the search filters.
@@ -30,10 +33,12 @@ use ui_model::i18n::t;
 use ui_model::profile::{audio_entries, normalize_profile, profiles_of};
 use ui_model::t;
 use ui_model::view::developer::{
-    FeatureItem, FeatureSwitch, Tool, VENDOR_MODES, all_default, commit_day_cap, commit_iso_queue, commit_keep_days,
-    commit_pad, commit_queue_wait, default_log, feature_groups, hex_text, key_count_args, le_number, no_debug,
-    no_overrides, packet_commit, packet_valid, reset_all, search_hit, search_texts, search_words, tools, value_names,
-    vendor_mode_key, vendor_of, vendor_with_mode, vendor_with_option, vendors_active, zero_empty,
+    FeatureItem, FeatureSwitch, Tool, VENDOR_MODES, adapter_debug_changed, adapter_switches, all_default,
+    commit_day_cap, commit_iso_queue, commit_keep_days, commit_pad, commit_queue_wait, default_log,
+    developer_codecs_switch, feature_groups, hex_text, key_count_args, le_debug_changed, le_number, log_changed,
+    overrides_changed, packet_commit, packet_valid, pairing_keys_switch, reset_all, search_hit, search_texts,
+    search_words, services_switch, tool_switches, tools, value_names, vendor_mode_key, vendor_of, vendor_with_mode,
+    vendor_with_option, vendors_active, zero_empty,
 };
 
 use crate::app;
@@ -56,28 +61,22 @@ use crate::ui::{self, BannerKind, ButtonKind, Choice, IconName, icon};
 enum Tab {
     /// The experimental features developer mode shows
     Features,
-    /// The codec and media path's overrides, and the vendors'
-    Codecs,
+    /// The codec and media path's overrides, LE Audio's and the vendors'
+    Stream,
+    /// The adapter's firmware, its radio and MediaTek's experiments
+    Adapter,
+    /// The Tools page: the switches that offer each tool, then the tools
     Tools,
     Logging,
     Debug,
 }
 
-/// The part of Codecs shown
+/// The part of Stream shown
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CodecPart {
+enum StreamPart {
     Overrides,
-    Vendors,
-}
-
-/// The part of Debug shown
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DebugPart {
-    Mediatek,
     LeAudio,
-    Keys,
-    /// The screens as if everything were supported
-    Ui,
+    Vendors,
 }
 
 /// A text field bound to a setting: shows the saved value, saves what is
@@ -187,19 +186,23 @@ impl Num {
 enum Place {
     /// A group of Features (its title's key)
     Features(&'static str),
-    Codecs(CodecPart),
+    Stream(StreamPart),
+    Adapter,
+    /// The switches of the Tools page
+    Tools,
     Logging,
-    /// A part of Debug
-    Debug(DebugPart),
+    Debug,
 }
 
 impl Place {
     fn tab(self) -> Tab {
         match self {
             Place::Features(_) => Tab::Features,
-            Place::Codecs(_) => Tab::Codecs,
+            Place::Stream(_) => Tab::Stream,
+            Place::Adapter => Tab::Adapter,
+            Place::Tools => Tab::Tools,
             Place::Logging => Tab::Logging,
-            Place::Debug(_) => Tab::Debug,
+            Place::Debug => Tab::Debug,
         }
     }
 }
@@ -312,12 +315,10 @@ pub struct Developer {
     tab: Tab,
     /// The Tools page of the navigation: the tools alone
     tools_page: bool,
-    codec_part: CodecPart,
-    /// The group of Features shown (its title's key)
-    feature_group: &'static str,
-    debug_part: DebugPart,
-    /// The tool chosen on Tools (another one shows while it is turned off)
-    tool: Tool,
+    stream_part: StreamPart,
+    /// What Tools shows: a tool (another one shows while it is turned off),
+    /// or None: the switches that offer the tools
+    tool: Option<Tool>,
     fields: Vec<(Num, Entity<InputState>)>,
     packets: HashMap<String, PacketField>,
     note: Entity<InputState>,
@@ -396,10 +397,8 @@ impl Developer {
             core,
             tab: Tab::Features,
             tools_page: false,
-            codec_part: CodecPart::Overrides,
-            feature_group: "ui.dev.group_audio",
-            debug_part: DebugPart::Mediatek,
-            tool: Tool::Hid,
+            stream_part: StreamPart::Overrides,
+            tool: Some(Tool::Hid),
             fields,
             packets: HashMap::new(),
             note,
@@ -425,22 +424,28 @@ impl Developer {
         if let Some(name) = crate::demo::dev_tab() {
             let tool = |t| (Tab::Tools, Some(t));
             let (tab, tool) = match name.as_str() {
-                "codecs" | "overrides" => (Tab::Codecs, None),
-                "vendors" => {
-                    this.codec_part = CodecPart::Vendors;
-                    (Tab::Codecs, None)
+                "stream" | "codecs" | "overrides" => (Tab::Stream, None),
+                "le-audio" => {
+                    this.stream_part = StreamPart::LeAudio;
+                    (Tab::Stream, None)
                 }
+                "vendors" => {
+                    this.stream_part = StreamPart::Vendors;
+                    (Tab::Stream, None)
+                }
+                "adapter" => (Tab::Adapter, None),
+                "tool-switches" => (Tab::Tools, Some(None)),
                 "logging" => (Tab::Logging, None),
                 "debug" => (Tab::Debug, None),
-                "tools" | "hid" => tool(Tool::Hid),
-                "receiver" => tool(Tool::Receiver),
-                "auracast" => tool(Tool::Auracast),
-                "tws" => tool(Tool::Tws),
-                "chip" => tool(Tool::Chip),
-                "measure" => tool(Tool::Measure),
-                "sink" => tool(Tool::Sink),
-                "more-headphones" => tool(Tool::MoreHeadphones),
-                "pc-link" => tool(Tool::PcLink),
+                "tools" | "hid" => tool(Some(Tool::Hid)),
+                "receiver" => tool(Some(Tool::Receiver)),
+                "auracast" => tool(Some(Tool::Auracast)),
+                "tws" => tool(Some(Tool::Tws)),
+                "chip" => tool(Some(Tool::Chip)),
+                "measure" => tool(Some(Tool::Measure)),
+                "sink" => tool(Some(Tool::Sink)),
+                "more-headphones" => tool(Some(Tool::MoreHeadphones)),
+                "pc-link" => tool(Some(Tool::PcLink)),
                 _ => (Tab::Features, None),
             };
             if let Some(t) = tool {
@@ -500,17 +505,19 @@ impl Developer {
         cx.notify();
     }
 
-    fn select_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows a tool, or None: the switches that offer the tools
+    fn select_tool(&mut self, tool: Option<Tool>, window: &mut Window, cx: &mut Context<Self>) {
         self.tool = tool;
         self.sync_tool(window, cx);
         cx.notify();
     }
 
-    /// The tool shown: the one chosen while Features has it on, else the
-    /// first one; none while Features has none on
+    /// The tool shown: the one chosen while it is offered, else the first
+    /// one; None: the switches, chosen or while no tool is offered
     fn shown_tool(&self, cx: &App) -> Option<Tool> {
+        let chosen = self.tool?;
         let offered = self.settings(cx).map(|s| tools(&s)).unwrap_or_default();
-        if offered.contains(&self.tool) { Some(self.tool) } else { offered.first().copied() }
+        if offered.contains(&chosen) { Some(chosen) } else { offered.first().copied() }
     }
 
     /// A tool's part lives while it is shown
@@ -549,9 +556,12 @@ impl Developer {
     fn sections(snap: &Snapshot) -> Vec<Section> {
         let mut all = feature_sections();
         all.extend(override_sections(snap));
+        all.push(le_section());
         all.extend(vendor_sections(snap));
+        all.extend(adapter_sections());
         all.extend(logging_sections());
         all.extend(debug_sections());
+        all.push(tool_section());
         all
     }
 
@@ -653,19 +663,8 @@ impl Developer {
                 app::save_settings(reset_all, cx);
                 app::core(cx).update(cx, |core, cx| core.set_assume_supported(false, cx));
             });
-        let all = feature_groups();
-        let shown = all.iter().find(|g| g.title == self.feature_group).map_or("ui.dev.group_audio", |g| g.title);
-        let pick = ui::segmented(
-            "dev-feature-group",
-            &shown,
-            all.iter().map(|g| Choice::new(g.title, t(g.title))).collect(),
-            cx.listener(|this, g: &&'static str, _, cx| {
-                this.feature_group = g;
-                cx.notify();
-            }),
-        );
-        // The group's title is on the picker: its card has no heading
-        let groups = self.cards(Place::Features(shown), false, snap, cx);
+        let groups: Vec<Div> =
+            feature_groups().iter().flat_map(|g| self.cards(Place::Features(g.title), true, snap, cx)).collect();
         tab_panel()
             .child(
                 div()
@@ -675,14 +674,13 @@ impl Developer {
                     .child(div().flex_1().min_w_0().child(ui::hint(t("ui.dev.features_hint"), cx)))
                     .child(div().flex_none().child(reset)),
             )
-            .child(div().flex().child(pick))
             .children(groups)
     }
 
     // ---- Tools ----
 
-    fn tools_tab(&self, s: &CoreSettings, cx: &mut Context<Self>) -> Div {
-        let Some(shown) = self.shown_tool(cx) else { return tab_panel() };
+    fn tools_tab(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Div {
+        let shown = self.shown_tool(cx);
         let label = |tool: Tool| match tool {
             Tool::Hid => t("ui.dev.peripherals_tab"),
             Tool::Auracast => t("ui.dev.auracast"),
@@ -694,13 +692,22 @@ impl Developer {
             Tool::MoreHeadphones => t("ui.dev.multi"),
             Tool::PcLink => t("ui.dev.pc_link"),
         };
-        let choices = tools(s).into_iter().map(|tool| Choice::new(tool, label(tool))).collect();
+        // The tools offered, then the switches that offer them
+        let mut choices: Vec<Choice<Option<Tool>>> =
+            tools(&snap.settings).into_iter().map(|tool| Choice::new(Some(tool), label(tool))).collect();
+        choices.push(Choice::new(None, t("ui.dev.tools_choose")).icon(IconName::Settings));
         let pick = ui::segmented(
             "dev-tool",
             &shown,
             choices,
-            cx.listener(|this, tool: &Tool, window, cx| this.select_tool(*tool, window, cx)),
+            cx.listener(|this, tool: &Option<Tool>, window, cx| this.select_tool(*tool, window, cx)),
         );
+        let Some(shown) = shown else {
+            return tab_panel()
+                .child(div().flex().child(pick))
+                .child(ui::hint(t("ui.dev.features_hint"), cx))
+                .children(self.cards(Place::Tools, false, snap, cx));
+        };
         let part: AnyElement = match shown {
             // Peripherals: BlueCaster's own keyboards and mice, then Windows'
             // (sharing)
@@ -725,25 +732,29 @@ impl Developer {
         tab_panel().child(div().flex().child(pick)).child(part)
     }
 
-    // ---- Codecs ----
+    // ---- Stream ----
 
-    fn codecs_tab(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Div {
+    fn stream_tab(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Div {
         let parts = vec![
-            Choice::new(CodecPart::Overrides, t("ui.dev.codec_settings")),
-            Choice::new(CodecPart::Vendors, t("ui.dev.vendors")),
+            Choice::new(StreamPart::Overrides, t("ui.dev.codec_settings")),
+            Choice::new(StreamPart::LeAudio, t("ui.dev.le_section")),
+            Choice::new(StreamPart::Vendors, t("ui.dev.vendors")),
         ];
         let pick = ui::segmented(
-            "dev-codec-part",
-            &self.codec_part,
+            "dev-stream-part",
+            &self.stream_part,
             parts,
-            cx.listener(|this, part: &CodecPart, _, cx| {
-                this.codec_part = *part;
+            cx.listener(|this, part: &StreamPart, _, cx| {
+                this.stream_part = *part;
                 cx.notify();
             }),
         );
-        let part = match self.codec_part {
-            CodecPart::Overrides => self.overrides_tab(snap, cx),
-            CodecPart::Vendors => self.vendors_tab(snap, cx),
+        let part = match self.stream_part {
+            StreamPart::Overrides => self.overrides_tab(snap, cx),
+            StreamPart::LeAudio => tab_panel()
+                .child(intro_banner(le_debug_changed(&snap.settings.dev_debug), "ui.dev.le_section_hint", cx))
+                .children(self.cards(Place::Stream(StreamPart::LeAudio), true, snap, cx)),
+            StreamPart::Vendors => self.vendors_tab(snap, cx),
         };
         tab_panel().child(div().flex().child(pick)).child(part)
     }
@@ -751,12 +762,24 @@ impl Developer {
     // ---- Codec settings ----
 
     fn overrides_tab(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Div {
-        let active = snap.settings.dev_overrides != no_overrides();
+        let active = overrides_changed(&snap.settings.dev_overrides);
         tab_panel()
             .child(intro_banner(active, "ui.dev.intro", cx))
             // One codec's own overrides are in its settings on Codecs
             .child(ui::hint(t("ui.dev.codec_own_hint"), cx))
-            .children(self.cards(Place::Codecs(CodecPart::Overrides), true, snap, cx))
+            .children(self.cards(Place::Stream(StreamPart::Overrides), true, snap, cx))
+    }
+
+    // ---- Adapters ----
+
+    fn adapter_tab(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Div {
+        let active = adapter_debug_changed(&snap.settings.dev_debug);
+        tab_panel().child(intro_banner(active, "ui.dev.debug_intro", cx)).children(self.cards(
+            Place::Adapter,
+            true,
+            snap,
+            cx,
+        ))
     }
 
     /// A field bound to a setting, its label and hint on the left
@@ -880,7 +903,7 @@ impl Developer {
         let active = vendors_active(&snap.settings.dev_vendors);
         tab_panel()
             .child(intro_banner(active, "ui.dev.vendors_intro", cx))
-            .children(self.cards(Place::Codecs(CodecPart::Vendors), true, snap, cx))
+            .children(self.cards(Place::Stream(StreamPart::Vendors), true, snap, cx))
             .child(
                 div().flex().child(
                     ui::button("dev-vendors-reset", t("ui.dev.reset"), ButtonKind::Default)
@@ -895,7 +918,7 @@ impl Developer {
 
     /// The files' actions at their heading: open the folder, reset
     fn log_actions(snap: &Snapshot) -> AnyElement {
-        let changed = snap.settings.dev_log != default_log();
+        let changed = log_changed(&snap.settings);
         let log_dir = snap.log_dir.clone();
         ui::inline()
             // None while the core runs as a service: its log folder is protected
@@ -911,7 +934,15 @@ impl Developer {
                 ui::button("dev-log-reset", t("ui.dev.log_reset"), ButtonKind::Default)
                     .icon(icon(IconName::ArrowReset))
                     .disabled(!changed)
-                    .on_click(|_, _, cx| app::save_settings(|s| s.dev_log = default_log(), cx)),
+                    .on_click(|_, _, cx| {
+                        app::save_settings(
+                            |s| {
+                                s.dev_log = default_log();
+                                s.dev_overrides.packet_dump = false;
+                            },
+                            cx,
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -989,27 +1020,7 @@ impl Developer {
     // ---- Debug ----
 
     fn debug_tab(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Div {
-        let active = snap.settings.dev_debug != no_debug();
-        let parts = vec![
-            Choice::new(DebugPart::Mediatek, t("ui.dev.mtk_section")),
-            Choice::new(DebugPart::LeAudio, t("ui.dev.le_section")),
-            Choice::new(DebugPart::Keys, t("ui.dev.keys_section")),
-            Choice::new(DebugPart::Ui, t("ui.dev.ui_section")),
-        ];
-        let pick = ui::segmented(
-            "dev-debug-part",
-            &self.debug_part,
-            parts,
-            cx.listener(|this, part: &DebugPart, _, cx| {
-                this.debug_part = *part;
-                cx.notify();
-            }),
-        );
-        // The adapter experiments' note is not about the screens
-        tab_panel()
-            .when(self.debug_part != DebugPart::Ui, |d| d.child(intro_banner(active, "ui.dev.debug_intro", cx)))
-            .child(div().flex().child(pick))
-            .children(self.cards(Place::Debug(self.debug_part), true, snap, cx))
+        tab_panel().children(self.cards(Place::Debug, true, snap, cx))
     }
 
     /// The adapters the comparison can be run for, and the one chosen
@@ -1121,7 +1132,7 @@ fn tab_panel() -> Div {
     div().flex().flex_col().gap(theme::S4)
 }
 
-/// A group of Features: its small heading, then its switches
+/// A card without a heading: its switches
 fn feature_group(rows: impl Iterator<Item = Div>, cx: &App) -> Div {
     // The first line without its top border, as other cards
     ui::card(cx).children(rows.enumerate().map(|(i, r)| if i == 0 { ui::first_row(r) } else { r }))
@@ -1140,7 +1151,8 @@ fn intro_banner(active: bool, intro: &str, cx: &App) -> gpui_kit::Stateful<Div> 
 fn tab_name(tab: Tab) -> String {
     match tab {
         Tab::Features => t("ui.dev.features"),
-        Tab::Codecs => t("ui.nav.codecs"),
+        Tab::Stream => t("ui.dev.stream"),
+        Tab::Adapter => t("ui.nav.adapter"),
         Tab::Tools => t("ui.dev.tools"),
         Tab::Logging => t("ui.dev.logging"),
         Tab::Debug => t("ui.dev.debug"),
@@ -1216,7 +1228,7 @@ fn vendor_option_line(value: &BTreeMap<String, VendorOverride>, id: &str, option
     )
 }
 
-/// Features: a card per group, its title on the picker
+/// Features: a card per group under its heading
 fn feature_sections() -> Vec<Section> {
     feature_groups()
         .into_iter()
@@ -1227,16 +1239,17 @@ fn feature_sections() -> Vec<Section> {
         .collect()
 }
 
-/// Codecs > Codec settings: the codec and the media path's overrides, the
-/// saved devices' packet sizes
+/// Stream > Codec settings: the codec of developer mode, the codec and the
+/// media path's overrides, the saved devices' packet sizes
 fn override_sections(snap: &Snapshot) -> Vec<Section> {
-    let place = Place::Codecs(CodecPart::Overrides);
+    let place = Place::Stream(StreamPart::Overrides);
     let mut out = vec![
         Section::keyed(
             "codecs",
             place,
             "ui.nav.codecs",
             vec![
+                Row::Switch(developer_codecs_switch(), enabled),
                 switch(
                     "dev-auto-codec-settings",
                     "ui.dev.auto_codec_settings",
@@ -1271,13 +1284,6 @@ fn override_sections(snap: &Snapshot) -> Vec<Section> {
                     None,
                     |s| s.dev_overrides.rtp_marker,
                     |s, v| s.dev_overrides.rtp_marker = v,
-                ),
-                switch(
-                    "dev-packet-dump",
-                    "ui.dev.packet_dump",
-                    Some("ui.dev.packet_dump_hint"),
-                    |s| s.dev_overrides.packet_dump,
-                    |s, v| s.dev_overrides.packet_dump = v,
                 ),
                 num(Num::QueueWait, "ui.dev.queue_wait", Some("ui.dev.queue_wait_hint")),
                 num(Num::ControllerMedia, "ui.dev.controller_media_max", Some("ui.dev.controller_media_max_hint")),
@@ -1338,7 +1344,7 @@ fn override_sections(snap: &Snapshot) -> Vec<Section> {
     out
 }
 
-/// Codecs > Vendors: a card per vendor as the core lists them, headed by
+/// Stream > Vendors: a card per vendor as the core lists them, headed by
 /// its name
 fn vendor_sections(snap: &Snapshot) -> Vec<Section> {
     snap.vendors
@@ -1348,7 +1354,7 @@ fn vendor_sections(snap: &Snapshot) -> Vec<Section> {
             rows.extend(v.options.iter().map(|o| Row::VendorOption(v.id.clone(), o.clone())));
             Section {
                 id: "vendor",
-                place: Place::Codecs(CodecPart::Vendors),
+                place: Place::Stream(StreamPart::Vendors),
                 title: Some(v.name.clone().into()),
                 title_texts: vec![v.name.clone()],
                 hint: None,
@@ -1361,7 +1367,8 @@ fn vendor_sections(snap: &Snapshot) -> Vec<Section> {
 /// The id of Logging's files section, which has actions at its heading
 const LOG_FILES: &str = "log-files";
 
-/// Logging: the files, the detail and marker lines
+/// Logging: the files, the detail (the first packets' dump too) and marker
+/// lines
 fn logging_sections() -> Vec<Section> {
     vec![
         Section::keyed(
@@ -1400,19 +1407,91 @@ fn logging_sections() -> Vec<Section> {
                     |s| s.dev_log.capture_private,
                     |s, v| s.dev_log.capture_private = v,
                 ),
+                // Kept with the codec's overrides, but a log's
+                switch(
+                    "dev-packet-dump",
+                    "ui.dev.packet_dump",
+                    Some("ui.dev.packet_dump_hint"),
+                    |s| s.dev_overrides.packet_dump,
+                    |s, v| s.dev_overrides.packet_dump = v,
+                ),
             ],
         ),
         Section::keyed("log-mark", Place::Logging, "ui.dev.mark", vec![Row::Mark]),
     ]
 }
 
-/// Debug: MediaTek, LE Audio, the pairing keys and the screens
-fn debug_sections() -> Vec<Section> {
-    let part = Place::Debug;
+/// Stream > LE Audio: the CIG's latency, RTN and packing, the jitter
+/// buffer, where the retry without the microphone runs. Empty fields keep
+/// what BlueCaster plans.
+fn le_section() -> Section {
+    Section::keyed(
+        "le",
+        Place::Stream(StreamPart::LeAudio),
+        "ui.dev.le_section",
+        vec![
+            num(Num::LeLatencyCToP, "ui.dev.le_latency_c_to_p", None),
+            num(Num::LeLatencyPToC, "ui.dev.le_latency_p_to_c", None),
+            num(Num::LeRtnCToP, "ui.dev.le_rtn_c_to_p", None),
+            num(Num::LeRtnPToC, "ui.dev.le_rtn_p_to_c", None),
+            switch(
+                "dev-le-interleaved",
+                "ui.dev.le_interleaved",
+                None,
+                |s| s.dev_debug.le_interleaved,
+                |s, v| s.dev_debug.le_interleaved = v,
+            ),
+            num(Num::LeBufferMargin, "ui.dev.le_buffer_margin", Some("ui.dev.le_buffer_margin_hint")),
+            num(Num::LeSendLead, "ui.dev.le_send_lead", None),
+            switch(
+                "dev-le-buffer-trim",
+                "ui.dev.le_buffer_trim",
+                None,
+                |s| s.dev_debug.le_buffer_trim,
+                |s, v| s.dev_debug.le_buffer_trim = v,
+            ),
+            // On unless turned off: saved as le_realign_off
+            switch(
+                "dev-le-realign",
+                "ui.dev.le_realign",
+                None,
+                |s| !s.dev_debug.le_realign_off,
+                |s, v| s.dev_debug.le_realign_off = !v,
+            ),
+            Row::Switch(
+                FeatureSwitch {
+                    id: "lc3-fast-realign",
+                    label: "ui.codecs.fast_realign",
+                    hint: Some("ui.codecs.fast_realign_hint"),
+                    get: |s| s.le_fast_realign,
+                    set: |s, v| s.le_fast_realign = v,
+                },
+                |s| s.dev_debug.le_realign_off,
+            ),
+            switch(
+                "dev-le-mic-retry",
+                "ui.dev.le_mic_retry_same_link",
+                None,
+                |s| s.dev_debug.le_mic_retry_same_link,
+                |s, v| s.dev_debug.le_mic_retry_same_link = v,
+            ),
+        ],
+    )
+}
+
+/// Adapters: the firmware, the radio and which devices count as adapters,
+/// then MediaTek's experiments
+fn adapter_sections() -> Vec<Section> {
     vec![
         Section::keyed(
+            "bluetooth",
+            Place::Adapter,
+            "ui.dev.group_bluetooth",
+            adapter_switches().into_iter().map(|f| Row::Switch(f, enabled)).collect(),
+        ),
+        Section::keyed(
             "mtk",
-            part(DebugPart::Mediatek),
+            Place::Adapter,
             "ui.dev.mtk_section",
             vec![
                 switch(
@@ -1440,67 +1519,27 @@ fn debug_sections() -> Vec<Section> {
                 num(Num::MtkQueue, "ui.dev.mtk_iso_queue", None),
             ],
         ),
-        // LE Audio stream experiments: the CIG's latency, RTN and packing,
-        // the microphone preset, where the retry without the microphone
-        // runs. Empty fields keep what BlueCaster plans.
-        Section::keyed(
-            "le",
-            part(DebugPart::LeAudio),
-            "ui.dev.le_section",
-            vec![
-                num(Num::LeLatencyCToP, "ui.dev.le_latency_c_to_p", None),
-                num(Num::LeLatencyPToC, "ui.dev.le_latency_p_to_c", None),
-                num(Num::LeRtnCToP, "ui.dev.le_rtn_c_to_p", None),
-                num(Num::LeRtnPToC, "ui.dev.le_rtn_p_to_c", None),
-                switch(
-                    "dev-le-interleaved",
-                    "ui.dev.le_interleaved",
-                    None,
-                    |s| s.dev_debug.le_interleaved,
-                    |s, v| s.dev_debug.le_interleaved = v,
-                ),
-                num(Num::LeBufferMargin, "ui.dev.le_buffer_margin", Some("ui.dev.le_buffer_margin_hint")),
-                num(Num::LeSendLead, "ui.dev.le_send_lead", None),
-                switch(
-                    "dev-le-buffer-trim",
-                    "ui.dev.le_buffer_trim",
-                    None,
-                    |s| s.dev_debug.le_buffer_trim,
-                    |s, v| s.dev_debug.le_buffer_trim = v,
-                ),
-                // On unless turned off: saved as le_realign_off
-                switch(
-                    "dev-le-realign",
-                    "ui.dev.le_realign",
-                    None,
-                    |s| !s.dev_debug.le_realign_off,
-                    |s, v| s.dev_debug.le_realign_off = !v,
-                ),
-                Row::Switch(
-                    FeatureSwitch {
-                        id: "lc3-fast-realign",
-                        label: "ui.codecs.fast_realign",
-                        hint: Some("ui.codecs.fast_realign_hint"),
-                        get: |s| s.le_fast_realign,
-                        set: |s, v| s.le_fast_realign = v,
-                    },
-                    |s| s.dev_debug.le_realign_off,
-                ),
-                switch(
-                    "dev-le-mic-retry",
-                    "ui.dev.le_mic_retry_same_link",
-                    None,
-                    |s| s.dev_debug.le_mic_retry_same_link,
-                    |s, v| s.dev_debug.le_mic_retry_same_link = v,
-                ),
-            ],
-        )
-        .hint(t("ui.dev.le_section_hint")),
+    ]
+}
+
+/// Debug: services, the pairing keys, then the screens as if everything
+/// were supported
+fn debug_sections() -> Vec<Section> {
+    vec![
+        Section {
+            id: "debug",
+            place: Place::Debug,
+            title: None,
+            title_texts: Vec::new(),
+            hint: None,
+            rows: vec![Row::Switch(services_switch(), enabled)],
+        },
         Section::keyed(
             "keys",
-            part(DebugPart::Keys),
+            Place::Debug,
             "ui.dev.keys_section",
             vec![
+                Row::Switch(pairing_keys_switch(), enabled),
                 switch(
                     "dev-le-keys-to-windows",
                     "ui.dev.le_keys_to_windows",
@@ -1511,17 +1550,30 @@ fn debug_sections() -> Vec<Section> {
                 Row::KeysCompare,
             ],
         ),
-        Section::keyed("ui", part(DebugPart::Ui), "ui.dev.ui_section", vec![Row::AssumeSupported]),
+        Section::keyed("ui", Place::Debug, "ui.dev.ui_section", vec![Row::AssumeSupported]),
     ]
+}
+
+/// Tools: the switches that offer each tool, a card without a heading
+/// there, under its own in the search's results
+fn tool_section() -> Section {
+    Section {
+        id: "tools",
+        place: Place::Tools,
+        title: Some(t("ui.dev.tools_choose").into()),
+        title_texts: search_texts("ui.dev.tools_choose").into(),
+        hint: None,
+        rows: tool_switches().into_iter().map(|f| Row::Switch(f, enabled)).collect(),
+    }
 }
 
 impl Render for Developer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(snap) = self.core.read(cx).snap().cloned() else { return div().into_any_element() };
-        // A tool turned off in Features while it was shown: the first one
+        // A tool turned off while it was shown: the first one
         self.sync_tool(window, cx);
         if self.tools_page {
-            return ui::page("tools", t("ui.dev.tools")).child(self.tools_tab(&snap.settings, cx)).into_any_element();
+            return ui::page("tools", t("ui.dev.tools")).child(self.tools_tab(&snap, cx)).into_any_element();
         }
         let search = div().max_w(px(360.)).child(
             Input::new(&self.search)
@@ -1535,13 +1587,14 @@ impl Render for Developer {
         if !words.is_empty() {
             return page.child(self.results(&words, &snap, cx)).into_any_element();
         }
-        let tabs = [Tab::Features, Tab::Codecs, Tab::Logging, Tab::Debug];
-        let icons = [IconName::Settings, IconName::Wrench, IconName::Record, IconName::Layer];
+        let tabs = [Tab::Features, Tab::Stream, Tab::Adapter, Tab::Logging, Tab::Debug];
+        let icons = [IconName::Settings, IconName::Pulse, IconName::Bluetooth, IconName::Record, IconName::Layer];
         let tabs = tabs.into_iter().zip(icons).map(|(tab, i)| Choice::new(tab, tab_name(tab)).icon(i)).collect();
         let panel: AnyElement = match self.tab {
             Tab::Features => self.features_tab(&snap, cx).into_any_element(),
-            Tab::Codecs => self.codecs_tab(&snap, cx).into_any_element(),
-            Tab::Tools => self.tools_tab(&snap.settings, cx).into_any_element(),
+            Tab::Stream => self.stream_tab(&snap, cx).into_any_element(),
+            Tab::Adapter => self.adapter_tab(&snap, cx).into_any_element(),
+            Tab::Tools => self.tools_tab(&snap, cx).into_any_element(),
             Tab::Logging => self.logging_tab(&snap, cx).into_any_element(),
             Tab::Debug => self.debug_tab(&snap, cx).into_any_element(),
         };
@@ -1559,7 +1612,7 @@ impl Render for Developer {
 #[cfg(test)]
 mod interaction_tests;
 
-/// Developer > Features > Peripherals: on after the confirmation of
+/// Tools > Choose tools > Peripherals: on after the confirmation of
 /// keyboards and mice; off at once, through the question of keyboards and
 /// mice while they are on (they go off with it)
 fn peripherals_switch(on: bool, window: &mut Window, cx: &mut App) {

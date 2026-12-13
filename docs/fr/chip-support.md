@@ -141,7 +141,7 @@ Avant d'écrire un chargeur, essayez la séquence capturée sur l'adaptateur à 
 
 ### Exécuter un script
 
-1. En mode développeur, ouvrez **Développeur > Puce**.
+1. En mode développeur, ouvrez **Outils > Choisir les outils** et activez **Outils de la puce et adaptateurs non pris en charge**. Ouvrez ensuite **Outils > Puce**.
 2. Choisissez l'adaptateur (sous WinUSB).
 3. Saisissez le script ou ouvrez un fichier.
 4. Cliquez sur **Exécuter**. La réponse à chaque ligne s'affiche en dessous.
