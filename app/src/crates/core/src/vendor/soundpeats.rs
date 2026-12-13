@@ -19,7 +19,14 @@
 //!
 //! - 0x0309 reads the firmware string, `<model>_<yyyymmdd>_V<x.y.z>`;
 //! - 0x0338 reads LDAC (00 off, 01 on), 0x0339 writes it;
-//! - 0x0314 reads multipoint (00 off, 01 on). It is never written.
+//! - 0x0314 reads multipoint (00 off, 01 on). It is never written: only
+//!   the write that turns it on is known, so multipoint is not offered;
+//! - 0x0310 reads the noise mode (00 off, 01 noise cancelling, 02
+//!   transparency), 0x0311 writes it ([`CONTROL`]);
+//! - 0x0306, 0x0307 and 0x0323 read the left, right and case battery in
+//!   percent (the case's: the last level the buds got from it);
+//! - under vendor 0x001D, the chip maker's (Qualcomm's) commands, framed as
+//!   in [`super::moondrop`]: the feature list, and the equalizer (below).
 //!
 //! Turning multipoint on turns LDAC off. What turning LDAC on does to
 //! multipoint is not known, and multipoint is never written back: so LDAC is
@@ -32,16 +39,55 @@
 //! reads with exactly a status of 0 and a value of 00 or 01, each answer with
 //! the top bit set.
 //!
+//! Noise control reads the firmware string first, the same way. Off, noise
+//! cancelling and transparency are offered once the noise mode reads as one
+//! of them; a mode whose write is answered with a status other than 0 is
+//! dropped. A mode is written once and never again, even without an answer
+//! (a repeated write plays the earbuds' voice prompt again): the earbuds
+//! answer it with the new mode under the read's command, else it is read
+//! back. No notice of a change made on the earbuds is known, so the mode is
+//! read again every 30 seconds, the batteries every 5 minutes.
+//!
+//! The equalizer is that of the earbuds' Qualcomm chip, its music
+//! processing feature (5), offered when the chip's feature list holds it
+//! (earbuds that do not answer the list get no equalizer). Only the user bands are
+//! offered: the earbuds name none of their presets. The presets are read
+//! (the user bands are id 0x3F), then the one in force, the band count and
+//! the bands with their frequencies, Qs, filter types and gains (1/60 dB),
+//! in the layout [`super::moondrop`] reads. A change writes only the gains
+//! (command 6: first band, last band, a gain each), after choosing the user
+//! bands as the preset in force when another one is: the bands play only
+//! while chosen. The earbuds apply it a moment after answering, so the
+//! bands are read back after a pause; the write is never sent again. Their
+//! gains show while they are the preset in force. Notices of feature 5 are
+//! asked for, and one makes the bands read again. SoundPEATS' app has a
+//! second equalizer of its own, written band by band and never read; it is
+//! not used, as its band frequencies are not known.
+//!
+//! While another app controls the earbuds, the mode and batteries are taken
+//! from the earbuds' answers to that app's reads, and the mode from their
+//! answer to its write too, which carries the new mode. Multipoint is shown
+//! from their answers to that app's multipoint reads, the user bands from
+//! their answers to its equalizer reads. Nothing is taken until the earbuds
+//! answered that app's firmware read with a string of
+//! SoundPEATS' shape: before it, the earbuds may be another maker's.
+//!
 //! No Device ID record or service of SoundPEATS' own is known: only developer
 //! mode's "Always" uses the protocol. Not tried with real earbuds yet
 //! ([`super::Vendor::untested`]); the LDAC write was never seen on the wire.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
+use ipc::{BudBattery, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
+use super::control::{Control, Out, Protocol};
+use super::moondrop::{
+    self as gaia, Curve, EQ_COUNT, EQ_CURVE_READ, EQ_CURVE_WRITE, EQ_PRESETS, EQ_SELECT, EQ_SELECTED, MUSIC, USER_SET,
+};
 use super::{Asked, CodecSwitch};
 
 /// The serial port service
@@ -59,6 +105,11 @@ const FIRMWARE_READ: u16 = 0x0309;
 const LDAC_READ: u16 = 0x0338;
 const LDAC_WRITE: u16 = 0x0339;
 const MULTIPOINT_READ: u16 = 0x0314;
+const NOISE_READ: u16 = 0x0310;
+const NOISE_WRITE: u16 = 0x0311;
+const LEFT_READ: u16 = 0x0306;
+const RIGHT_READ: u16 = 0x0307;
+const CASE_READ: u16 = 0x0323;
 
 const OFF: u8 = 0x00;
 const ON: u8 = 0x01;
@@ -81,6 +132,24 @@ enum Request {
     LdacRead,
     MultipointRead,
     Ldac(bool),
+    NoiseRead,
+    /// A noise mode's value
+    Noise(u8),
+    LeftRead,
+    RightRead,
+    CaseRead,
+    /// A request of the chip maker's (Qualcomm's) commands under vendor
+    /// 0x001D: feature, command, payload
+    Gaia(u8, u8, GaiaArg),
+}
+
+/// A GAIA request's payload
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GaiaArg {
+    None,
+    Byte(u8),
+    /// All bands, this many: the first and the last
+    Bands(u8),
 }
 
 impl Request {
@@ -90,13 +159,27 @@ impl Request {
             Request::LdacRead => LDAC_READ,
             Request::MultipointRead => MULTIPOINT_READ,
             Request::Ldac(_) => LDAC_WRITE,
+            Request::NoiseRead => NOISE_READ,
+            Request::Noise(_) => NOISE_WRITE,
+            Request::LeftRead => LEFT_READ,
+            Request::RightRead => RIGHT_READ,
+            Request::CaseRead => CASE_READ,
+            Request::Gaia(feature, command, _) => gaia::word(feature, gaia::COMMAND, command),
         }
     }
 
     fn packet(self) -> Vec<u8> {
+        if let Request::Gaia(feature, command, arg) = self {
+            return match arg {
+                GaiaArg::None => gaia::packet(feature, command, &[]),
+                GaiaArg::Byte(b) => gaia::packet(feature, command, &[b]),
+                GaiaArg::Bands(n) => gaia::packet(feature, command, &[0, n.saturating_sub(1)]),
+            };
+        }
         let payload: &[u8] = match self {
             Request::Ldac(true) => &[ON],
             Request::Ldac(false) => &[OFF],
+            Request::Noise(value) => &[value],
             _ => &[],
         };
         let mut p = vec![START, VERSION, 0x00, payload.len() as u8];
@@ -104,6 +187,11 @@ impl Request {
         p.extend(self.command().to_be_bytes());
         p.extend(payload);
         p
+    }
+
+    /// A read: the only kind ever sent again
+    fn is_read(self) -> bool {
+        !matches!(self, Request::Ldac(_) | Request::Noise(_) | Request::Gaia(gaia::BASIC, NOTICES, _))
     }
 }
 
@@ -436,6 +524,526 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     }
 }
 
+/// Noise control and batteries while a stream runs ([`super::Vendor::control`])
+pub const CONTROL: Control = Control { places, protocol };
+
+fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+    PLACES.to_vec()
+}
+
+fn protocol(_: &[super::Place]) -> Box<dyn Protocol> {
+    Box::new(Noise::default())
+}
+
+/// How long the answer to a read is waited for while a stream runs
+const READ_WAIT: Duration = Duration::from_millis(1500);
+/// How often such a read is sent when no answer comes
+const CONTROL_READ_TRIES: u8 = 3;
+/// From a write to its read-back, unless the earbuds answered with the mode
+const READ_BACK: Duration = Duration::from_millis(1500);
+/// Between reads of the noise mode (no notice of a change is known)
+const REFRESH: Duration = Duration::from_secs(30);
+/// Batteries are read every this many refreshes
+const BATTERY_EVERY: u32 = 10;
+
+/// Vendor 0x001D: the chip maker's commands (GAIA v3)
+const GAIA_VENDOR: u16 = 0x001D;
+/// The basic feature's command that asks for a feature's notices
+const NOTICES: u8 = 7;
+/// Pages of the feature list read at most
+const MAX_PAGES: u8 = 8;
+/// User bands taken at most
+const MAX_BANDS: u8 = 10;
+/// The user bands' range offered, tenths of a dB (Qualcomm's own app's)
+const EQ_LIMIT: i16 = 120;
+
+const NOISE_OFF: u8 = 0x00;
+const NOISE_ANC: u8 = 0x01;
+const NOISE_TRANSPARENCY: u8 = 0x02;
+
+fn noise_mode(value: u8) -> Option<NoiseMode> {
+    match value {
+        NOISE_OFF => Some(NoiseMode::Off),
+        NOISE_ANC => Some(NoiseMode::NoiseCancellation),
+        NOISE_TRANSPARENCY => Some(NoiseMode::Transparency),
+        _ => None,
+    }
+}
+
+fn noise_value(mode: NoiseMode) -> Option<u8> {
+    match mode {
+        NoiseMode::Off => Some(NOISE_OFF),
+        NoiseMode::NoiseCancellation => Some(NOISE_ANC),
+        NoiseMode::Transparency => Some(NOISE_TRANSPARENCY),
+        NoiseMode::Adaptive => None,
+    }
+}
+
+/// A battery level: exactly one byte, 0..=100
+fn battery(r: &Reply) -> Option<BudBattery> {
+    match r {
+        Reply::Done(v) => match *v.as_slice() {
+            [percent] if percent <= 100 => Some(BudBattery { percent, charging: false }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Where noise control's protocol is
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Phase {
+    /// The earbuds settle after the channel opened
+    #[default]
+    Settling,
+    /// The firmware string is read
+    Identifying,
+    /// SoundPEATS' earbuds: reads and writes
+    Ready,
+    /// Not SoundPEATS' earbuds, or no answer: nothing more is sent
+    Stopped,
+}
+
+/// Noise control's state on one channel
+#[derive(Default)]
+struct Noise {
+    packets: Packets,
+    phase: Phase,
+    /// Reads still to send, one at a time
+    reads: VecDeque<Request>,
+    /// The read sent: when, and how often
+    pending: Option<(Request, Instant, u8)>,
+    /// The noise mode once read as one of its values: noise control is
+    /// offered
+    offered: bool,
+    mode: Option<NoiseMode>,
+    refused: Vec<NoiseMode>,
+    /// The mode written last, until the earbuds report it
+    asked: Option<NoiseMode>,
+    /// The settling's end, then a write's read-back
+    wake: Option<Instant>,
+    refresh: Option<Instant>,
+    refreshes: u32,
+    left: Option<BudBattery>,
+    right: Option<BudBattery>,
+    case: Option<BudBattery>,
+    /// Multipoint as another app's read found it (never read or shown
+    /// while a stream runs: it cannot be offered)
+    multipoint: Option<bool>,
+    /// The chip maker's feature list as read so far, and its pages
+    features: Vec<u8>,
+    pages: u8,
+    /// The list holds the equalizer (feature 5)
+    music: bool,
+    /// The preset list holds the user bands' id
+    user_set: bool,
+    /// The preset in force, by id
+    selected: Option<u8>,
+    /// The user band count, and the bands as last read
+    count: Option<u8>,
+    curve: Option<Curve>,
+    /// The gains written (1/60 dB), until read back
+    eq_asked: Option<Vec<i16>>,
+    eq_back: Option<Instant>,
+    /// Another app's traffic is watched: answers are taken without a read
+    /// of ours
+    watching: bool,
+}
+
+impl Noise {
+    fn queue(&mut self, r: Request) {
+        if self.phase != Phase::Stopped && self.pending.is_none_or(|(p, ..)| p != r) && !self.reads.contains(&r) {
+            self.reads.push_back(r);
+        }
+    }
+
+    /// Sends the next read unless one is waiting for its answer
+    fn pump(&mut self, now: Instant, out: &mut Out) {
+        if self.pending.is_none()
+            && let Some(r) = self.reads.pop_front()
+        {
+            out.send(r.packet());
+            self.pending = Some((r, now, 1));
+        }
+    }
+
+    fn read_batteries(&mut self) {
+        for r in [Request::LeftRead, Request::RightRead, Request::CaseRead] {
+            self.queue(r);
+        }
+    }
+
+    fn stop(&mut self, why: &str) {
+        tracing::info!("SoundPEATS: {why}, no noise control");
+        self.phase = Phase::Stopped;
+        self.reads.clear();
+        self.pending = None;
+        self.wake = None;
+        self.refresh = None;
+    }
+
+    fn modes(&self) -> Vec<NoiseMode> {
+        if !self.offered {
+            return Vec::new();
+        }
+        let mut modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];
+        modes.retain(|m| !self.refused.contains(m));
+        modes
+    }
+
+    fn show(&self, out: &mut Out) {
+        let modes = self.modes();
+        out.status.noise = if modes.is_empty() { None } else { self.mode };
+        out.status.noise_modes = modes;
+        out.status.left = self.left;
+        out.status.right = self.right;
+        out.status.case = self.case;
+        out.status.eq = self.eq_status();
+    }
+
+    /// The user bands with their own frequencies, once read and the preset
+    /// list holds them; their gains while they are in force. No presets:
+    /// the earbuds name none.
+    fn eq_status(&self) -> Option<EqStatus> {
+        let curve = self.curve.as_ref().filter(|_| self.music && self.user_set)?;
+        Some(EqStatus {
+            presets: Vec::new(),
+            preset: None,
+            bands: curve.eq_bands(-EQ_LIMIT, EQ_LIMIT),
+            gains: if self.selected == Some(USER_SET) { curve.tenths() } else { Vec::new() },
+        })
+    }
+
+    fn read_eq(&mut self) {
+        self.queue(Request::Gaia(MUSIC, EQ_SELECTED, GaiaArg::None));
+        if let Some(n) = self.count.filter(|_| self.curve.is_some()) {
+            self.queue(Request::Gaia(MUSIC, EQ_CURVE_READ, GaiaArg::Bands(n)));
+        }
+    }
+
+    /// A packet of the chip maker's commands
+    fn take_gaia(&mut self, p: &Packet) {
+        let (feature, kind, command) = ((p.command >> 9) as u8, ((p.command >> 7) & 3) as u8, (p.command & 0x7F) as u8);
+        // Some firmware answers without the answer bit
+        let ours = kind != gaia::NOTICE
+            && self.pending.is_some_and(|(q, ..)| matches!(q, Request::Gaia(f, c, _) if f == feature && c == command));
+        if ours {
+            self.pending = None;
+        }
+        match kind {
+            gaia::NOTICE => {
+                if feature == MUSIC && self.music && !self.watching {
+                    // Changed on the earbuds, or by our write
+                    self.read_eq();
+                }
+                return;
+            }
+            gaia::ERROR => {
+                tracing::info!("SoundPEATS: feature {feature} command {command} refused ({:02X?})", p.payload.first());
+                return;
+            }
+            _ => {}
+        }
+        let answer = ours || (self.watching && kind == gaia::ANSWER);
+        let payload = &p.payload[..];
+        match (feature, command) {
+            (gaia::BASIC, gaia::FEATURES_FIRST | gaia::FEATURES_NEXT) if answer => {
+                let Some((more, page)) = gaia::feature_page(payload) else {
+                    tracing::info!("SoundPEATS: the chip's feature list is not in the expected form");
+                    return;
+                };
+                if command == gaia::FEATURES_FIRST {
+                    self.features.clear();
+                    self.pages = 0;
+                }
+                self.features.extend(page);
+                self.pages += 1;
+                if more && self.pages < MAX_PAGES {
+                    self.queue(Request::Gaia(gaia::BASIC, gaia::FEATURES_NEXT, GaiaArg::None));
+                    return;
+                }
+                tracing::info!("SoundPEATS: chip features {:?}", self.features);
+                self.music = self.features.contains(&MUSIC);
+                if self.music {
+                    self.queue(Request::Gaia(gaia::BASIC, NOTICES, GaiaArg::Byte(MUSIC)));
+                    self.queue(Request::Gaia(MUSIC, EQ_PRESETS, GaiaArg::None));
+                    self.queue(Request::Gaia(MUSIC, EQ_SELECTED, GaiaArg::None));
+                    self.queue(Request::Gaia(MUSIC, EQ_COUNT, GaiaArg::None));
+                } else {
+                    self.curve = None;
+                }
+            }
+            _ if feature != MUSIC || !self.music => {}
+            (_, EQ_PRESETS) if answer => match payload.split_first() {
+                Some((&count, ids)) if usize::from(count) == ids.len() => {
+                    tracing::info!("SoundPEATS: equalizer presets {ids:?}");
+                    self.user_set = ids.contains(&USER_SET);
+                }
+                _ => tracing::info!("SoundPEATS: the presets answered {} bytes", payload.len()),
+            },
+            // The answer to a choice carries the preset chosen
+            (_, EQ_SELECTED | EQ_SELECT) if answer || command == EQ_SELECT => {
+                if let &[id] = payload {
+                    if self.selected != Some(id) {
+                        tracing::info!("SoundPEATS: equalizer preset {id}");
+                    }
+                    self.selected = Some(id);
+                }
+            }
+            (_, EQ_COUNT) if answer => match *payload {
+                [n] if (1..=MAX_BANDS).contains(&n) => {
+                    self.count = Some(n);
+                    self.queue(Request::Gaia(MUSIC, EQ_CURVE_READ, GaiaArg::Bands(n)));
+                }
+                _ => tracing::info!("SoundPEATS: user bands {payload:02X?}, no equalizer"),
+            },
+            (_, EQ_CURVE_READ) if answer => self.curve_read(payload),
+            _ => {}
+        }
+    }
+
+    fn curve_read(&mut self, payload: &[u8]) {
+        let Some(curve) = self.count.and_then(|n| Curve::parse(payload, n)) else {
+            tracing::info!("SoundPEATS: the user bands are not in the expected form ({} bytes)", payload.len());
+            return;
+        };
+        if self.curve.is_none() {
+            tracing::info!("SoundPEATS: equalizer found ({} bands)", curve.bands.len());
+        }
+        if let Some(asked) = self.eq_asked.take() {
+            if curve.bands.iter().map(|b| b.gain).eq(asked) {
+                tracing::info!("SoundPEATS: user bands written");
+            } else {
+                // Never written again: a repeated write may have effects
+                tracing::warn!("SoundPEATS: the user bands did not take the write");
+            }
+        }
+        self.curve = Some(curve);
+    }
+
+    fn take(&mut self, p: &Packet, now: Instant) {
+        if p.vendor == GAIA_VENDOR {
+            if self.phase == Phase::Ready {
+                self.take_gaia(p);
+            }
+            return;
+        }
+        const COMMANDS: [u16; 7] =
+            [FIRMWARE_READ, NOISE_READ, NOISE_WRITE, LEFT_READ, RIGHT_READ, CASE_READ, MULTIPOINT_READ];
+        let Some((command, r)) = COMMANDS.iter().find_map(|&c| reply(p, c).map(|r| (c, r))) else { return };
+        if self.pending.is_some_and(|(q, ..)| q.command() == command) {
+            self.pending = None;
+        }
+        match self.phase {
+            Phase::Identifying if command == FIRMWARE_READ => {
+                let model = match &r {
+                    Reply::Done(f) => model_code(f).map(str::to_owned),
+                    _ => None,
+                };
+                let Some(model) = model else {
+                    self.stop("the firmware string is not in SoundPEATS' format");
+                    return;
+                };
+                tracing::info!("SoundPEATS: model code {model}");
+                self.phase = Phase::Ready;
+                self.queue(Request::NoiseRead);
+                self.read_batteries();
+                // Whether the chip maker's equalizer is there
+                self.queue(Request::Gaia(gaia::BASIC, gaia::FEATURES_FIRST, GaiaArg::None));
+                self.refresh = Some(now + REFRESH);
+            }
+            Phase::Ready => self.take_ready(command, &r),
+            _ => {}
+        }
+    }
+
+    fn take_ready(&mut self, command: u16, r: &Reply) {
+        match command {
+            // The answer to a read, and to a write too
+            NOISE_READ => {
+                let mode = match r {
+                    Reply::Done(v) => match *v.as_slice() {
+                        [value] => noise_mode(value),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match mode {
+                    Some(mode) => {
+                        if !self.offered {
+                            tracing::info!("SoundPEATS: noise control found");
+                        }
+                        if self.mode != Some(mode) {
+                            tracing::info!("SoundPEATS: noise mode {mode:?}");
+                        }
+                        self.offered = true;
+                        self.mode = Some(mode);
+                        if self.asked == Some(mode) {
+                            // Confirmed: no read-back
+                            self.asked = None;
+                            self.wake = None;
+                        }
+                    }
+                    None => tracing::info!("SoundPEATS: the noise mode answered {r:?}"),
+                }
+            }
+            NOISE_WRITE => {
+                if let Reply::Refused(status) = r {
+                    tracing::warn!("SoundPEATS: the earbuds refused {:?} (status {status:#04X})", self.asked);
+                    if let Some(m) = self.asked.take() {
+                        self.refused.push(m);
+                    }
+                    self.wake = None;
+                }
+            }
+            LEFT_READ => self.left = battery(r),
+            RIGHT_READ => self.right = battery(r),
+            CASE_READ => self.case = battery(r),
+            MULTIPOINT_READ => {
+                if let Some(on) = switch_value(r) {
+                    self.multipoint = Some(on);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Protocol for Noise {
+    fn name(&self) -> &'static str {
+        "SoundPEATS"
+    }
+
+    /// Nothing at once: the earbuds answer nothing right after the open
+    fn start(&mut self, out: &mut Out) {
+        self.wake = Some(Instant::now() + OPEN_SETTLE);
+        self.show(out);
+    }
+
+    fn received(&mut self, data: &[u8], out: &mut Out) {
+        let now = Instant::now();
+        for p in self.packets.feed(data) {
+            self.take(&p, now);
+        }
+        self.pump(now, out);
+        self.show(out);
+    }
+
+    fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
+        if self.phase != Phase::Ready || !self.modes().contains(&mode) {
+            return;
+        }
+        let Some(value) = noise_value(mode) else { return };
+        if self.mode == Some(mode) {
+            tracing::info!("SoundPEATS: {mode:?} in force already");
+            return;
+        }
+        // Sent once, never again
+        out.send(Request::Noise(value).packet());
+        self.asked = Some(mode);
+        self.wake = Some(Instant::now() + READ_BACK);
+    }
+
+    /// Writes the user bands' gains (the earbuds keep their frequencies),
+    /// once, and reads them back. They play only while chosen as the preset
+    /// in force, so that choice is written first when another preset is.
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        let Some(curve) = self.curve.as_ref() else { return };
+        if self.phase != Phase::Ready || !self.user_set || curve.bands.len() != gains.len() {
+            return;
+        }
+        let wire: Vec<i16> = gains.iter().map(|&t| t.saturating_mul(6)).collect();
+        let mut payload = vec![curve.first, curve.last];
+        for g in &wire {
+            payload.extend(g.to_be_bytes());
+        }
+        if self.selected != Some(USER_SET) {
+            out.send(gaia::packet(MUSIC, EQ_SELECT, &[USER_SET]));
+        }
+        out.send(gaia::packet(MUSIC, EQ_CURVE_WRITE, &payload));
+        self.eq_asked = Some(wire);
+        // The earbuds take a moment to apply it
+        self.eq_back = Some(Instant::now() + READ_BACK);
+    }
+
+    /// Only the earbuds' answers tell anything; the app's requests do not
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        self.watching = true;
+        let now = Instant::now();
+        for p in self.packets.feed(data) {
+            if self.phase == Phase::Settling {
+                self.phase = Phase::Identifying;
+            }
+            self.take(&p, now);
+        }
+        // Nothing is ever sent: the reads queued on the way stay unsent
+        self.reads.clear();
+        self.pending = None;
+        self.refresh = None;
+        out.status.noise = if self.offered { self.mode } else { None };
+        out.status.left = self.left;
+        out.status.right = self.right;
+        out.status.case = self.case;
+        out.status.multipoint = self.multipoint;
+        out.status.eq = self.eq_status();
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.wake, self.eq_back, self.refresh]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn timer(&mut self, now: Instant, out: &mut Out) {
+        if let Some((r, at, tries)) = self.pending
+            && at + READ_WAIT <= now
+        {
+            if r.is_read() && tries < CONTROL_READ_TRIES {
+                out.send(r.packet());
+                self.pending = Some((r, now, tries + 1));
+            } else if self.phase == Phase::Identifying {
+                self.stop("no answer to the firmware read");
+            } else {
+                tracing::info!("SoundPEATS: no answer to {:#06X}", r.command());
+                self.pending = None;
+            }
+        }
+        if self.wake.is_some_and(|t| t <= now) {
+            self.wake = None;
+            match self.phase {
+                Phase::Settling => {
+                    self.phase = Phase::Identifying;
+                    self.queue(Request::FirmwareRead);
+                }
+                // The write's read-back
+                Phase::Ready => self.queue(Request::NoiseRead),
+                _ => {}
+            }
+        }
+        if self.eq_back.is_some_and(|t| t <= now) {
+            self.eq_back = None;
+            self.read_eq();
+        }
+        if self.phase == Phase::Ready && self.refresh.is_some_and(|t| t <= now) {
+            self.refresh = Some(now + REFRESH);
+            self.refreshes += 1;
+            self.queue(Request::NoiseRead);
+            if self.curve.is_some() {
+                self.queue(Request::Gaia(MUSIC, EQ_SELECTED, GaiaArg::None));
+            }
+            if self.refreshes.is_multiple_of(BATTERY_EVERY) {
+                self.read_batteries();
+            }
+        }
+        self.pump(now, out);
+        self.show(out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,12 +1087,29 @@ mod tests {
             Request::MultipointRead,
             Request::Ldac(true),
             Request::Ldac(false),
+            Request::NoiseRead,
+            Request::Noise(NOISE_ANC),
+            Request::LeftRead,
+            Request::RightRead,
+            Request::CaseRead,
+        ];
+        let commands = [
+            FIRMWARE_READ,
+            LDAC_READ,
+            MULTIPOINT_READ,
+            LDAC_WRITE,
+            NOISE_READ,
+            NOISE_WRITE,
+            LEFT_READ,
+            RIGHT_READ,
+            CASE_READ,
         ];
         for r in all {
             let p = r.packet();
             assert_eq!(&p[4..6], [0x00, 0x0A], "{r:?}");
             let command = u16::from_be_bytes([p[6], p[7]]);
-            assert!([FIRMWARE_READ, LDAC_READ, MULTIPOINT_READ, LDAC_WRITE].contains(&command), "{r:?}");
+            assert!(commands.contains(&command), "{r:?}");
+            assert_eq!(r.is_read(), p[3] == 0, "{r:?}");
         }
     }
 
@@ -585,5 +1210,423 @@ mod tests {
         for v in [1, 0x08, 0x100, u32::MAX] {
             assert!(!valid_before(v), "{v:#X}");
         }
+    }
+
+    use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+
+    #[test]
+    fn noise_and_battery_packets() {
+        // As sent on the wire to real earbuds
+        assert_eq!(Request::NoiseRead.packet(), hex("FF 04 00 00 00 0A 03 10"));
+        assert_eq!(Request::Noise(NOISE_ANC).packet(), hex("FF 04 00 01 00 0A 03 11 01"));
+        assert_eq!(Request::LeftRead.packet(), hex("FF 04 00 00 00 0A 03 06"));
+        assert_eq!(Request::RightRead.packet(), hex("FF 04 00 00 00 0A 03 07"));
+        assert_eq!(Request::CaseRead.packet(), hex("FF 04 00 00 00 0A 03 23"));
+        // Captured answers
+        let r = reply(&one(&hex("FF 03 00 02 00 0A 83 06 00 64")), LEFT_READ).unwrap();
+        assert_eq!(battery(&r), Some(BudBattery { percent: 100, charging: false }));
+        let r = reply(&one(&hex("FF 03 00 02 00 0A 83 23 00 5F")), CASE_READ).unwrap();
+        assert_eq!(battery(&r).map(|b| b.percent), Some(95));
+        let r = reply(&one(&hex("FF 03 00 02 00 0A 83 06 00 65")), LEFT_READ).unwrap();
+        assert_eq!(battery(&r), None);
+        assert_eq!(noise_value(NoiseMode::Adaptive), None);
+    }
+
+    /// A protocol past its first reads: SoundPEATS' earbuds in `mode`
+    fn started(mode: &str) -> (Noise, Out) {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        // Nothing until the earbuds settled
+        assert!(out.take_sent().is_empty());
+        let t = n.deadline().unwrap();
+        n.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        n.received(&firmware_answer("S5_20250605_V0.4.9"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+        n.received(&hex(mode), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 06")]);
+        // The right one in pieces
+        n.received(&hex("FF 03 00 02 00 0A 83 06 00 64"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 07")]);
+        for b in hex("FF 03 00 02 00 0A 83 07 00 50") {
+            n.received(&[b], &mut out);
+        }
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 23")]);
+        n.received(&hex("FF 03 00 02 00 0A 83 23 00 5F"), &mut out);
+        // The chip's feature list: no equalizer
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 00 01")]);
+        n.received(&hex("FF 03 00 05 00 1D 01 01 00 00 01 08 01"), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.eq, None);
+        (n, out)
+    }
+
+    #[test]
+    fn mode_written_once_and_confirmed() {
+        let (mut n, mut out) = started("FF 03 00 02 00 0A 83 10 00 02");
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert_eq!(out.status.left.map(|b| b.percent), Some(100));
+        assert_eq!(out.status.right.map(|b| b.percent), Some(80));
+        assert_eq!(out.status.case.map(|b| b.percent), Some(95));
+        n.set_noise(Anc, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 11 01")]);
+        assert_eq!(out.status.noise, Some(Transparency));
+        // As captured: the new mode under the read's command
+        n.received(&hex("FF 03 00 02 00 0A 83 10 00 01"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        // Confirmed: no read-back due, only the next refresh
+        assert_eq!(n.deadline(), n.refresh);
+        n.set_noise(Anc, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn an_unanswered_write_is_read_back_never_sent_again() {
+        let (mut n, mut out) = started("FF 03 00 02 00 0A 83 10 00 00");
+        assert_eq!(out.status.noise, Some(Off));
+        n.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 11 02")]);
+        let t = n.deadline().unwrap();
+        n.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+        // The read is sent again; the write never
+        let t = n.deadline().unwrap();
+        n.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 10 00 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn a_refused_mode_is_dropped() {
+        let (mut n, mut out) = started("FF 03 00 02 00 0A 83 10 00 01");
+        n.set_noise(Transparency, &mut out);
+        out.take_sent();
+        n.received(&hex("FF 03 00 01 00 0A 83 11 01"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc]);
+        assert_eq!(out.status.noise, Some(Anc));
+        n.set_noise(Transparency, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn mode_read_again_batteries_less_often() {
+        let (mut n, mut out) = started("FF 03 00 02 00 0A 83 10 00 01");
+        let mut t = n.refresh.unwrap();
+        for i in 1..=BATTERY_EVERY {
+            n.timer(t, &mut out);
+            assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+            // A press on the earbuds
+            n.received(&hex("FF 03 00 02 00 0A 83 10 00 00"), &mut out);
+            let more = out.take_sent();
+            assert_eq!(more.len(), usize::from(i == BATTERY_EVERY), "{i}");
+            t += REFRESH;
+        }
+        assert_eq!(out.status.noise, Some(Off));
+    }
+
+    #[test]
+    fn other_earbuds_get_nothing() {
+        // A firmware string not of SoundPEATS' shape
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        n.timer(n.deadline().unwrap(), &mut out);
+        out.take_sent();
+        n.received(&hex("FF 04 00 05 00 0A 83 09 00 41 42 43 44"), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(n.deadline(), None);
+        assert!(out.status.noise_modes.is_empty());
+        // No answer at all: three firmware reads, then nothing
+        let mut n = Noise::default();
+        n.start(&mut out);
+        let mut sent = 0;
+        while let Some(t) = n.deadline() {
+            n.timer(t, &mut out);
+            sent += out.take_sent().len();
+        }
+        assert_eq!(sent, 3);
+        // A noise mode refused: no noise control, batteries still read
+        let (_, out) = started("FF 03 00 01 00 0A 83 10 01");
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.left.map(|b| b.percent), Some(100));
+    }
+
+    #[test]
+    fn another_apps_traffic_shows_mode_and_batteries() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        let mut see = |n: &mut Noise, from_earbuds: bool, bytes: &[u8]| {
+            n.observe(bytes, from_earbuds, &mut out);
+            assert!(out.take_sent().is_empty());
+            assert!(out.status.noise_modes.is_empty());
+            (out.status.noise, out.status.left.map(|b| b.percent), out.status.case.map(|b| b.percent))
+        };
+        // Answers before the firmware string: taken for nothing
+        assert_eq!(see(&mut n, true, &hex("FF 03 00 02 00 0A 83 10 00 02")), (None, None, None));
+        // The app's reads in one piece; the answers in pieces between them
+        see(&mut n, false, &hex("FF 04 00 00 00 0A 03 09 FF 04 00 00 00 0A 03 10 FF 04 00 00 00 0A 03 06"));
+        let firmware = firmware_answer("S5_20250605_V0.4.9");
+        see(&mut n, true, &firmware[..7]);
+        see(&mut n, false, &hex("FF 04 00 00"));
+        see(&mut n, true, &firmware[7..]);
+        see(&mut n, false, &hex("00 0A 03 23"));
+        let mut answers = hex("FF 03 00 02 00 0A 83 10 00 02");
+        answers.extend(hex("FF 03 00 02 00 0A 83 06 00 64 FF 03 00 02 00 0A 83 23"));
+        assert_eq!(see(&mut n, true, &answers), (Some(Transparency), Some(100), None));
+        assert_eq!(see(&mut n, true, &hex("00 5F")), (Some(Transparency), Some(100), Some(95)));
+        // The app's write alone: no change; the earbuds' answer carries the mode
+        assert_eq!(see(&mut n, false, &hex("FF 04 00 01 00 0A 03 11 01")).0, Some(Transparency));
+        assert_eq!(see(&mut n, true, &hex("FF 03 00 02 00 0A 83 10 00 01")).0, Some(Anc));
+        // A change made on the earbuds, seen at the app's next read
+        assert_eq!(see(&mut n, true, &hex("FF 03 00 02 00 0A 83 10 00 00")).0, Some(Off));
+        // A refused write, a refused read, a value not known, garbage: no change
+        for bytes in [
+            "FF 03 00 01 00 0A 83 11 01",
+            "FF 03 00 01 00 0A 83 10 01",
+            "FF 03 00 02 00 0A 83 10 00 07",
+            "FF 03 00 02 00 0A 03 10 00 02",
+            "FF 03 00 02 00 1D 83 10 00 02",
+            "41 54 0D 0A FF FF 05 00",
+        ] {
+            assert_eq!(see(&mut n, true, &hex(bytes)), (Some(Off), Some(100), Some(95)), "{bytes}");
+        }
+        assert_eq!(n.deadline(), None);
+    }
+
+    #[test]
+    fn another_apps_multipoint_reads_show_multipoint() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        // Before the firmware string: not taken
+        n.observe(&hex("FF 03 00 02 00 0A 83 14 00 01"), true, &mut out);
+        assert_eq!(out.status.multipoint, None);
+        n.observe(&firmware_answer("S5_20250605_V0.4.9"), true, &mut out);
+        // The app's read alone tells nothing; the captured answer: off
+        n.observe(&hex("FF 04 00 00 00 0A 03 14"), false, &mut out);
+        assert_eq!(out.status.multipoint, None);
+        n.observe(&hex("FF 03 00 02 00 0A 83 14 00 00"), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        // The app's write (no answer known), then its read-back: on
+        n.observe(&hex("FF 04 00 01 00 0A 03 15 01"), false, &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        n.observe(&hex("FF 03 00 02 00 0A 83 14 00 01"), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        // Refused, a value not known, the write's command: no change
+        for bytes in ["FF 03 00 01 00 0A 83 14 01", "FF 03 00 02 00 0A 83 14 00 02", "FF 03 00 02 00 0A 83 15 00 00"] {
+            n.observe(&hex(bytes), true, &mut out);
+            assert_eq!(out.status.multipoint, Some(true), "{bytes}");
+        }
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn multipoint_not_offered_while_streaming() {
+        let (mut n, mut out) = started("FF 03 00 02 00 0A 83 10 00 01");
+        // Even an answer to a multipoint read nobody sent
+        n.received(&hex("FF 03 00 02 00 0A 83 14 00 01"), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        n.set_multipoint(false, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn another_apps_traffic_with_other_earbuds() {
+        // Another maker's firmware string: nothing taken after it
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.observe(&hex("FF 04 00 05 00 0A 83 09 00 41 42 43 44"), true, &mut out);
+        n.observe(&hex("FF 03 00 02 00 0A 83 10 00 01 FF 03 00 02 00 0A 83 06 00 64"), true, &mut out);
+        assert_eq!(out.status, ipc::BudsStatus::default());
+        // No firmware read seen: nothing either
+        let mut n = Noise::default();
+        n.observe(&hex("FF 04 00 00 00 0A 03 10"), false, &mut out);
+        n.observe(&hex("FF 03 00 02 00 0A 83 10 00 01"), true, &mut out);
+        assert_eq!(out.status, ipc::BudsStatus::default());
+        for b in 0..=255u8 {
+            n.observe(&[0xFF, b, 0x00, b], b % 2 == 0, &mut out);
+        }
+        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert!(out.take_sent().is_empty());
+    }
+
+    /// The user bands of an earbud with Qualcomm's chip: 120 Hz +3 dB, 500,
+    /// 1500, 5000 and 12000 Hz at 0, Q 0.7, parametric
+    const BANDS: &str = "00 04 00 78 0B 33 0D 00 B4 01 F4 0B 33 0D 00 00 05 DC 0B 33 0D 00 00 13 88 0B 33 0D 00 00 2E E0 0B 33 0D 00 00";
+
+    /// An answer under vendor 0x001D: the music feature's `command`
+    fn music_answer(command: u8, payload: &str) -> Vec<u8> {
+        let payload = hex(payload);
+        let mut p = vec![0xFF, 0x03, 0x00, payload.len() as u8, 0x00, 0x1D, 0x0B, command];
+        p.extend(payload);
+        p
+    }
+
+    #[test]
+    fn equalizer_packets() {
+        let g = |f, c, a| Request::Gaia(f, c, a).packet();
+        assert_eq!(g(gaia::BASIC, gaia::FEATURES_FIRST, GaiaArg::None), hex("FF 04 00 00 00 1D 00 01"));
+        assert_eq!(g(gaia::BASIC, NOTICES, GaiaArg::Byte(MUSIC)), hex("FF 04 00 01 00 1D 00 07 05"));
+        assert_eq!(g(MUSIC, EQ_PRESETS, GaiaArg::None), hex("FF 04 00 00 00 1D 0A 01"));
+        assert_eq!(g(MUSIC, EQ_SELECTED, GaiaArg::None), hex("FF 04 00 00 00 1D 0A 02"));
+        assert_eq!(g(MUSIC, EQ_COUNT, GaiaArg::None), hex("FF 04 00 00 00 1D 0A 04"));
+        assert_eq!(g(MUSIC, EQ_CURVE_READ, GaiaArg::Bands(5)), hex("FF 04 00 02 00 1D 0A 05 00 04"));
+        assert!(Request::Gaia(MUSIC, EQ_COUNT, GaiaArg::None).is_read());
+        assert!(!Request::Gaia(gaia::BASIC, NOTICES, GaiaArg::Byte(MUSIC)).is_read());
+    }
+
+    /// A run up to the user bands read: `count` bands `bands`, preset
+    /// `selected` in force
+    fn with_eq(count: &str, bands: &str, selected: &str) -> (Noise, Out) {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        n.timer(n.deadline().unwrap(), &mut out);
+        n.received(&firmware_answer("S27_20250101_V0.2.5"), &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 10 00 00"), &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 06 00 64"), &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 07 00 64"), &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 23 00 64"), &mut out);
+        assert_eq!(out.take_sent().last(), Some(&hex("FF 04 00 00 00 1D 00 01")));
+        n.received(&hex("FF 03 00 07 00 1D 01 01 00 00 01 05 01 0D 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 1D 00 07 05")]);
+        n.received(&hex("FF 03 00 00 00 1D 01 07"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 01")]);
+        n.received(&music_answer(1, "08 00 01 02 03 06 08 09 3F"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 02")]);
+        n.received(&music_answer(2, selected), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 04")]);
+        n.received(&music_answer(4, count), &mut out);
+        assert_eq!(out.take_sent().len(), 1);
+        assert_eq!(out.status.eq, None);
+        n.received(&music_answer(5, bands), &mut out);
+        assert!(out.take_sent().is_empty());
+        (n, out)
+    }
+
+    #[test]
+    fn user_band_gains_written_once_and_read_back() {
+        let (mut n, mut out) = with_eq("05", BANDS, "01");
+        let eq = out.status.eq.clone().unwrap();
+        assert!(eq.presets.is_empty());
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [120, 500, 1500, 5000, 12000]);
+        assert_eq!(eq.bands[1], ipc::EqBand { hz: 500, min: -120, max: 120, step: 1 });
+        // Another preset in force
+        assert!(eq.gains.is_empty());
+        n.set_eq_gains(&[30, 0, 0, 0, -60], &mut out);
+        assert_eq!(
+            out.take_sent(),
+            [hex("FF 04 00 01 00 1D 0A 03 3F"), hex("FF 04 00 0C 00 1D 0A 06 00 04 00 B4 00 00 00 00 00 00 FE 98"),]
+        );
+        // The choice answered: the bands read before show
+        n.received(&music_answer(3, "3F"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, 0]);
+        // Read back after a pause
+        n.received(&music_answer(6, ""), &mut out);
+        assert!(out.take_sent().is_empty());
+        n.timer(n.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 02")]);
+        n.received(&music_answer(2, "3F"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 02 00 1D 0A 05 00 04")]);
+        n.received(&music_answer(5, &BANDS.replace("2E E0 0B 33 0D 00 00", "2E E0 0B 33 0D FE 98")), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, -60]);
+        // In force already: only the gains; one that did not take is never
+        // written again
+        n.set_eq_gains(&[0; 5], &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 0C 00 1D 0A 06 00 04 00 00 00 00 00 00 00 00 00 00")]);
+        n.timer(n.deadline().unwrap(), &mut out);
+        n.received(&music_answer(2, "3F"), &mut out);
+        out.take_sent();
+        n.received(&music_answer(5, BANDS), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, 0]);
+        assert_eq!(n.eq_asked, None);
+        // Not one gain per band
+        n.set_eq_gains(&[0; 4], &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn one_band_as_the_earbuds_take_it() {
+        let (mut n, mut out) = with_eq("01", "00 00 00 78 0B 33 0D 00 00", "3F");
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [0]);
+        n.set_eq_gains(&[30], &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 04 00 1D 0A 06 00 00 00 B4")]);
+        // A notice: read again
+        n.received(&hex("FF 03 00 01 00 1D 0A 81 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 0A 02")]);
+        n.received(&music_answer(2, "01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 02 00 1D 0A 05 00 00")]);
+        // Answered without the answer bit
+        n.received(&hex("FF 03 00 09 00 1D 0A 05 00 00 00 78 0B 33 0D 00 B4"), &mut out);
+        let eq = out.status.eq.unwrap();
+        assert!(eq.gains.is_empty());
+        assert_eq!(n.curve.as_ref().unwrap().tenths(), [30]);
+    }
+
+    #[test]
+    fn no_equalizer_without_feature_5_or_the_user_bands() {
+        // The list without feature 5: covered by `started`. No user bands in
+        // the presets, a layout not known, a refused count
+        for (presets, count, bands) in [
+            ("07 00 01 02 03 06 08 09", "05", BANDS),
+            ("08 00 01 02 03 06 08 09 3F", "05", "00 04 00 00"),
+            ("08 00 01 02 03 06 08 09 3F", "00", BANDS),
+        ] {
+            let mut n = Noise::default();
+            let mut out = Out::default();
+            n.phase = Phase::Ready;
+            n.pending = Some((Request::Gaia(gaia::BASIC, gaia::FEATURES_FIRST, GaiaArg::None), Instant::now(), 1));
+            n.received(&hex("FF 03 00 03 00 1D 01 01 00 05 01"), &mut out);
+            n.received(&hex("FF 03 00 00 00 1D 01 07"), &mut out);
+            n.received(&music_answer(1, presets), &mut out);
+            n.received(&music_answer(2, "3F"), &mut out);
+            n.received(&music_answer(4, count), &mut out);
+            n.received(&music_answer(5, bands), &mut out);
+            out.take_sent();
+            assert_eq!(out.status.eq, None, "{presets} {count}");
+            n.set_eq_gains(&[0; 5], &mut out);
+            assert!(out.take_sent().is_empty());
+        }
+        // Answers no read asked for are not taken
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.phase = Phase::Ready;
+        n.received(&hex("FF 03 00 03 00 1D 01 01 00 05 01"), &mut out);
+        assert!(!n.music);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn another_apps_equalizer_reads_show_the_user_bands() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        let traffic = [
+            hex("FF 03 00 07 00 1D 01 01 00 00 01 05 01 0D 01"),
+            music_answer(1, "08 00 01 02 03 06 08 09 3F"),
+            music_answer(4, "05"),
+            music_answer(5, BANDS),
+            music_answer(2, "3F"),
+        ];
+        // Before SoundPEATS' firmware string: nothing
+        for t in &traffic {
+            n.observe(t, true, &mut out);
+        }
+        assert_eq!(out.status.eq, None);
+        n.observe(&firmware_answer("S27_20250101_V0.2.5"), true, &mut out);
+        for t in &traffic {
+            n.observe(t, true, &mut out);
+        }
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, 0]);
+        // The app's own write: nothing; a notice: no read of ours
+        n.observe(&hex("FF 04 00 0C 00 1D 0A 06 00 04 00 00 00 00 00 00 00 00 00 00"), false, &mut out);
+        n.observe(&hex("FF 03 00 01 00 1D 0A 81 01"), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, 0]);
+        assert!(out.take_sent().is_empty());
     }
 }

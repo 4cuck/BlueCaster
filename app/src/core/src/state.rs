@@ -5240,17 +5240,11 @@ impl CoreState {
                 Ok(_) => tracing::info!("shortcut key {name}: microphone muted or unmuted"),
                 Err(e) => tracing::info!("shortcut key {name}: {}", e.code),
             },
-            HotkeyAction::NoiseCycle => match self.service.cycle_noise_control() {
-                Some(mode) => tracing::info!("shortcut key {name}: {mode:?}"),
-                None => tracing::info!("shortcut key {name}: no earbuds with noise control"),
-            },
-            HotkeyAction::NoiseOff
-            | HotkeyAction::NoiseCancellation
-            | HotkeyAction::NoiseTransparency
-            | HotkeyAction::NoiseAdaptive => {
+            HotkeyAction::NoiseCancellation | HotkeyAction::NoiseTransparency | HotkeyAction::NoiseAdaptive => {
                 let Some(mode) = action.noise_mode() else { return };
-                if !self.service.set_noise_control(mode) {
-                    tracing::info!("shortcut key {name}: the earbuds take no {mode:?} now");
+                match self.service.toggle_noise_control(mode) {
+                    Some(asked) => tracing::info!("shortcut key {name}: {asked:?}"),
+                    None => tracing::info!("shortcut key {name}: the earbuds take no {mode:?} now"),
                 }
             }
         }
@@ -5718,6 +5712,27 @@ impl CoreState {
                     return Err(err("stream.no_noise_control", "ipc.error.no_noise_control"));
                 }
                 tracing::debug!("IPC: stream.set_noise_control {mode:?}");
+                Ok(serde_json::Value::Null)
+            }
+            Method::StreamSetEqPreset { preset } => {
+                if !self.service.set_eq_preset(preset as usize) {
+                    return Err(err("stream.no_eq", "ipc.error.no_eq"));
+                }
+                tracing::debug!("IPC: stream.set_eq_preset {preset}");
+                Ok(serde_json::Value::Null)
+            }
+            Method::StreamSetEqGains { gains } => {
+                if !self.service.set_eq_gains(&gains) {
+                    return Err(err("stream.no_eq", "ipc.error.no_eq"));
+                }
+                tracing::debug!("IPC: stream.set_eq_gains ({} bands)", gains.len());
+                Ok(serde_json::Value::Null)
+            }
+            Method::StreamSetMultipoint { on } => {
+                if !self.service.set_multipoint(on) {
+                    return Err(err("stream.no_multipoint", "ipc.error.no_multipoint"));
+                }
+                tracing::debug!("IPC: stream.set_multipoint {on}");
                 Ok(serde_json::Value::Null)
             }
             Method::StreamSetMono { mono } => {

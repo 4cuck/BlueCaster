@@ -1023,6 +1023,21 @@ pub struct BudsStatus {
     /// noise control
     #[serde(default)]
     pub noise_modes: Vec<NoiseMode>,
+    /// Another app controls the earbuds (over the RFCOMM passthrough):
+    /// every control here shows what it set, as the earbuds reported it;
+    /// nothing is offered (`noise_modes` empty) and nothing can be changed
+    #[serde(default)]
+    pub read_only: bool,
+    /// Connections to two devices at once (multipoint) on or off; None: not
+    /// offered. stream.set_multipoint changes it.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub multipoint: Option<bool>,
+    /// The earbuds' equalizer; None: not offered. stream.set_eq_preset and
+    /// stream.set_eq_gains change it.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub eq: Option<EqStatus>,
     /// Where the buds are, the one that holds the link first; empty while
     /// unknown
     #[serde(default)]
@@ -1032,6 +1047,39 @@ pub struct BudsStatus {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub low_latency: Option<bool>,
+}
+
+/// The earbuds' equalizer (BudsStatus.eq)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EqStatus {
+    /// The earbuds' presets, as their maker's app names them, in its order;
+    /// empty: custom bands only
+    #[serde(default)]
+    pub presets: Vec<String>,
+    /// The preset in force, an index into `presets`; None: the custom bands
+    /// (when there are any), or unknown
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub preset: Option<u32>,
+    /// The custom bands the earbuds take, low to high; empty: presets only
+    #[serde(default)]
+    pub bands: Vec<EqBand>,
+    /// The custom bands' gains in force, tenths of a dB, one per band;
+    /// empty while unknown
+    #[serde(default)]
+    pub gains: Vec<i16>,
+}
+
+/// A custom equalizer band (EqStatus.bands)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EqBand {
+    /// Its centre frequency
+    pub hz: u32,
+    /// Its gain's range and step, tenths of a dB (-60, 60, 10: -6 to +6
+    /// dB in 1 dB steps)
+    pub min: i16,
+    pub max: i16,
+    pub step: i16,
 }
 
 /// The lowest bud's battery (the one the app shows as the device's)
@@ -2136,9 +2184,7 @@ pub enum HotkeyAction {
     MicMute,
     /// Restarts the A2DP stream (stream.resync)
     Resync,
-    /// The earbuds' next listening mode, in the order they offer them
-    NoiseCycle,
-    NoiseOff,
+    /// A listening mode of the earbuds: on, or off while it is on already
     NoiseCancellation,
     NoiseTransparency,
     NoiseAdaptive,
@@ -2146,13 +2192,11 @@ pub enum HotkeyAction {
 
 impl HotkeyAction {
     /// Every action, in the order Settings lists them
-    pub const ALL: [HotkeyAction; 9] = [
+    pub const ALL: [HotkeyAction; 7] = [
         HotkeyAction::ConnectToggle,
         HotkeyAction::NextDevice,
         HotkeyAction::MicMute,
         HotkeyAction::Resync,
-        HotkeyAction::NoiseCycle,
-        HotkeyAction::NoiseOff,
         HotkeyAction::NoiseCancellation,
         HotkeyAction::NoiseTransparency,
         HotkeyAction::NoiseAdaptive,
@@ -2165,8 +2209,6 @@ impl HotkeyAction {
             HotkeyAction::NextDevice => "next_device",
             HotkeyAction::MicMute => "mic_mute",
             HotkeyAction::Resync => "resync",
-            HotkeyAction::NoiseCycle => "noise_cycle",
-            HotkeyAction::NoiseOff => "noise_off",
             HotkeyAction::NoiseCancellation => "noise_cancellation",
             HotkeyAction::NoiseTransparency => "noise_transparency",
             HotkeyAction::NoiseAdaptive => "noise_adaptive",
@@ -2178,10 +2220,9 @@ impl HotkeyAction {
         HotkeyAction::ALL.into_iter().find(|a| a.as_str() == name)
     }
 
-    /// The listening mode the action sets, for the direct ones
+    /// The listening mode the action turns on or off
     pub fn noise_mode(self) -> Option<NoiseMode> {
         match self {
-            HotkeyAction::NoiseOff => Some(NoiseMode::Off),
             HotkeyAction::NoiseCancellation => Some(NoiseMode::NoiseCancellation),
             HotkeyAction::NoiseTransparency => Some(NoiseMode::Transparency),
             HotkeyAction::NoiseAdaptive => Some(NoiseMode::Adaptive),
@@ -3338,6 +3379,22 @@ pub enum Method {
     /// not that mode).
     #[serde(rename = "stream.set_noise_control")]
     StreamSetNoiseControl { mode: NoiseMode },
+    /// Chooses one of the earbuds' equalizer presets (an index into
+    /// StreamStatus.buds.eq.presets). The earbuds confirm it as eq.preset.
+    /// Errors stream.no_eq (no equalizer, or no such preset).
+    #[serde(rename = "stream.set_eq_preset")]
+    StreamSetEqPreset { preset: u32 },
+    /// Sets the earbuds' custom equalizer bands, tenths of a dB, one gain
+    /// per band of StreamStatus.buds.eq.bands (each kept within its range
+    /// and rounded to its step). The earbuds confirm them as eq.gains.
+    /// Errors stream.no_eq (no custom bands, or the wrong number of gains).
+    #[serde(rename = "stream.set_eq_gains")]
+    StreamSetEqGains { gains: Vec<i16> },
+    /// Turns the earbuds' connections to two devices at once (multipoint)
+    /// on or off. The earbuds confirm it as StreamStatus.buds.multipoint.
+    /// Errors stream.no_multipoint (not offered).
+    #[serde(rename = "stream.set_multipoint")]
+    StreamSetMultipoint { on: bool },
     /// Restarts the A2DP stream that streams (AVDTP Suspend and Start, about
     /// 50 ms of silence): headphones that grew their playout buffer start it
     /// from scratch, without the delay they added -> null. Error

@@ -1,5 +1,6 @@
 //! Crossfeed (issue #699, developer mode): each device's own, chosen on
-//! Audio Devices beside the EQ and switched on or off in the flyout. A
+//! Audio Devices beside the EQ and switched on or off with a quick button
+//! (ui::quick_chips) on Home's card, in the flyout and the sidebar. A
 //! stream of the device takes a change at once.
 
 use gpui_kit::{AnyElement, App, IntoElement as _, Task, Window};
@@ -126,28 +127,18 @@ fn field_of(key: String, cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// The flyout: the crossfeed of the device in use on or off (developer
-/// mode only)
-pub fn flyout_switch(entry: &AudioEntry, cx: &App) -> Option<AnyElement> {
+/// A quick button's click
+pub type Click = Box<dyn Fn(&mut App)>;
+
+/// The quick button's state and its click (developer mode): on or off, the
+/// preset kept
+pub fn quick(entry: &AudioEntry, cx: &App) -> Option<(bool, Click)> {
     if !developer(cx) {
         return None;
     }
     let entry = entry.clone();
     let cur = entry.profile.as_ref().map(|p| p.crossfeed).unwrap_or_default();
-    Some(
-        ui::toggle(
-            "fly-crossfeed",
-            t("ui.dev.crossfeed"),
-            None,
-            cur.enabled,
-            false,
-            move |v, _, cx| {
-                save(&entry, switched(cur, *v), cx).detach();
-            },
-            cx,
-        )
-        .into_any_element(),
-    )
+    Some((cur.enabled, Box::new(move |cx: &mut App| save(&entry, switched(cur, !cur.enabled), cx).detach())))
 }
 
 #[cfg(test)]

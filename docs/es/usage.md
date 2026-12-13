@@ -26,7 +26,7 @@ La ventana muestra sus dispositivos y permite elegir sus códecs y ajustes. Inic
 {: .note }
 Cerrar la ventana no detiene la transmisión. La ventana es solo una vista de `bluecaster-core.exe`, que sigue ejecutándose en segundo plano (consulte [Bandeja y panel desplegable](#tray)).
 
-### Inicio
+### Inicio {#home}
 
 Inicio muestra una tarjeta por cada dispositivo de audio guardado, con su estado y su batería. La tarjeta del dispositivo conectado añade los controles que necesita mientras escucha.
 
@@ -37,7 +37,14 @@ Inicio muestra una tarjeta por cada dispositivo de audio guardado, con su estado
   - Al elegir un códec se desactiva la selección automática. Puede volver a activarla en Códecs.
   - Si se usa un códec distinto del que eligió, la línea del códec indica brevemente el motivo, p. ej. **aptX Adaptive (Opus no compatible)**. Después queda una marca de advertencia. Pase el puntero por encima de la marca para ver el motivo.
 - **Calidad del enlace**: un pequeño gráfico mientras el dispositivo transmite.
-- **AirPods** (experimental; solo en el modo de desarrollador hasta probarlo con AirPods reales): la batería de cada auricular y del estuche, y **Control de ruido** con los modos que tiene su modelo (**Desactivado**, **Cancelación de ruido**, **Modo Ambiente**, **Adaptativo**). Estos datos aparecen unos segundos después de que empiece la transmisión.
+- **Configuración de los auriculares** (experimental; solo en el modo de desarrollador hasta probarlo con auriculares reales): la configuración de su modelo aparece unos segundos después de que empiece la transmisión.
+  - La batería de cada auricular y del estuche.
+  - Botones bajo el icono de los auriculares (también en la barra lateral y en el panel desplegable de la bandeja):
+    - **Control de ruido**: cada clic pasa al siguiente modo que admite su modelo (**Desactivado**, **Cancelación de ruido**, **Modo Ambiente**, **Adaptativo**), igual que el botón de los auriculares.
+    - **Conexión multipunto** (conectar a dos dispositivos a la vez): activa o desactiva la opción. Algunos auriculares se reinician cuando cambia esta opción. Después, la transmisión se vuelve a conectar automáticamente. El mismo interruptor está en **Otros ajustes**, en Dispositivos de audio.
+  - El ecualizador propio de los auriculares está en el cuadro de diálogo [Ecualizador](#equalizer).
+  - Fabricantes compatibles: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme y TOZO. Los datos que se muestran dependen de lo que informe cada modelo.
+  - Cuando otra aplicación de este PC controla los auriculares a través de BlueCaster, esta configuración muestra los valores elegidos en esa aplicación. Para cambiarlos, use esa aplicación. BlueCaster vuelve a tomar el control cuando se cierra esa aplicación.
 - **Errores**: muestran su causa y, cuando existe, un botón que soluciona el problema (**Reemplazar por el controlador WinUSB**, **Reiniciar Bluetooth**, **Reintentar**, ...).
 - **Avisos** encima de las tarjetas, visibles hasta que los cierre: hay otro adaptador Bluetooth activo en Windows, o unos auriculares OPPO han activado Hi-Res (consulte [OPPO Hi-Res](#oppo-hi-res)).
 
@@ -245,6 +252,12 @@ Advertencias bajo **Origen de entrada**:
 - Los cambios se aplican mientras el dispositivo transmite, sin reconectar.
 - Para que los realces no saturen, BlueCaster baja el nivel según el realce más alto de la curva. Por eso, al subir una banda se oye más bajo el resto, en lugar de más alta esa banda.
 
+**Ecualizador de los auriculares**, en la parte inferior del cuadro de diálogo, controla el ecualizador propio de los auriculares, con los mismos ajustes preestablecidos y bandas que la aplicación del fabricante. Aparece mientras transmiten unos auriculares compatibles (los fabricantes figuran en [Inicio](#home)).
+
+- La configuración se guarda en los auriculares, así que también se aplica cuando escucha en el teléfono.
+- Elija **Personalizado** para mostrar un control deslizante para cada banda.
+- El ecualizador de BlueCaster y el de los auriculares se suman. Para hacer ajustes finos en el PC, ponga el ecualizador de los auriculares en un ajuste preestablecido plano.
+
 #### Todos los dispositivos de audio {#all-audio-devices}
 
 **Todos los dispositivos de audio**, encima de la lista, reúne los interruptores que se aplican a todos los dispositivos:
@@ -332,20 +345,18 @@ Un adaptador que BlueCaster no puede usar (algunos modelos de MediaTek y Qualcom
 
 ### Configuración
 
-| Sección | Ajustes |
+| Pestaña | Ajustes |
 |:--------|:--------|
-| Apariencia | Idioma, tema (Sistema / Claro / Oscuro) |
-| Inicio | **Iniciar con Windows** e **Iniciar en la bandeja** (consulte [Iniciar con Windows](#autostart)), **Minimizar en la bandeja del sistema** y **Abrir la ventana de la bandeja desde** (consulte [Bandeja y panel desplegable](#tray)) |
-| Métodos abreviados de teclado | Atajos para **Conectar o desconectar**, **Cambiar al siguiente dispositivo**, **Silenciar o activar el micrófono** y **Restablecer el retraso del audio** (consulte [Retardo que aumenta](#growing-delay)). En **Control de ruido**, para AirPods: **Siguiente modo** y un atajo para cada modo. Para asignar un atajo, seleccione su botón y pulse las teclas: Ctrl, Alt, Mayús o Win junto con una letra, un número, F1 a F24, Espacio, una tecla de flecha, Insert, Supr, Inicio, Fin, Re Pág o Av Pág. Los atajos funcionan en todas las aplicaciones, también en los juegos. Si otra aplicación ya usa un atajo, la fila de ese atajo lo indica. |
-| Notificaciones | **Notificar cuando se conecta un dispositivo** (activado de forma predeterminada); **Avisar cuando la batería esté baja**: **Por debajo del 20%** (el valor predeterminado), **Por debajo del 10%**, **Por debajo del 5%** o **Nunca**, una vez por conexión |
+| General | Apariencia: Idioma, tema (Sistema / Claro / Oscuro)<br>Inicio: **Iniciar con Windows** e **Iniciar en la bandeja** (consulte [Iniciar con Windows](#autostart)), **Minimizar en la bandeja del sistema** y **Abrir la ventana de la bandeja desde** (consulte [Bandeja y panel desplegable](#tray))<br>Notificaciones: **Notificar cuando se conecta un dispositivo** (activado de forma predeterminada); **Avisar cuando la batería esté baja**: **Por debajo del 20%** (el valor predeterminado), **Por debajo del 10%**, **Por debajo del 5%** o **Nunca**, una vez por conexión |
+| Atajos | Atajos para **Conectar o desconectar**, **Cambiar al siguiente dispositivo**, **Silenciar o activar el micrófono** y **Restablecer el retraso del audio** (consulte [Retardo que aumenta](#growing-delay)). En **Control de ruido** hay un atajo para cada modo de los auriculares con control de ruido. Púlselo una vez para activar ese modo y otra vez para desactivar el control de ruido. Para asignar un atajo, seleccione su botón y pulse las teclas: Ctrl, Alt, Mayús o Win junto con una letra, un número, F1 a F24, Espacio, una tecla de flecha, Insert, Supr, Inicio, Fin, Re Pág o Av Pág. Los atajos funcionan en todas las aplicaciones, también en los juegos. Si otra aplicación ya usa un atajo, la fila de ese atajo lo indica. |
 | Actualizaciones | **Buscar actualizaciones**, **Buscar actualizaciones al iniciar**, **Incluir versiones preliminares al buscar actualizaciones**, **Actualizar ahora** (consulte [Actualizaciones](#updates)) |
 | Avanzado | **Modo de desarrollador** (consulte [Opciones avanzadas y modo de desarrollador](advanced#developer-mode)), **Abrir la carpeta de configuración**, **Ejecutar la configuración inicial**, **Crear copia**, **Restaurar**, **Restablecer todos los ajustes** |
 
-**Salir de BlueCaster** está al final de la página. **Acerca de** muestra la versión, las licencias y el diálogo de los cables de audio virtuales.
+**Salir de BlueCaster** está al final de cada pestaña. **Acerca de** muestra la versión, las licencias y el diálogo de los cables de audio virtuales.
 
 ### Configuración inicial
 
-El **Asistente de configuración** se abre en el primer inicio, hasta que lo termine u omita una vez. **Configuración > Ejecutar la configuración inicial** lo vuelve a abrir. Consulte [Instalación](setup#first-run).
+El **Asistente de configuración** se abre en el primer inicio, hasta que lo termine u omita una vez. **Configuración > Avanzado > Ejecutar la configuración inicial** lo vuelve a abrir. Consulte [Instalación](setup#first-run).
 
 1. Elija el adaptador, el controlador y el firmware. Los dispositivos que Windows emparejó a través del adaptador aparecen primero, porque dejarán de funcionar con Windows.
 2. Busque sus dispositivos de audio. **Conectar** guarda un dispositivo con los mejores ajustes para él y lo conecta. **Importar emparejamientos de Windows** toma los dispositivos que emparejó Windows (consulte [Importar emparejamientos de Windows](#import-pairings)). **Siguiente** funciona sin dispositivo.
@@ -356,12 +367,12 @@ El **Asistente de configuración** se abre en el primer inicio, hasta que lo ter
 BlueCaster sigue ejecutándose en la bandeja del sistema, con o sin la ventana.
 
 - **Haga clic con el botón izquierdo** en el icono de la bandeja para abrir el panel desplegable: el dispositivo y su estado, **Conectar** / **Desconectar**, el volumen, el selector de dispositivos, el códec, la calidad del enlace y **Abrir BlueCaster**. Pulse Esc o haga clic fuera para ocultar el panel.
-- **Haga clic con el botón derecho** para abrir el menú: **Abrir BlueCaster**, los 10 primeros dispositivos (haga clic en uno para conectarlo), los modos de **Control de ruido** mientras transmite a unos AirPods, **Desconectar** y **Salir**.
+- **Haga clic con el botón derecho** para abrir el menú: **Abrir BlueCaster**, los 10 primeros dispositivos (haga clic en uno para conectarlo), los modos de **Control de ruido** mientras transmite a unos auriculares con control de ruido, **Desconectar** y **Salir**.
 - En el modo de desarrollador, active **Desarrollador > Funciones > Mostrar el nivel de batería en el icono de la bandeja** para mostrar como número el nivel de batería del dispositivo al que se transmite. Si el dispositivo no informa del nivel de batería, se mantiene el icono de BlueCaster.
 
 ### Dónde se abre el panel desplegable {#flyout-position}
 
-**Configuración > Abrir la ventana de la bandeja desde**:
+**Configuración > General > Abrir la ventana de la bandeja desde**:
 
 | Opción | El icono de la bandeja abre | El panel desplegable |
 |:-------|:----------------------------|:---------------------|
@@ -371,20 +382,20 @@ BlueCaster sigue ejecutándose en la bandeja del sistema, con o sin la ventana.
 
 ### Minimizar y cerrar {#tray-minimize}
 
-- Con **Configuración > Minimizar en la bandeja del sistema** activado (el valor predeterminado), al minimizar o cerrar la ventana solo se oculta en la bandeja. La transmisión continúa.
+- Con **Configuración > General > Minimizar en la bandeja del sistema** activado (el valor predeterminado), al minimizar o cerrar la ventana solo se oculta en la bandeja. La transmisión continúa.
 - Con el ajuste desactivado, la ventana se minimiza en la barra de tareas, y al cerrarla se cierra BlueCaster.
 - **Salir** en el menú de la bandeja, o **Configuración > Salir de BlueCaster**, detiene la transmisión, libera el adaptador y cierra BlueCaster por completo.
 
 ## Iniciar con Windows {#autostart}
 
-**Configuración > Iniciar con Windows** inicia BlueCaster al iniciar sesión.
+**Configuración > General > Iniciar con Windows** inicia BlueCaster al iniciar sesión.
 
 - Con **Iniciar en la bandeja** activado, solo aparece el icono de la bandeja.
 - Con **Iniciar en la bandeja** desactivado (el valor predeterminado), se abre la ventana principal.
 
 ## Carpeta de configuración {#settings-folder}
 
-BlueCaster guarda su configuración, los dispositivos guardados, los emparejamientos y los registros en `%AppData%\BlueCaster` (**Configuración > Abrir la carpeta de configuración**). Para usar otra carpeta, por ejemplo una que comparten varias instalaciones de Windows en el mismo equipo:
+BlueCaster guarda su configuración, los dispositivos guardados, los emparejamientos y los registros en `%AppData%\BlueCaster` (**Configuración > Avanzado > Abrir la carpeta de configuración**). Para usar otra carpeta, por ejemplo una que comparten varias instalaciones de Windows en el mismo equipo:
 
 1. Salga de BlueCaster (**Configuración > Salir de BlueCaster**).
 2. Para conservar su configuración actual, copie todo el contenido de `%AppData%\BlueCaster` en la nueva carpeta.
@@ -399,7 +410,7 @@ No ejecute BlueCaster en dos instalaciones con la misma carpeta a la vez.
 
 ## Copia de seguridad, restauración y restablecimiento {#backup}
 
-**Configuración > Copia de seguridad** guarda sus ajustes, perfiles, dispositivos guardados y archivos de firmware en un solo archivo .zip.
+**Configuración > Avanzado > Copia de seguridad** guarda sus ajustes, perfiles, dispositivos guardados y archivos de firmware en un solo archivo .zip.
 
 - **Crear copia** pregunta dónde guardar el archivo. Active **Incluir emparejamientos** para conservar también los emparejamientos de sus auriculares. Las claves de emparejamiento siguen cifradas, así que solo la misma cuenta de Windows puede restaurarlas.
 - **Restaurar** abre una copia de seguridad y muestra cuándo se creó. La restauración reemplaza sus ajustes y dispositivos guardados actuales, y también los emparejamientos si la copia los incluye. Los emparejamientos que no están en la copia se conservan. No se puede restaurar una copia de una versión más reciente de BlueCaster.
@@ -788,7 +799,7 @@ Algunos auriculares conservan un retardo adicional tras una conexión débil, ha
 
 - BlueCaster descarta el audio que no pudo llegar a los auriculares en 100 ms. Así, el audio que llega tarde provoca un corte breve en vez de un retardo duradero.
 - Si una conexión débil pierde gran parte del audio, BlueCaster reinicia el flujo automáticamente en cuanto la conexión se recupera. El sonido se detiene un momento y después los auriculares siguen con su retardo normal.
-- El retardo también puede aumentar con una buena conexión al PC, por ejemplo cuando un auricular está lejos del otro. Para eliminar ese retardo, pulse el método abreviado elegido en **Configuración > Métodos abreviados de teclado > Restablecer el retraso del audio**.
+- El retardo también puede aumentar con una buena conexión al PC, por ejemplo cuando un auricular está lejos del otro. Para eliminar ese retardo, pulse el método abreviado elegido en **Configuración > Atajos > Restablecer el retraso del audio**.
 
 ### Límite de la cola de envío {#send-queue-limit}
 
@@ -838,7 +849,7 @@ Para la línea de comandos, consulte [Opciones de LE Audio](advanced#le-audio-cl
 
 ## Actualizaciones {#updates}
 
-BlueCaster busca versiones nuevas en GitHub Releases, como máximo una vez al día (**Configuración > Buscar actualizaciones al iniciar**). **Incluir versiones preliminares al buscar actualizaciones** ofrece también versiones beta.
+BlueCaster busca versiones nuevas en GitHub Releases, como máximo una vez al día (**Configuración > Actualizaciones > Buscar actualizaciones al iniciar**). **Incluir versiones preliminares al buscar actualizaciones** ofrece también versiones beta.
 
 - Cuando hay una versión nueva, un cuadro de diálogo muestra las novedades, con **Actualizar ahora** y **Más tarde**. **Más tarde** deja la actualización en Configuración hasta que salga la siguiente versión.
 - **Actualizar ahora** descarga la actualización firmada. Si hay un dispositivo de audio conectado, BlueCaster espera a que el dispositivo se desconecte. Después, BlueCaster instala la nueva versión y se reinicia automáticamente.

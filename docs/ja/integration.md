@@ -252,6 +252,8 @@ BlueCaster のウィンドウが使う次のメソッドは、ツールでは注
 - エラー: `rfcomm.not_connected`、`rfcomm.service_not_found`、`rfcomm.service_reserved`、`rfcomm.open_failed`、`rfcomm.busy`。
 - ヘッドセットとハンズフリーのサービス（`1108`、`1112`、`111E`、`111F`）は、どちらの UUID の形式で指定しても `rfcomm.service_reserved` で拒否されます。BlueCaster がヘッドセットマイクに使うためです。
 - RFCOMM パススルーには Classic（A2DP）の接続が必要です。LE Audio で接続したデバイスでは、`rfcomm.open` は常に `rfcomm.not_connected` を返します。
+- 多くのヘッドホンは、制御用のサービスに 1 つのクライアントしか接続できません。クライアントがヘッドホンへのチャネルを開くと、BlueCaster は自身の制御用チャネルを閉じます。クライアントのパイプ接続が終わると、BlueCaster はこのチャネルを開き直します。
+- クライアントがヘッドホンを制御している間、BlueCaster には、ヘッドホンがクライアントに報告したノイズコントロール、イコライザー、マルチポイントの設定が表示されます。ユーザーは BlueCaster でこれらの設定を変更できません。
 
 ### 送信と受信 {#sending-and-receiving}
 

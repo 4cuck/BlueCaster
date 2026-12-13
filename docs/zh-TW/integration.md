@@ -252,6 +252,8 @@ sequenceDiagram
 - 錯誤：`rfcomm.not_connected`、`rfcomm.service_not_found`、`rfcomm.service_reserved`、`rfcomm.open_failed`、`rfcomm.busy`。
 - 耳機與免持服務（`1108`、`1112`、`111E`、`111F`）不論使用哪種 UUID 形式，都會被拒絕並傳回 `rfcomm.service_reserved`。BlueCaster 會將這些服務用於耳機麥克風。
 - RFCOMM 轉送需要傳統藍牙（A2DP）連線。對於透過 LE Audio 連線的裝置，`rfcomm.open` 一律傳回 `rfcomm.not_connected`。
+- 許多耳機的控制服務只接受一個用戶端。用戶端一開啟通往耳機的通道，BlueCaster 就會關閉自己的控制通道。用戶端的管道連線結束後，BlueCaster 會重新開啟該通道。
+- 在用戶端控制耳機期間，BlueCaster 會顯示耳機回報給該用戶端的噪音控制、等化器和多點連線設定。使用者無法在 BlueCaster 中變更這些設定。
 
 ### 傳送與接收 {#sending-and-receiving}
 

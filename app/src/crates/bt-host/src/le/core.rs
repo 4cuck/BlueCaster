@@ -339,6 +339,9 @@ pub(crate) struct LeShared {
     /// The last stream start failed with a device's channels over two CIS
     /// while one CIS would do (LeStreamRequest::one_cis_per_device)
     pub split_failed: AtomicBool,
+    /// The last stream start failed with a 7.5 ms preset put first for
+    /// LC3 LL (LeStreamRequest::short_frames_first)
+    pub short_frames_failed: AtomicBool,
     /// Members of the stream's coordinated sets that were not found or
     /// went down: the stream plays on the others (CSIP prepare_group)
     pub set_members_missing: AtomicU32,

@@ -49,7 +49,7 @@ La desinstalación elimina `%APPDATA%\BlueCaster`, salvo que desactive **Elimina
 Conecte el adaptador Bluetooth USB e inicie BlueCaster. El **Asistente de configuración** le lleva hasta la primera conexión en cuatro pasos.
 
 - El asistente se abre cuando aún no hay ningún dispositivo de audio o ningún adaptador con WinUSB.
-- **Configurar más tarde** omite el resto. **Configuración > Ejecutar la configuración inicial** vuelve a abrir el asistente.
+- **Configurar más tarde** omite el resto. **Configuración > Avanzado > Ejecutar la configuración inicial** vuelve a abrir el asistente.
 
 ### 1. Elegir el adaptador {#1-choose-the-adapter}
 

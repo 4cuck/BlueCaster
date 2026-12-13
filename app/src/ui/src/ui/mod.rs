@@ -4,6 +4,7 @@
 //! [`toggle`], [`check`], [`segmented`], [`select`], [`field`], [`section`],
 //! [`banner`], [`nav_line`] and [`help_tip`].
 
+pub mod buds_eq;
 pub mod cable_notes;
 pub mod capture_picker;
 pub mod channel_shift;
@@ -26,6 +27,7 @@ pub mod mic_processing;
 pub mod mixer;
 pub mod paired_devices;
 pub mod pairing_dialog;
+pub mod quick_chips;
 pub mod signal_chain;
 pub mod stream;
 

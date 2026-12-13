@@ -10,7 +10,7 @@ nav_order: 2.3
 
 Ferramentas para testar dispositivos, ajustar a conexão e verificar o que o BlueCaster envia. A maioria dos usuários nunca precisa delas.
 
-- A maioria dessas ferramentas exige **Configurações > Modo de desenvolvedor**.
+- A maioria dessas ferramentas exige **Configurações > Avançado > Modo de desenvolvedor**.
 - As demais são ferramentas para usuários avançados: a linha de comando, as capturas HCI e o teste com receptor remoto.
 
 ## Sumário
@@ -23,7 +23,7 @@ Ferramentas para testar dispositivos, ajustar a conexão e verificar o que o Blu
 
 ## Modo de desenvolvedor {#developer-mode}
 
-**Configurações > Modo de desenvolvedor** entra em vigor sem reiniciar. O modo de desenvolvedor adiciona:
+**Configurações > Avançado > Modo de desenvolvedor** entra em vigor sem reiniciar. O modo de desenvolvedor adiciona:
 
 - as telas [Desenvolvedor](#developer) e **Ferramentas**
 - a **Configuração de quadros** do SBC nas configurações do codec (consulte [Opções de codec](#developer-codec-options))
@@ -82,7 +82,7 @@ Todas essas opções vêm desativadas por padrão e entram em vigor quando a pr�
 
 ### Fabricantes {#developer-vendors}
 
-Na guia **Transmissão**, em **Fabricantes**, você define se o BlueCaster usa os protocolos próprios dos fones: Huawei para LDAC e baixa latência, OPPO para Hi-Res, vivo para LE Audio e AirPods para bateria e controle de ruído (consulte [Codecs](usage#codecs)).
+Na guia **Transmissão**, em **Fabricantes**, você define se o BlueCaster usa os protocolos próprios dos fones: Huawei para LDAC e baixa latência, OPPO para Hi-Res, vivo para LE Audio, e AirPods e muitos outros fones para bateria, controle de ruído, equalizador e multiponto (consulte [Codecs](usage#codecs)).
 
 - Cada fabricante tem **Protocolo do fabricante**:
   - **Automático** (o padrão): fones que se identificam como desse fabricante, seja qual for o nome deles
@@ -530,7 +530,7 @@ Todas as opções de `bluecaster-core.exe --cli` (uso básico: [Modo CLI](usage#
 |:------|:----------|
 | `-d <addr>` | Endereço Bluetooth dos fones / do receptor (`AA:BB:CC:DD:EE:FF`; padrão: o primeiro dispositivo de áudio pareado com o Windows) |
 | `--device-name <name>` | O nome do dispositivo, com `-d`, como em um dispositivo salvo |
-| `--noise-control <mode>` | AirPods: muda para este modo de controle de ruído (`off`, `anc`, `transparency`, `adaptive`) assim que os fones oferecerem suporte |
+| `--noise-control <mode>` | Fones com controle de ruído: muda para este modo de controle de ruído (`off`, `anc`, `transparency`, `adaptive`) assim que os fones oferecerem suporte |
 | `-l` | Listar os dispositivos Bluetooth pareados com o Windows e sair |
 | `-u <adapter>` | O adaptador USB a usar quando vários têm WinUSB: ID da instância, caminho do dispositivo ou `VID:PID` (por exemplo, `0bda:8771`) |
 | `-c <codec>` | `ldac`, `aptxhd`, `aptxll`, `aptx`, `aptxad`, `aac`, `sbcxq`, `sbc`, `lhdcv5`, `opus`, `opus05`, `ssc`, `faststream`, `auto` (padrão: `auto`) |

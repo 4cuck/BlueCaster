@@ -21,6 +21,8 @@ fn folder(name: &str) -> PathBuf {
 /// The link as the service starts it on `dir`'s settings, and its state
 /// after a moment (None: not in force)
 fn start(dir: &Path, json: &str) -> (PcLink, Option<ipc::PcLinkState>) {
+    // On loopback only: no firewall prompt for the test build
+    lan_audio::set_loopback_only();
     std::fs::write(dir.join("settings.json"), json).unwrap();
     let link = PcLink::default();
     let (tx, _rx) = mpsc::channel();

@@ -10,7 +10,7 @@ nav_order: 2.3
 
 Des outils pour tester des appareils, régler la liaison et vérifier ce que BlueCaster envoie. La plupart des utilisateurs n'en ont jamais besoin.
 
-- La plupart de ces outils nécessitent **Paramètres > Mode développeur**.
+- La plupart de ces outils nécessitent **Paramètres > Avancé > Mode développeur**.
 - Les autres sont des outils pour experts : la ligne de commande, les captures HCI et le test avec récepteur pair.
 
 ## Table des matières
@@ -23,7 +23,7 @@ Des outils pour tester des appareils, régler la liaison et vérifier ce que Blu
 
 ## Mode développeur {#developer-mode}
 
-**Paramètres > Mode développeur** s'applique sans redémarrage. Le mode développeur ajoute :
+**Paramètres > Avancé > Mode développeur** s'applique sans redémarrage. Le mode développeur ajoute :
 
 - les écrans [Développeur](#developer) et **Outils**
 - la **Structure des trames** SBC dans les réglages du codec (voir [Options des codecs](#developer-codec-options))
@@ -82,7 +82,7 @@ Tous ces réglages sont désactivés par défaut et s'appliquent au démarrage d
 
 ### Fabricants {#developer-vendors}
 
-Dans l'onglet **Flux**, **Fabricants** définit si BlueCaster utilise les protocoles propres aux écouteurs : Huawei pour LDAC et la faible latence, OPPO pour le Hi-Res, vivo pour LE Audio, AirPods pour la batterie et le contrôle du bruit (voir [Codecs](usage#codecs)).
+Dans l'onglet **Flux**, **Fabricants** définit si BlueCaster utilise les protocoles propres aux écouteurs : Huawei pour LDAC et la faible latence, OPPO pour le Hi-Res, vivo pour LE Audio, AirPods et de nombreux autres écouteurs pour la batterie, le contrôle du bruit, l'égaliseur et le multipoint (voir [Codecs](usage#codecs)).
 
 - Chaque fabricant a un **Protocole du fabricant** :
   - **Automatique** (par défaut) : les écouteurs qui s'identifient comme des appareils de ce fabricant, quel que soit leur nom
@@ -530,7 +530,7 @@ Toutes les options de `bluecaster-core.exe --cli` (utilisation de base : [Mode C
 |:-------|:------------|
 | `-d <addr>` | Adresse Bluetooth du casque / du récepteur (`AA:BB:CC:DD:EE:FF` ; par défaut : le premier appareil audio associé à Windows) |
 | `--device-name <name>` | Le nom de l'appareil, avec `-d`, comme pour un appareil enregistré |
-| `--noise-control <mode>` | AirPods : passe à ce mode de contrôle du bruit (`off`, `anc`, `transparency`, `adaptive`) dès que les écouteurs le prennent en charge |
+| `--noise-control <mode>` | Écouteurs avec contrôle du bruit : passe à ce mode de contrôle du bruit (`off`, `anc`, `transparency`, `adaptive`) dès que les écouteurs le prennent en charge |
 | `-l` | Lister les appareils Bluetooth associés à Windows et quitter |
 | `-u <adapter>` | L'adaptateur USB à utiliser lorsque plusieurs ont WinUSB : ID d'instance, chemin du périphérique ou `VID:PID` (p. ex. `0bda:8771`) |
 | `-c <codec>` | `ldac`, `aptxhd`, `aptxll`, `aptx`, `aptxad`, `aac`, `sbcxq`, `sbc`, `lhdcv5`, `opus`, `opus05`, `ssc`, `faststream`, `auto` (par défaut : `auto`) |

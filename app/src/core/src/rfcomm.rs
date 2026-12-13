@@ -4,8 +4,8 @@
 //! order with the answers to its rfcomm requests: both take the same queue
 //! to the connection's writer.
 
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -30,10 +30,16 @@ pub struct Queued {
     bytes: usize,
 }
 
+/// Ids of the connections, for the service's record of which clients
+/// control earbuds
+static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
+
 /// The rfcomm part of one connection
 pub struct Channels {
     state: Arc<CoreState>,
     client: String,
+    /// This connection, as the service knows it
+    connection: u64,
     out: mpsc::UnboundedSender<Queued>,
     inner: Arc<Mutex<Inner>>,
     /// Bytes of rfcomm_data queued or held, not written yet
@@ -44,6 +50,8 @@ pub struct Channels {
 struct Inner {
     /// Open channels of this connection
     owned: HashSet<u32>,
+    /// The device of each open channel
+    devices: HashMap<u32, [u8; 6]>,
     /// Channels its client closed: what still comes from them is dropped
     closed: HashSet<u32>,
     /// Events of channels whose open is not answered yet (they come from
@@ -77,7 +85,8 @@ fn closed(state: &CoreState, id: u32, reason: &str) -> Queued {
 
 impl Channels {
     pub fn new(state: Arc<CoreState>, client: String, out: mpsc::UnboundedSender<Queued>) -> Channels {
-        Channels { state, client, out, inner: Arc::default(), pending: Arc::default() }
+        let connection = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
+        Channels { state, client, connection, out, inner: Arc::default(), pending: Arc::default() }
     }
 
     /// The writer sent `q`
@@ -101,7 +110,12 @@ impl Channels {
                         METHOD,
                         format!("{} bytes, over {}", data.len(), bt_host::RFCOMM_MAX_SEND_BYTES),
                     )),
-                    Ok(data) => self.host_for(*channel_id).map(|h| h.rfcomm_send(*channel_id, data)),
+                    Ok(data) => self.host_for(*channel_id).map(|h| {
+                        if let Some(&device) = self.lock().devices.get(channel_id) {
+                            self.state.service.external_data(device, &data, false);
+                        }
+                        h.rfcomm_send(*channel_id, data)
+                    }),
                 };
                 self.answer_later(id, METHOD, started, reply);
             }
@@ -166,6 +180,7 @@ impl Channels {
                 }
                 match ev {
                     RfcommEvent::Data(data) => {
+                        state.service.external_data(addr, &data, true);
                         let data = BASE64.encode(data);
                         let bytes = data.len();
                         if pending.load(Ordering::Acquire) + bytes > MAX_PENDING_BYTES {
@@ -193,13 +208,20 @@ impl Channels {
                 true
             })
         };
-        let (out, inner, client) = (self.out.clone(), self.inner.clone(), self.client.clone());
+        let (out, inner, client, state, connection) =
+            (self.out.clone(), self.inner.clone(), self.client.clone(), self.state.clone(), self.connection);
         tokio::spawn(async move {
             let opened = {
                 let host = host.clone();
-                tokio::task::spawn_blocking(move || host.rfcomm_open(addr, uuid, sink))
-                    .await
-                    .unwrap_or(Err(RfcommError::NoAnswer))
+                tokio::task::spawn_blocking(move || {
+                    // The earbuds' control service may take one client:
+                    // BlueCaster's own control steps aside for the app that
+                    // asks, while it is connected
+                    state.service.external_channel(connection, addr);
+                    host.rfcomm_open(addr, uuid, sink)
+                })
+                .await
+                .unwrap_or(Err(RfcommError::NoAnswer))
             };
             let opened = match opened {
                 Ok(o) => o,
@@ -213,6 +235,7 @@ impl Channels {
                 return;
             }
             g.owned.insert(opened.id);
+            g.devices.insert(opened.id, addr);
             let result = RfcommOpened { channel_id: opened.id, mtu: opened.mtu };
             answer_open(&out, &client, id, &service, started, Ok(result));
             // What came before the answer, its rfcomm_closed included (which
@@ -261,8 +284,10 @@ impl Drop for Channels {
             let mut g = self.lock();
             g.ended = true;
             g.held.clear();
+            g.devices.clear();
             g.owned.drain().collect()
         };
+        self.state.service.external_client_gone(self.connection);
         if owned.is_empty() {
             return;
         }

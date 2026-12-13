@@ -1,6 +1,6 @@
 //! The services a device lists in SDP (its Services tag, asked by the
 //! dialog and once after each connection): each record's service class
-//! UUIDs and name. Asked only over a link the stack has; one query at a
+//! UUIDs, name and RFCOMM channel. Asked only over a link the stack has; one query at a
 //! time. A query the link cut short ends in an error, never in a shorter
 //! list.
 
@@ -17,6 +17,7 @@ use crate::events::{addr_str, event_type, le16, u8_at};
 pub const DEADLINE: Duration = Duration::from_secs(15);
 
 const ATTR_SERVICE_CLASS_ID_LIST: u16 = 0x0001;
+const ATTR_PROTOCOL_DESCRIPTOR_LIST: u16 = 0x0004;
 const ATTR_SERVICE_NAME: u16 = 0x0100;
 // Of the Device ID record only (other records use these ids for other things)
 const ATTR_VENDOR_ID: u16 = 0x0201;
@@ -31,12 +32,15 @@ const DEVICE_ID_RECORDS: u16 = 0x8000;
 /// is far shorter)
 const MAX_VALUE_BYTES: usize = 1024;
 
-/// One SDP record: its service class UUIDs (the 128-bit form, lowercase)
-/// and its name, if it has them; the Device ID record also its ids
+/// One SDP record: its service class UUIDs (the 128-bit form, lowercase),
+/// its name and its RFCOMM channel, if it has them; the Device ID record
+/// also its ids
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SdpRecord {
     pub classes: Vec<String>,
     pub name: Option<String>,
+    /// The RFCOMM channel of its protocol descriptor list (1 to 30)
+    pub rfcomm_channel: Option<u8>,
     pub device_id: Option<DeviceId>,
 }
 
@@ -153,6 +157,7 @@ fn records(values: &BTreeMap<(u16, u16), Vec<u8>>) -> Vec<SdpRecord> {
         match attribute {
             ATTR_SERVICE_CLASS_ID_LIST => r.classes = uuids(value),
             ATTR_SERVICE_NAME => r.name = text(value),
+            ATTR_PROTOCOL_DESCRIPTOR_LIST => r.rfcomm_channel = rfcomm_channel(value),
             _ => {}
         }
     }
@@ -204,6 +209,9 @@ const DE_UINT: u8 = 1;
 const DE_UUID: u8 = 3;
 const DE_TEXT: u8 = 4;
 const DE_SEQUENCE: u8 = 6;
+const DE_ALTERNATIVE: u8 = 7;
+/// The RFCOMM protocol UUID
+const RFCOMM: &str = "00000003-0000-1000-8000-00805f9b34fb";
 
 /// The UUIDs of a sequence (ServiceClassIDList)
 fn uuids(value: &[u8]) -> Vec<String> {
@@ -218,6 +226,35 @@ fn uuids(value: &[u8]) -> Vec<String> {
         rest = &rest[used..];
     }
     out
+}
+
+/// The RFCOMM channel of a protocol descriptor list: the protocol whose
+/// UUID is RFCOMM's, followed by its channel (a list of alternatives gives
+/// the first one's)
+fn rfcomm_channel(value: &[u8]) -> Option<u8> {
+    let (kind, mut rest, _) = element(value)?;
+    while let Some((inner, body, used)) = element(rest) {
+        let channel = match (kind, inner) {
+            (DE_SEQUENCE, DE_SEQUENCE) => protocol_channel(body),
+            (DE_ALTERNATIVE, DE_SEQUENCE) => rfcomm_channel(&rest[..used]),
+            _ => None,
+        };
+        if channel.is_some() {
+            return channel;
+        }
+        rest = &rest[used..];
+    }
+    None
+}
+
+/// The channel of one protocol descriptor, if the protocol is RFCOMM
+fn protocol_channel(descriptor: &[u8]) -> Option<u8> {
+    let (DE_UUID, uuid, used) = element(descriptor)? else { return None };
+    if uuid_string(uuid)? != RFCOMM {
+        return None;
+    }
+    let (DE_UINT, &[channel], _) = element(&descriptor[used..])? else { return None };
+    (1..=30).contains(&channel).then_some(channel)
 }
 
 fn uint16(value: &[u8]) -> Option<u16> {
@@ -324,6 +361,32 @@ mod tests {
             values.insert((1, *a), v.clone());
         }
         assert_eq!(records(&values).len(), 2);
+    }
+
+    #[test]
+    fn rfcomm_channel_of_the_protocol_list() {
+        // L2CAP, then RFCOMM channel 5 (as on a serial port record)
+        let serial = [0x35, 0x0C, 0x35, 0x03, 0x19, 0x01, 0x00, 0x35, 0x05, 0x19, 0x00, 0x03, 0x08, 0x05];
+        assert_eq!(rfcomm_channel(&serial), Some(5));
+        // L2CAP alone (an A2DP record): none
+        assert_eq!(rfcomm_channel(&[0x35, 0x08, 0x35, 0x06, 0x19, 0x01, 0x00, 0x09, 0x00, 0x19]), None);
+        // Alternatives: the first with RFCOMM
+        let mut alt = vec![0x3D, 0x15, 0x35, 0x05, 0x35, 0x03, 0x19, 0x01, 0x00];
+        alt.extend(&serial);
+        assert_eq!(rfcomm_channel(&alt), Some(5));
+        // A channel out of range, a 16-bit channel, a cut list: none
+        assert_eq!(rfcomm_channel(&[0x35, 0x07, 0x35, 0x05, 0x19, 0x00, 0x03, 0x08, 0x00]), None);
+        assert_eq!(rfcomm_channel(&[0x35, 0x07, 0x35, 0x05, 0x19, 0x00, 0x03, 0x08, 0x1F]), None);
+        assert_eq!(rfcomm_channel(&[0x35, 0x08, 0x35, 0x06, 0x19, 0x00, 0x03, 0x09, 0x00, 0x05]), None);
+        assert_eq!(rfcomm_channel(&serial[..serial.len() - 1]), None);
+
+        let mut values = BTreeMap::new();
+        values.insert((0, ATTR_SERVICE_CLASS_ID_LIST), vec![0x35, 0x03, 0x19, 0x11, 0x01]);
+        values.insert((0, ATTR_PROTOCOL_DESCRIPTOR_LIST), serial.to_vec());
+        values.insert((1, ATTR_SERVICE_CLASS_ID_LIST), vec![0x35, 0x03, 0x19, 0x11, 0x0B]);
+        let r = records(&values);
+        assert_eq!(r[0].rfcomm_channel, Some(5));
+        assert_eq!(r[1].rfcomm_channel, None);
     }
 
     #[test]

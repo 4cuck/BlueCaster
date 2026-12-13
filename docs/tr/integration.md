@@ -252,6 +252,8 @@ Parametreleri ve sonuçlarıyla birlikte tam liste, `protocol.rs` içindeki `Met
 - Hatalar: `rfcomm.not_connected`, `rfcomm.service_not_found`, `rfcomm.service_reserved`, `rfcomm.open_failed`, `rfcomm.busy`.
 - Kulaklık seti ve eller serbest hizmetleri (`1108`, `1112`, `111E`, `111F`), UUID biçimi ne olursa olsun `rfcomm.service_reserved` hatasıyla reddedilir. BlueCaster bu hizmetleri kulaklık seti mikrofonu için kullanır.
 - Geçiş için Classic (A2DP) bağlantısı gerekir. LE Audio üzerinden bağlanan bir cihaz için `rfcomm.open` her zaman `rfcomm.not_connected` döndürür.
+- Birçok kulaklık, denetim hizmetinde yalnızca bir istemci kabul eder. Bir istemci kulaklığa kanal açtığı anda BlueCaster kendi denetim kanalını kapatır. İstemcinin çekirdekle bağlantısı sona erdiğinde BlueCaster bu kanalı yeniden açar.
+- İstemci kulaklığı denetlediği sürece BlueCaster, kulaklığın istemciye bildirdiği gürültü denetimi, ekolayzer ve çoklu bağlantı ayarlarını gösterir. Kullanıcılar bu ayarları BlueCaster'da değiştiremez.
 
 ### Gönderme ve alma
 

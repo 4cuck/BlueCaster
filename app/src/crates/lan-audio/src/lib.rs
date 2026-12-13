@@ -18,6 +18,12 @@
 //!
 //! The datagrams, the key schedule and what each check defends against are
 //! in [`wire`]. Nothing here knows the rest of the app.
+//!
+//! Tests keep the link on this PC ([`set_loopback_only`], or
+//! [`LOOPBACK_VAR`] for a whole process): every socket then binds a loopback
+//! address, and discovery asks 127.0.0.1 and ::1 instead of the networks.
+//! Windows Firewall asks for administrator rights when a new program listens
+//! on a network address, as each new test build would.
 
 #![forbid(unsafe_code)]
 
@@ -40,7 +46,41 @@ pub use receive::{
 };
 pub use send::{CaptureSink, Sender, SenderConfig, SenderStats};
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use zeroize::Zeroize;
+
+/// Set (to anything but "" or "0") for a process whose link stays on this
+/// PC, as [`set_loopback_only`] does: the emulator's cores
+pub const LOOPBACK_VAR: &str = "BLUECASTER_PC_LINK_LOOPBACK";
+
+static LOOPBACK_SET: AtomicBool = AtomicBool::new(false);
+
+/// Keeps this process's link on this PC from now on (tests); there is no
+/// way back
+pub fn set_loopback_only() {
+    LOOPBACK_SET.store(true, Ordering::Relaxed);
+}
+
+/// The link stays on this PC: [`set_loopback_only`] was called or
+/// [`LOOPBACK_VAR`] is set
+pub fn loopback_only() -> bool {
+    static FROM_ENV: OnceLock<bool> = OnceLock::new();
+    LOOPBACK_SET.load(Ordering::Relaxed)
+        || *FROM_ENV.get_or_init(|| std::env::var(LOOPBACK_VAR).is_ok_and(|v| !v.is_empty() && v != "0"))
+}
+
+/// The address a socket of the given family binds: any, or loopback only
+pub(crate) fn local_ip(v6: bool) -> IpAddr {
+    match (v6, loopback_only()) {
+        (false, false) => Ipv4Addr::UNSPECIFIED.into(),
+        (false, true) => Ipv4Addr::LOCALHOST.into(),
+        (true, false) => Ipv6Addr::UNSPECIFIED.into(),
+        (true, true) => Ipv6Addr::LOCALHOST.into(),
+    }
+}
 
 /// An install id: 16 random bytes, made once per installation and kept
 pub type PeerId = [u8; wire::ID_LEN];

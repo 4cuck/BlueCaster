@@ -12,8 +12,6 @@ pub fn action_label(action: HotkeyAction) -> String {
         HotkeyAction::NextDevice => "ui.settings.key_next_device",
         HotkeyAction::MicMute => "ui.settings.key_mic_mute",
         HotkeyAction::Resync => "ui.settings.resync_key",
-        HotkeyAction::NoiseCycle => "ui.settings.key_noise_cycle",
-        HotkeyAction::NoiseOff => "ui.home.noise_off",
         HotkeyAction::NoiseCancellation => "ui.home.noise_cancellation",
         HotkeyAction::NoiseTransparency => "ui.home.noise_transparency",
         HotkeyAction::NoiseAdaptive => "ui.home.noise_adaptive",
@@ -94,12 +92,15 @@ mod tests {
 
     #[test]
     fn the_first_action_with_a_key_keeps_it() {
-        let keys = [("noise_cycle", "win+alt+n"), ("noise_off", "Alt+Win+N"), ("resync", "ctrl+alt+r")]
+        let keys = [("noise_cancellation", "win+alt+n"), ("noise_transparency", "Alt+Win+N"), ("resync", "ctrl+alt+r")]
             .iter()
             .map(|(a, k)| ((*a).to_owned(), (*k).to_owned()))
             .collect();
-        assert_eq!(earlier_with_same_key(&keys, HotkeyAction::NoiseOff), Some(HotkeyAction::NoiseCycle));
-        assert_eq!(earlier_with_same_key(&keys, HotkeyAction::NoiseCycle), None);
+        assert_eq!(
+            earlier_with_same_key(&keys, HotkeyAction::NoiseTransparency),
+            Some(HotkeyAction::NoiseCancellation)
+        );
+        assert_eq!(earlier_with_same_key(&keys, HotkeyAction::NoiseCancellation), None);
         assert_eq!(earlier_with_same_key(&keys, HotkeyAction::MicMute), None);
     }
 }

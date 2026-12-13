@@ -252,6 +252,8 @@ BlueCaster 창이 쓰는 다음 메서드는 도구에서 주의해서 써야 �
 - 오류: `rfcomm.not_connected`, `rfcomm.service_not_found`, `rfcomm.service_reserved`, `rfcomm.open_failed`, `rfcomm.busy`.
 - 헤드셋 및 핸즈프리 서비스(`1108`, `1112`, `111E`, `111F`)는 어느 UUID 형식으로 지정해도 `rfcomm.service_reserved`로 거부됩니다. BlueCaster가 헤드셋 마이크에 사용하기 때문입니다.
 - RFCOMM 패스스루에는 Classic(A2DP) 연결이 필요합니다. LE Audio로 연결된 장치에서는 `rfcomm.open`이 항상 `rfcomm.not_connected`를 반환합니다.
+- 많은 헤드폰은 제어 서비스에 클라이언트를 하나만 받습니다. 클라이언트가 헤드폰에 채널을 열면 BlueCaster는 자체 제어 채널을 닫습니다. 클라이언트의 파이프 연결이 끝나면 BlueCaster가 이 채널을 다시 엽니다.
+- 클라이언트가 헤드폰을 제어하는 동안 BlueCaster는 헤드폰이 클라이언트에 보고한 소음 제어, 이퀄라이저, 멀티포인트 설정을 표시합니다. 사용자는 BlueCaster에서 이 설정을 바꿀 수 없습니다.
 
 ### 보내기와 받기
 

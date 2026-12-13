@@ -40,6 +40,33 @@
 //! the combined hi-res codec setting of some models and their dual
 //! connection switch.
 //!
+//! Noise control ([`CONTROL`]) is known for the older framing only: the
+//! newer one lays the mode out differently, its values unknown, so
+//! headphones that answer only in it get none. The capability read (0xD8)
+//! comes first: the low half of its first data byte is 0 on headphones
+//! without noise control. The mode is read with 0xCC (first data byte: 1
+//! off, 2 noise cancelling, 3 ambient sound) and written with 0xC1 plus the
+//! mode. A write is answered under 0xC1 and read back before the new mode
+//! shows. Writes are spaced: the headphones may pass over a second one that
+//! comes too soon. The capabilities do not tell which modes there are, so
+//! the three are offered once a read gives one of them, and a mode the
+//! headphones refuse is dropped. The battery is one value for both sides:
+//! not read.
+//!
+//! The equalizer preset, in the older framing too, is read with 0xD5 (one
+//! data byte: the preset's place in a list) and written with 0xC4 plus that
+//! byte. The headphones echo the value, and the preset is read back before
+//! it shows; they also send 0xD5 by themselves when the preset changed. They
+//! take any value without a check, so only a preset of the list is written.
+//! The list comes from byte 13 of the capability read, not from the model;
+//! a list not known gets no presets. The custom curve that ends most lists
+//! is left out: the gain scale of the custom bands is not known, so they
+//! are neither shown nor set. The dual connection switch is not offered:
+//! its values are not known either.
+//!
+//! While another app controls the headphones, the mode and the preset show
+//! from their answers in the older framing ([`Protocol::observe`]).
+//!
 //! Not tried with real headphones yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
 
@@ -47,8 +74,10 @@ use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
+use ipc::{BudsStatus, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
+use super::control::{Control, Out, Protocol};
 use super::{Asked, CodecSwitch};
 
 /// The control service (RFCOMM) ([`super::Vendor::services`])
@@ -513,6 +542,469 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     }
 }
 
+/// Noise control and the equalizer preset over the control service
+/// ([`super::Vendor::control`])
+pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: |_| Box::new(Noise::new()) };
+
+const CAPABILITIES: u8 = 0xD8;
+const NOISE_READ: u8 = 0xCC;
+const NOISE_WRITE: u8 = 0xC1;
+const EQ_READ: u8 = 0xD5;
+const EQ_WRITE: u8 = 0xC4;
+/// The capability byte that names the equalizer's preset list
+const CAPABILITY_EQ: usize = 13;
+
+const NOISE_OFF: u8 = 0x01;
+const NOISE_CANCELLING: u8 = 0x02;
+const NOISE_AMBIENT: u8 = 0x03;
+
+/// The modes offered once a read gives one of them, in this order
+const NOISE_MODES: [NoiseMode; 3] = [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];
+/// Reads sent before the headphones count as not answering
+const READ_TRIES: u32 = 2;
+/// Between two writes: the headphones pass over a write that comes sooner
+/// after another
+const WRITE_GAP: Duration = Duration::from_millis(1250);
+
+/// The preset lists, by the capability byte [`CAPABILITY_EQ`]; a preset's
+/// value is its place in the list. Edifier's app ends most lists with the
+/// custom curve, left out here: custom bands are not set. Lists with a name
+/// not known are left out too.
+const PRESET_LISTS: [(u8, &[&str]); 23] = [
+    (0x01, &["Classic", "Pop", "Classical", "Rock"]),
+    (0x03, &["Classic", "Pop", "Rock"]),
+    (0x04, &["Classic", "Pop", "Classical", "Rock"]),
+    (0x06, &["Classic", "Surround", "Gaming"]),
+    (0x07, &["Classic", "Dynamic"]),
+    (0x08, &["Classic", "Dynamic", "Surround"]),
+    (0x09, &["Classic", "Hi-Fi", "Stax"]),
+    (0x0A, &["Classic", "Monitor", "Dynamic", "Vocal"]),
+    (0x0B, &["Classic", "Gaming", "Classical", "Dynamic"]),
+    (0x0C, &["Music", "Gaming", "Movie"]),
+    (0x0D, &["Music", "Gaming"]),
+    (0x0E, &["Music", "Gaming", "Movie"]),
+    (0x0F, &["Music", "Gaming", "Movie"]),
+    (0x10, &["Classic", "Monitor", "Dynamic", "Vocal"]),
+    (0x11, &["Classic", "Monitor", "Gaming", "Vocal"]),
+    (0x12, &["Music", "Monitor", "Gaming", "Movie"]),
+    (0x16, &["Original", "Dynamic", "Monitor"]),
+    (0x17, &["Original", "Dynamic", "Electrostatic"]),
+    (0x18, &["Classic", "Dynamic"]),
+    (0x19, &["Classic", "Bassy", "Vocal"]),
+    (0x1B, &["Classic", "Classical", "Bassy", "Rock"]),
+    (0x1E, &["Monitor", "Music"]),
+    (0x20, &["Classic", "Dynamic", "Vocal"]),
+];
+/// Not in [`PRESET_LISTS`] as it holds two more: Theatre and the custom curve
+const PRESETS_23: &[&str] = &["Classic", "Pop", "Classical", "Rock", "Theatre"];
+
+/// The presets of the capability byte `scheme`; None: no equalizer, or a
+/// list not known
+fn preset_list(scheme: u8) -> Option<&'static [&'static str]> {
+    if scheme == 0x23 {
+        return Some(PRESETS_23);
+    }
+    PRESET_LISTS.iter().find(|(s, _)| *s == scheme).map(|(_, l)| *l)
+}
+
+fn noise_mode(value: u8) -> Option<NoiseMode> {
+    match value {
+        NOISE_OFF => Some(NoiseMode::Off),
+        NOISE_CANCELLING => Some(NoiseMode::NoiseCancellation),
+        NOISE_AMBIENT => Some(NoiseMode::Transparency),
+        _ => None,
+    }
+}
+
+fn noise_value(mode: NoiseMode) -> Option<u8> {
+    match mode {
+        NoiseMode::Off => Some(NOISE_OFF),
+        NoiseMode::NoiseCancellation => Some(NOISE_CANCELLING),
+        NoiseMode::Transparency => Some(NOISE_AMBIENT),
+        NoiseMode::Adaptive => None,
+    }
+}
+
+/// Whether the capability read's first data byte tells noise control
+fn has_noise_control(first: u8) -> bool {
+    first & 0x0F != 0
+}
+
+/// Shows the preset `value` of `presets` in `status`; a value past the list
+/// (the custom curve, or one not known) shows as none
+fn show_eq(status: &mut BudsStatus, presets: &[&str], value: u8) {
+    let eq = status.eq.get_or_insert_with(|| EqStatus {
+        presets: presets.iter().map(|n| n.to_string()).collect(),
+        ..EqStatus::default()
+    });
+    eq.preset = (usize::from(value) < presets.len()).then_some(u32::from(value));
+}
+
+/// The value a write's answer gives back: a mode write's value answer; a
+/// preset write's acknowledgement or value answer, which echo the preset
+fn echo(f: &Frame, s: Setting) -> Option<u8> {
+    match s {
+        Setting::Noise(_) => match reply(f, NOISE_WRITE, Framing::Old) {
+            Some(Reply::Value(v)) => Some(v),
+            _ => None,
+        },
+        Setting::Eq(_) => f.data.first().copied(),
+    }
+}
+
+/// A setting written
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    Noise(NoiseMode),
+    /// A preset's value
+    Eq(u8),
+}
+
+impl Setting {
+    fn command(self) -> u8 {
+        match self {
+            Setting::Noise(_) => NOISE_WRITE,
+            Setting::Eq(_) => EQ_WRITE,
+        }
+    }
+
+    /// The value written; None: not one written
+    fn value(self) -> Option<u8> {
+        match self {
+            Setting::Noise(mode) => noise_value(mode),
+            Setting::Eq(p) => Some(p),
+        }
+    }
+
+    /// The read that shows it
+    fn read(self) -> Pending {
+        match self {
+            Setting::Noise(_) => Pending::Mode,
+            Setting::Eq(_) => Pending::Preset,
+        }
+    }
+}
+
+/// The answer waited for
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Capabilities,
+    Mode,
+    Preset,
+    Write(Setting),
+}
+
+/// The noise control and equalizer protocol, in the older framing
+struct Noise {
+    frames: Frames,
+    pending: Option<Pending>,
+    /// When the pending answer is given up on
+    until: Option<Instant>,
+    tries: u32,
+    /// Reads still to send after the capabilities, in order
+    reads: Vec<Pending>,
+    /// Asked for while another request was pending or too soon after a
+    /// write, one per kind, in order
+    queued: Vec<Setting>,
+    last_write: Option<Instant>,
+    /// Written, not read back yet
+    asked: Option<Setting>,
+    /// Modes the headphones refused
+    refused: Vec<NoiseMode>,
+    /// The capabilities tell no noise control
+    no_noise: bool,
+    /// The equalizer presets, as the capabilities tell them
+    presets: Option<&'static [&'static str]>,
+    /// No noise control and no equalizer, or no answer: nothing more is sent
+    done: bool,
+}
+
+impl Noise {
+    fn new() -> Noise {
+        Noise {
+            frames: Frames::new(Framing::Old),
+            pending: None,
+            until: None,
+            tries: 0,
+            reads: Vec::new(),
+            queued: Vec::new(),
+            last_write: None,
+            asked: None,
+            refused: Vec::new(),
+            no_noise: false,
+            presets: None,
+            done: false,
+        }
+    }
+
+    fn request(&mut self, pending: Pending, out: &mut Out) {
+        let f = match pending {
+            Pending::Capabilities => frame(Framing::Old, CAPABILITIES, &[]),
+            Pending::Mode => frame(Framing::Old, NOISE_READ, &[]),
+            Pending::Preset => frame(Framing::Old, EQ_READ, &[]),
+            Pending::Write(s) => {
+                let Some(value) = s.value() else { return };
+                self.last_write = Some(Instant::now());
+                self.asked = Some(s);
+                frame(Framing::Old, s.command(), &[value])
+            }
+        };
+        if self.pending != Some(pending) {
+            self.tries = 0;
+        }
+        self.tries += 1;
+        self.pending = Some(pending);
+        self.until = Some(Instant::now() + ANSWER_TIMEOUT);
+        out.send(f);
+    }
+
+    fn settled(&mut self) {
+        self.pending = None;
+        self.until = None;
+        self.tries = 0;
+    }
+
+    /// When a queued write may go
+    fn write_at(&self, now: Instant) -> Option<Instant> {
+        if self.done || self.pending.is_some() || !self.reads.is_empty() || self.queued.is_empty() {
+            return None;
+        }
+        Some(self.last_write.map_or(now, |t| t + WRITE_GAP))
+    }
+
+    /// Once nothing is pending: the next first read, else the queued write
+    /// once the gap passed
+    fn next(&mut self, now: Instant, out: &mut Out) {
+        if self.done || self.pending.is_some() {
+            return;
+        }
+        if !self.reads.is_empty() {
+            let r = self.reads.remove(0);
+            self.request(r, out);
+        } else if self.write_at(now).is_some_and(|at| at <= now) {
+            let s = self.queued.remove(0);
+            self.request(Pending::Write(s), out);
+        }
+    }
+
+    /// Asks for `s` once nothing is pending and the gap passed
+    fn queue(&mut self, s: Setting, out: &mut Out) {
+        self.queued.retain(|q| std::mem::discriminant(q) != std::mem::discriminant(&s));
+        self.queued.push(s);
+        self.next(Instant::now(), out);
+    }
+
+    fn offer(&self, out: &mut Out) {
+        out.status.noise_modes = NOISE_MODES.iter().copied().filter(|m| !self.refused.contains(m)).collect();
+    }
+
+    fn refuse(&mut self, s: Setting, out: &mut Out) {
+        match s {
+            Setting::Noise(mode) => {
+                tracing::info!("Edifier: {mode:?} refused, no longer offered");
+                self.refused.push(mode);
+                self.offer(out);
+            }
+            Setting::Eq(p) => tracing::info!("Edifier: equalizer preset {p} refused"),
+        }
+    }
+
+    /// The capability answer: which reads follow
+    fn capabilities(&mut self, data: &[u8]) {
+        let Some(&first) = data.first() else {
+            tracing::info!("Edifier: no capabilities");
+            self.done = true;
+            return;
+        };
+        self.no_noise = !has_noise_control(first);
+        if self.no_noise {
+            tracing::info!("Edifier: no noise control");
+        } else {
+            self.reads.push(Pending::Mode);
+        }
+        match data.get(CAPABILITY_EQ) {
+            Some(&0) | None => {}
+            Some(&scheme) => match preset_list(scheme) {
+                Some(list) => {
+                    self.presets = Some(list);
+                    self.reads.push(Pending::Preset);
+                }
+                None => tracing::info!("Edifier: equalizer preset list {scheme:#04X} not known"),
+            },
+        }
+        self.done = self.reads.is_empty();
+    }
+
+    fn frame_in(&mut self, f: &Frame, out: &mut Out) {
+        if self.done {
+            return;
+        }
+        match (self.pending, f.command) {
+            (Some(Pending::Capabilities), CAPABILITIES) => {
+                self.settled();
+                match f.kind {
+                    VALUE => self.capabilities(&f.data),
+                    _ => {
+                        tracing::info!("Edifier: no capabilities");
+                        self.done = true;
+                    }
+                }
+            }
+            (_, NOISE_READ) if !self.no_noise => {
+                // A push while a write waits for its answer is no read-back
+                let asked = if self.pending == Some(Pending::Mode) { self.asked.take() } else { None };
+                if self.pending == Some(Pending::Mode) {
+                    self.settled();
+                }
+                let Some(Reply::Value(value)) = reply(f, NOISE_READ, Framing::Old) else { return };
+                let Some(mode) = noise_mode(value) else {
+                    tracing::info!("Edifier: noise control mode {value} not known");
+                    return;
+                };
+                if out.status.noise_modes.is_empty() && self.refused.is_empty() {
+                    self.offer(out);
+                    tracing::info!("Edifier: noise control, {mode:?}");
+                }
+                out.status.noise = Some(mode);
+                if let Some(a) = asked.filter(|&a| a != Setting::Noise(mode)) {
+                    tracing::info!("Edifier: asked for {a:?}, the headphones keep {mode:?}");
+                }
+            }
+            // The answer to a read, or pushed when the preset changed
+            (_, EQ_READ) => {
+                let Some(presets) = self.presets else { return };
+                let asked = if self.pending == Some(Pending::Preset) { self.asked.take() } else { None };
+                if self.pending == Some(Pending::Preset) {
+                    self.settled();
+                }
+                let Some(Reply::Value(value)) = reply(f, EQ_READ, Framing::Old) else { return };
+                if out.status.eq.is_none() {
+                    tracing::info!("Edifier: equalizer, {} presets, preset {value}", presets.len());
+                }
+                show_eq(&mut out.status, presets, value);
+                if let Some(a) = asked.filter(|&a| a != Setting::Eq(value)) {
+                    tracing::info!("Edifier: asked for {a:?}, the headphones keep preset {value}");
+                }
+            }
+            (Some(Pending::Write(s)), command) if command == s.command() => match echo(f, s) {
+                // An answer with another value
+                Some(v) if Some(v) != s.value() => {
+                    self.settled();
+                    self.asked = None;
+                    self.refuse(s, out);
+                }
+                // Taken: read back
+                _ => self.request(s.read(), out),
+            },
+            _ => {}
+        }
+    }
+}
+
+impl Protocol for Noise {
+    fn name(&self) -> &'static str {
+        "Edifier"
+    }
+
+    fn start(&mut self, out: &mut Out) {
+        self.request(Pending::Capabilities, out);
+    }
+
+    fn received(&mut self, data: &[u8], out: &mut Out) {
+        for f in self.frames.feed(data) {
+            self.frame_in(&f, out);
+        }
+        self.next(Instant::now(), out);
+    }
+
+    fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
+        if self.done || !out.status.noise_modes.contains(&mode) {
+            return;
+        }
+        self.queue(Setting::Noise(mode), out);
+    }
+
+    fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
+        let offered = self.presets.is_some_and(|l| preset < l.len()) && out.status.eq.is_some();
+        if let (false, true, Ok(p)) = (self.done, offered, u8::try_from(preset)) {
+            self.queue(Setting::Eq(p), out);
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        [self.until, self.write_at(Instant::now())].into_iter().flatten().min()
+    }
+
+    fn timer(&mut self, now: Instant, out: &mut Out) {
+        if self.until.is_some_and(|t| t <= now) {
+            match self.pending {
+                Some(p @ (Pending::Capabilities | Pending::Mode | Pending::Preset)) if self.tries < READ_TRIES => {
+                    self.request(p, out)
+                }
+                Some(Pending::Capabilities) => {
+                    // Headphones in the newer framing land here too
+                    tracing::info!("Edifier: no answer in the older framing, no noise control or equalizer");
+                    self.settled();
+                    self.done = true;
+                }
+                Some(Pending::Mode) => {
+                    tracing::info!("Edifier: no answer to the noise control read");
+                    self.settled();
+                }
+                Some(Pending::Preset) => {
+                    tracing::info!("Edifier: no answer to the equalizer read");
+                    self.settled();
+                }
+                // No answer to a write: it may still be taken
+                Some(Pending::Write(s)) => self.request(s.read(), out),
+                None => self.settled(),
+            }
+        }
+        self.next(now, out);
+    }
+
+    /// Only the headphones' frames are read: the app's requests (`AA`) tell
+    /// nothing their answers do not. The mode shows from a mode answer or
+    /// push (0xCC), the preset from a preset answer or push (0xD5), never
+    /// from a write's answer. A capability answer without noise control
+    /// hides it; its preset list must be known before a preset shows.
+    /// Frames of the newer framing fail the older one's sum and are passed
+    /// over.
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for f in self.frames.feed(data) {
+            if f.kind != VALUE {
+                continue;
+            }
+            match (f.command, f.data.first()) {
+                (CAPABILITIES, Some(&first)) => {
+                    self.no_noise = !has_noise_control(first);
+                    if self.no_noise {
+                        out.status.noise = None;
+                    }
+                    self.presets = f.data.get(CAPABILITY_EQ).copied().and_then(preset_list);
+                    if self.presets.is_none() {
+                        out.status.eq = None;
+                    }
+                }
+                (NOISE_READ, Some(&value)) if !self.no_noise => {
+                    if let Some(mode) = noise_mode(value) {
+                        out.status.noise = Some(mode);
+                    }
+                }
+                (EQ_READ, Some(&value)) => {
+                    if let Some(presets) = self.presets {
+                        show_eq(&mut out.status, presets, value);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,5 +1153,371 @@ mod tests {
         assert_eq!(unpack(4 << 8), None);
         assert_eq!(unpack((1 << 8) | 0x07), None);
         assert_eq!(unpack(u32::MAX), None);
+    }
+
+    /// A frame from the headphones in the older framing
+    fn old_answer(kind: u8, command: u8, data: &[u8]) -> Vec<u8> {
+        let mut f = vec![kind, (data.len() + 1) as u8, command];
+        f.extend(data);
+        f.extend(old_sum(&f).to_be_bytes());
+        f
+    }
+
+    /// A noise control run up to the first mode read: `first` is the
+    /// capability byte, `mode` the mode read
+    fn noise_run(first: u8, mode: u8) -> (Noise, Out) {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 D8 21 9C")]);
+        p.received(&old_answer(VALUE, CAPABILITIES, &[first, 1, 1, 1, 1, 1, 1, 1, 0]), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 CC 21 90")]);
+        // In pieces
+        for b in old_answer(VALUE, NOISE_READ, &[mode, 6]) {
+            p.received(&[b], &mut out);
+        }
+        (p, out)
+    }
+
+    #[test]
+    fn noise_control_requests() {
+        assert_eq!(frame(Framing::Old, CAPABILITIES, &[]), hex("AA 01 D8 21 9C"));
+        assert_eq!(frame(Framing::Old, NOISE_READ, &[]), hex("AA 01 CC 21 90"));
+        assert_eq!(frame(Framing::Old, NOISE_WRITE, &[NOISE_OFF]), hex("AA 02 C1 01 21 87"));
+        assert_eq!(frame(Framing::Old, NOISE_WRITE, &[NOISE_CANCELLING]), hex("AA 02 C1 02 21 88"));
+        assert_eq!(frame(Framing::Old, NOISE_WRITE, &[NOISE_AMBIENT]), hex("AA 02 C1 03 21 89"));
+        for m in NOISE_MODES {
+            assert_eq!(noise_mode(noise_value(m).unwrap()), Some(m));
+        }
+        assert_eq!(noise_value(NoiseMode::Adaptive), None);
+        assert_eq!(noise_mode(0), None);
+        assert_eq!(noise_mode(4), None);
+        assert!(has_noise_control(0x03));
+        assert!(has_noise_control(0x81));
+        assert!(!has_noise_control(0x80));
+        assert!(!has_noise_control(0x00));
+    }
+
+    #[test]
+    fn noise_control_run() {
+        let (mut p, mut out) = noise_run(0x03, NOISE_CANCELLING);
+        assert_eq!(out.status.noise_modes, NOISE_MODES);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(out.status.left, None);
+        // A write, acknowledged, then read back
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 02 C1 03 21 89")]);
+        p.received(&old_answer(ACK, NOISE_WRITE, &[]), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 CC 21 90")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        p.received(&old_answer(VALUE, NOISE_READ, &[NOISE_AMBIENT, 6]), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // Too soon after the last write: sent once the gap passed
+        p.set_noise(NoiseMode::Off, &mut out);
+        assert!(out.take_sent().is_empty());
+        let at = p.deadline().unwrap();
+        p.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 02 C1 01 21 87")]);
+        // The echo and the read-back in one piece
+        let mut both = old_answer(VALUE, NOISE_WRITE, &[NOISE_OFF]);
+        p.received(&both, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 CC 21 90")]);
+        both = old_answer(VALUE, NOISE_READ, &[NOISE_OFF, 6]);
+        both.extend(old_answer(VALUE, 0xD0, &[0x4D]));
+        p.received(&both, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert_eq!(p.deadline(), None);
+        // A change made on the headphones
+        p.received(&old_answer(VALUE, NOISE_READ, &[NOISE_CANCELLING, 6]), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn noise_control_refused_and_unanswered() {
+        let (mut p, mut out) = noise_run(0x01, NOISE_OFF);
+        p.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 02 C1 02 21 88")]);
+        // Answered with another value: refused, no longer offered
+        p.received(&old_answer(VALUE, NOISE_WRITE, &[NOISE_OFF]), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::Transparency]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Not offered: not sent
+        p.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        p.set_noise(NoiseMode::Adaptive, &mut out);
+        assert_eq!(p.deadline(), None);
+        // No answer to a write: read back
+        let at = p.last_write.unwrap() + WRITE_GAP;
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        p.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 02 C1 03 21 89")]);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 CC 21 90")]);
+        // The headphones keep their mode: shown as it is
+        p.received(&old_answer(VALUE, NOISE_READ, &[NOISE_OFF, 6]), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+    }
+
+    #[test]
+    fn no_noise_control() {
+        // The capabilities tell none: no mode read
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        out.take_sent();
+        p.received(&old_answer(VALUE, CAPABILITIES, &[0x80, 1]), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert!(out.status.noise_modes.is_empty());
+        p.set_noise(NoiseMode::Off, &mut out);
+        assert!(out.take_sent().is_empty());
+        // No answer at all (or the newer framing): one resend, then nothing
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        out.take_sent();
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 D8 21 9C")]);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(p.deadline(), None);
+        assert!(out.status.noise_modes.is_empty());
+        // A mode read with a value not known: nothing offered
+        let (_, out) = noise_run(0x03, 0x07);
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.noise, None);
+    }
+
+    /// Feeds `bytes` one by one, `from_earbuds` as given
+    fn watch(p: &mut Noise, out: &mut Out, bytes: &[u8], from_earbuds: bool) {
+        for &b in bytes {
+            p.observe(&[b], from_earbuds, out);
+        }
+    }
+
+    #[test]
+    fn watched_in_both_directions() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        // The app's capability read and the answer, interleaved byte by byte
+        let request = hex("AA 01 D8 21 9C");
+        let answer = old_answer(VALUE, CAPABILITIES, &[0x03, 1, 1, 1, 1, 1, 1, 1, 0]);
+        for (i, &b) in answer.iter().enumerate() {
+            if let Some(&r) = request.get(i) {
+                p.observe(&[r], false, &mut out);
+            }
+            p.observe(&[b], true, &mut out);
+        }
+        assert_eq!(out.status.noise, None);
+        // The mode read and its answer
+        watch(&mut p, &mut out, &hex("AA 01 CC 21 90"), false);
+        watch(&mut p, &mut out, &old_answer(VALUE, NOISE_READ, &[NOISE_CANCELLING, 6]), true);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // A write and its answer: not enough on their own
+        watch(&mut p, &mut out, &hex("AA 02 C1 03 21 89"), false);
+        p.observe(&old_answer(VALUE, NOISE_WRITE, &[NOISE_AMBIENT]), true, &mut out);
+        p.observe(&old_answer(ACK, NOISE_WRITE, &[]), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // The read-back, with another answer in the same piece
+        let mut both = old_answer(VALUE, NOISE_READ, &[NOISE_AMBIENT, 6]);
+        both.extend(hex("BB 02 D0 4D 21 F3"));
+        p.observe(&both, true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // A change made on the headphones
+        p.observe(&old_answer(VALUE, NOISE_READ, &[NOISE_OFF, 6]), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // A mode frame sent by the app is no report
+        p.observe(&old_answer(VALUE, NOISE_READ, &[NOISE_CANCELLING, 6]), false, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.left, None);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn watched_without_noise_control_or_sense() {
+        // Capabilities without noise control: a mode answer is not shown
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.observe(&old_answer(VALUE, CAPABILITIES, &[0x80, 1]), true, &mut out);
+        p.observe(&old_answer(VALUE, NOISE_READ, &[NOISE_CANCELLING, 6]), true, &mut out);
+        assert_eq!(out.status.noise, None);
+        // Garbage, a wrong sum, the newer framing, a mode not known: no change
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.observe(&old_answer(VALUE, NOISE_READ, &[NOISE_OFF, 6]), true, &mut out);
+        let mut bad = old_answer(VALUE, NOISE_READ, &[NOISE_AMBIENT, 6]);
+        let last = bad.len() - 1;
+        bad[last] ^= 0x01;
+        p.observe(&bad, true, &mut out);
+        p.observe(&hex("BB EC CC 00 02 10 02 B5"), true, &mut out);
+        p.observe(&old_answer(VALUE, NOISE_READ, &[0x07, 6]), true, &mut out);
+        p.observe(b"\r\n+CIND: 0,0\r\nOK\r\n", true, &mut out);
+        p.observe(&[0xBB; 300], true, &mut out);
+        p.observe(&[0xCC, 0x00, 0xFF], true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    /// Capability data: `first` and the preset list `scheme` at byte 13
+    fn capabilities(first: u8, scheme: u8) -> Vec<u8> {
+        let mut d = vec![first, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, scheme];
+        d.extend([0; 6]);
+        d
+    }
+
+    /// A run up to the first preset read, answered with `preset`; noise
+    /// control off
+    fn eq_run(scheme: u8, preset: u8) -> (Noise, Out) {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        out.take_sent();
+        p.received(&old_answer(VALUE, CAPABILITIES, &capabilities(0x03, scheme)), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 CC 21 90")]);
+        p.received(&old_answer(VALUE, NOISE_READ, &[NOISE_OFF, 6]), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 D5 21 99")]);
+        for b in old_answer(VALUE, EQ_READ, &[preset]) {
+            p.received(&[b], &mut out);
+        }
+        (p, out)
+    }
+
+    #[test]
+    fn eq_frames_and_lists() {
+        assert_eq!(frame(Framing::Old, EQ_READ, &[]), hex("AA 01 D5 21 99"));
+        assert_eq!(frame(Framing::Old, EQ_WRITE, &[1]), hex("AA 02 C4 01 21 8A"));
+        assert_eq!(old_answer(VALUE, EQ_READ, &[0]), hex("BB 02 D5 00 21 AB"));
+        assert_eq!(old_answer(ACK, EQ_WRITE, &[1]), hex("CC 02 C4 01 21 AC"));
+        assert_eq!(preset_list(0x01), Some(&["Classic", "Pop", "Classical", "Rock"][..]));
+        assert_eq!(preset_list(0x0C), Some(&["Music", "Gaming", "Movie"][..]));
+        assert_eq!(preset_list(0x23).map(<[_]>::len), Some(5));
+        // No equalizer, names not known, a list not known
+        for scheme in [0x00, 0x02, 0x1A, 0x1D, 0x2A, 0xFF] {
+            assert_eq!(preset_list(scheme), None, "{scheme:#04X}");
+        }
+    }
+
+    #[test]
+    fn eq_run_and_pushes() {
+        let (mut p, mut out) = eq_run(0x01, 0);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.presets, ["Classic", "Pop", "Classical", "Rock"]);
+        assert_eq!(eq.preset, Some(0));
+        assert!(eq.bands.is_empty() && eq.gains.is_empty());
+        assert_eq!(out.status.multipoint, None);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Pop: acknowledged with the value, read back, then shown
+        p.set_eq_preset(1, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 02 C4 01 21 8A")]);
+        p.received(&hex("CC 02 C4 01 21 AC"), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 D5 21 99")]);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        p.received(&old_answer(VALUE, EQ_READ, &[1]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        // A mode asked for right after: sent once the gap passed
+        p.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        assert!(out.take_sent().is_empty());
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 02 C1 02 21 88")]);
+        // Pushed by the headphones
+        p.received(&old_answer(VALUE, EQ_READ, &[3]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(3));
+        // Not a preset of the list (the custom curve of another list): none
+        p.received(&old_answer(VALUE, EQ_READ, &[4]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, None);
+        assert_eq!(out.status.eq.as_ref().unwrap().presets.len(), 4);
+        // Not offered: not written
+        p.set_eq_preset(4, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn eq_refused_and_unanswered() {
+        let (mut p, mut out) = eq_run(0x0C, 2);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        p.set_eq_preset(0, &mut out);
+        assert_eq!(out.take_sent(), [frame(Framing::Old, EQ_WRITE, &[0])]);
+        // Echoed with another value: refused, no read-back
+        p.received(&old_answer(ACK, EQ_WRITE, &[2]), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        assert_eq!(out.status.eq.as_ref().unwrap().presets.len(), 3);
+        // No answer: read back
+        p.set_eq_preset(1, &mut out);
+        p.timer(p.last_write.unwrap() + WRITE_GAP, &mut out);
+        assert_eq!(out.take_sent(), [frame(Framing::Old, EQ_WRITE, &[1])]);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 D5 21 99")]);
+        p.received(&old_answer(VALUE, EQ_READ, &[1]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        assert_eq!(p.deadline(), None);
+    }
+
+    #[test]
+    fn eq_without_noise_control_or_list() {
+        // An equalizer, no noise control: the preset read comes first
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        out.take_sent();
+        p.received(&old_answer(VALUE, CAPABILITIES, &capabilities(0x80, 0x20)), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 D5 21 99")]);
+        p.received(&old_answer(VALUE, EQ_READ, &[1]), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.presets, ["Classic", "Dynamic", "Vocal"]);
+        assert_eq!(eq.preset, Some(1));
+        // A mode push is not taken
+        p.received(&old_answer(VALUE, NOISE_READ, &[NOISE_CANCELLING, 6]), &mut out);
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.noise, None);
+        // A list not known, no noise control: nothing more sent
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        out.take_sent();
+        p.received(&old_answer(VALUE, CAPABILITIES, &capabilities(0x80, 0x2A)), &mut out);
+        assert!(out.take_sent().is_empty());
+        p.received(&old_answer(VALUE, EQ_READ, &[0]), &mut out);
+        p.set_eq_preset(0, &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.eq, None);
+        // The preset read never answered: one resend, then no equalizer
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        out.take_sent();
+        p.received(&old_answer(VALUE, CAPABILITIES, &capabilities(0x00, 0x01)), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 D5 21 99")]);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA 01 D5 21 99")]);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(p.deadline(), None);
+        assert_eq!(out.status.eq, None);
+        p.set_eq_preset(0, &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn eq_watched() {
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        // A preset before the list is known: not shown
+        p.observe(&old_answer(VALUE, EQ_READ, &[1]), true, &mut out);
+        assert_eq!(out.status.eq, None);
+        watch(&mut p, &mut out, &old_answer(VALUE, CAPABILITIES, &capabilities(0x03, 0x01)), true);
+        watch(&mut p, &mut out, &hex("BB 02 D5 00 21 AB"), true);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        // The app's write and its acknowledgement alone change nothing
+        watch(&mut p, &mut out, &hex("AA 02 C4 01 21 8A"), false);
+        watch(&mut p, &mut out, &hex("CC 02 C4 01 21 AC"), true);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        // The read-back
+        p.observe(&old_answer(VALUE, EQ_READ, &[1]), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        // Sent by the app: no report
+        p.observe(&old_answer(VALUE, EQ_READ, &[2]), false, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        assert!(out.take_sent().is_empty());
     }
 }

@@ -252,6 +252,8 @@ sequenceDiagram
 - 错误：`rfcomm.not_connected`、`rfcomm.service_not_found`、`rfcomm.service_reserved`、`rfcomm.open_failed`、`rfcomm.busy`。
 - 耳机和免提服务（`1108`、`1112`、`111E`、`111F`）无论使用哪种 UUID 形式，都会被拒绝并返回 `rfcomm.service_reserved`。BlueCaster 将这些服务用于耳机麦克风。
 - RFCOMM 直通需要经典蓝牙（A2DP）连接。对于通过 LE Audio 连接的设备，`rfcomm.open` 始终返回 `rfcomm.not_connected`。
+- 许多耳机的控制服务只接受一个客户端。客户端一旦打开到耳机的信道，BlueCaster 就会关闭自己的控制信道。客户端的管道连接结束后，BlueCaster 会重新打开该信道。
+- 在客户端控制耳机期间，BlueCaster 显示耳机向该客户端报告的噪声控制、均衡器和多点连接设置。用户无法在 BlueCaster 中更改这些设置。
 
 ### 发送和接收
 

@@ -1,0 +1,1376 @@
+//! Sennheiser headphones (Momentum 4, the ACCENTUM family): noise control
+//! and the battery over Sennheiser's own control service.
+//!
+//! The headphones speak Qualcomm's GAIA protocol: a packet is `FF |
+//! version (03; 01 and 04 also read) | flags | payload length | vendor
+//! (2 bytes) | command (2 bytes) | payload`, big endian. Flag bit 0 adds a
+//! trailing XOR of all bytes before it, flag bit 1 a second length byte;
+//! the packets sent use neither. Every command is under Sennheiser's vendor
+//! id, 0x0495. The command word holds a feature (7 bits), a type (2 bits:
+//! command, notification, answer, error) and the command within the feature
+//! (7 bits).
+//!
+//! Noise cancellation is a switch of its own (feature 13), and so is
+//! transparency on the ACCENTUM models (feature 12). Momentum 4 adds
+//! adaptive noise cancellation as one of the modes in a list of (mode,
+//! state) pairs (feature 13, mode 3). All three are read at the start; what
+//! answers is what is offered, whatever the model: noise cancellation's
+//! switch brings Off and Noise cancellation, the transparency switch
+//! Transparency, an adaptive pair Adaptive. Without the noise cancellation
+//! switch nothing is offered. A mode whose write is refused is no longer
+//! offered.
+//!
+//! Notifications are asked for the battery, noise cancellation and
+//! transparency, so a change made on the headphones shows. After a write
+//! the switches are read back; a mode is shown once the headphones report
+//! it. The battery is one level, shown for both sides.
+//!
+//! While another app controls the headphones, its traffic is only watched:
+//! the mode comes from the switches the headphones report. It is shown only
+//! once every switch it depends on is known (transparency's, read or
+//! lacking; adaptive's, while noise cancellation is on).
+//!
+//! The equalizer: five custom bands of the second generation of
+//! Sennheiser's equalizer, which a model has from a firmware version on;
+//! the firmware and model are read at the start, then the bands' range and
+//! gains (and notifications of them turned on). Older firmware, and a
+//! model not recognised on older firmware than every known model's second
+//! generation, get no equalizer. Sennheiser's presets are curves its app
+//! writes as the five gains: offered for a model recognised, the one in
+//! force found by its curve. "Neutral" is the headphones' own tuning, a
+//! sound mode of its own; the bands are heard only in the user equalizer's
+//! sound mode, so a write of the bands turns that mode on after them. A
+//! write is shown once the gains (and the sound mode) are read back or
+//! notified. A refused band write stops the offer. Multipoint is not
+//! offered: the headphones' switch for it is not known.
+//!
+//! Sennheiser's older headphones speak other protocols, on other services:
+//! they are not controlled. Not tried with real headphones yet: used only
+//! in developer mode ([`super::Vendor::untested`]).
+
+use std::time::{Duration, Instant};
+
+use bt_host::BtHost;
+use ipc::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
+
+use super::Place;
+use super::control::{Control, Out, Protocol};
+
+/// Sennheiser's control service
+pub const SERVICE: &str = "a2129ff3-081b-4c45-8afe-469d9c4842ec";
+
+/// What the stream's noise control uses ([`super::Vendor::control`])
+pub const CONTROL: Control = Control { places, protocol };
+
+fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+    vec![Place::Service(SERVICE)]
+}
+
+fn protocol(_: &[super::Place]) -> Box<dyn Protocol> {
+    Box::new(Gaia::new())
+}
+
+const START: u8 = 0xFF;
+const VERSION: u8 = 0x03;
+/// Versions read
+const VERSIONS: [u8; 3] = [0x01, 0x03, 0x04];
+const VENDOR: u16 = 0x0495;
+const FLAG_CHECKSUM: u8 = 0x01;
+const FLAG_LONG: u8 = 0x02;
+
+// The type in a command word
+const NOTIFICATION: u8 = 1;
+const ANSWER: u8 = 2;
+const ERROR: u8 = 3;
+
+// Commands (type 0)
+const REGISTER: u16 = 0x0007;
+const BATTERY_GET: u16 = 0x0603;
+const HEARING_SET: u16 = 0x1804;
+const HEARING_GET: u16 = 0x1805;
+const PAIRS_SET: u16 = 0x1A00;
+const PAIRS_GET: u16 = 0x1A01;
+const ANC_SET: u16 = 0x1A04;
+const ANC_GET: u16 = 0x1A05;
+const FIRMWARE_GET: u16 = 0x1201;
+const MODEL_GET: u16 = 0x1206;
+const SOUND_MODE_SET: u16 = 0x0803;
+const SOUND_MODE_GET: u16 = 0x0804;
+const EQ_CONFIG_GET: u16 = 0x1000;
+const EQ_BAND_SET: u16 = 0x1001;
+/// Its notification (0x1082) carries all the gains
+const EQ_GAINS_NOTIFIED: u16 = 0x1002;
+const EQ_GAINS_GET: u16 = 0x1003;
+
+/// Features whose notifications are asked for once the equalizer is
+/// offered: generic audio (the sound mode), user equalizer
+const EQ_NOTIFY: [u8; 2] = [4, 8];
+/// Sound modes: the headphones' own tuning ("Neutral"), the user equalizer
+const NEUTRAL: u16 = 0;
+const USER_EQ: u16 = 1;
+
+/// Features whose notifications are asked for: battery, transparency,
+/// noise cancellation
+const NOTIFY: [u8; 3] = [3, 12, 13];
+/// The mode of adaptive noise cancellation in the pairs
+const ADAPTIVE: u8 = 3;
+
+/// How long the reads are waited for
+const PROBE_WAIT: Duration = Duration::from_secs(3);
+/// How long a write waits for its confirmation, and then the read-back
+const CONFIRM_WAIT: Duration = Duration::from_secs(2);
+/// Bytes kept while no packet fits (more: not this protocol)
+const MAX_BUFFER: usize = 1024;
+
+fn packet(command: u16, payload: &[u8]) -> Vec<u8> {
+    let mut p = vec![START, VERSION, 0x00, payload.len() as u8];
+    p.extend(VENDOR.to_be_bytes());
+    p.extend(command.to_be_bytes());
+    p.extend(payload);
+    p
+}
+
+/// XOR of all bytes
+fn xor(bytes: &[u8]) -> u8 {
+    bytes.iter().fold(0, |x, b| x ^ b)
+}
+
+/// A packet read
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Packet {
+    vendor: u16,
+    word: u16,
+    payload: Vec<u8>,
+}
+
+impl Packet {
+    fn kind(&self) -> u8 {
+        ((self.word >> 7) & 0x03) as u8
+    }
+
+    /// The command it answers or notifies of (its type cleared)
+    fn command(&self) -> u16 {
+        self.word & !0x0180
+    }
+}
+
+/// Cuts the bytes received into packets: one may come in pieces, one piece
+/// may hold several
+#[derive(Default)]
+struct Packets {
+    buf: Vec<u8>,
+}
+
+impl Packets {
+    fn feed(&mut self, data: &[u8]) -> Vec<Packet> {
+        self.buf.extend_from_slice(data);
+        let mut out = Vec::new();
+        loop {
+            let Some(start) = self.buf.iter().position(|&b| b == START) else {
+                self.buf.clear();
+                return out;
+            };
+            self.buf.drain(..start);
+            let b = &self.buf;
+            if b.len() < 4 {
+                break;
+            }
+            let flags = b[2];
+            // A stray FF: no packet starts there
+            if !VERSIONS.contains(&b[1]) || flags & !(FLAG_CHECKSUM | FLAG_LONG) != 0 {
+                self.buf.remove(0);
+                continue;
+            }
+            let long = flags & FLAG_LONG != 0;
+            let head = if long { 5 } else { 4 };
+            if b.len() < head {
+                break;
+            }
+            let len = if long { usize::from(u16::from_be_bytes([b[3], b[4]])) } else { usize::from(b[3]) };
+            let checksum = usize::from(flags & FLAG_CHECKSUM != 0);
+            let total = head + 4 + len + checksum;
+            if total > MAX_BUFFER {
+                self.buf.remove(0);
+                continue;
+            }
+            if b.len() < total {
+                break;
+            }
+            if checksum == 1 && xor(&b[..total]) != 0 {
+                self.buf.remove(0);
+                continue;
+            }
+            out.push(Packet {
+                vendor: u16::from_be_bytes([b[head], b[head + 1]]),
+                word: u16::from_be_bytes([b[head + 2], b[head + 3]]),
+                payload: b[head + 4..total - checksum].to_vec(),
+            });
+            self.buf.drain(..total);
+        }
+        if self.buf.len() > MAX_BUFFER {
+            self.buf.clear();
+        }
+        out
+    }
+}
+
+/// What a read gave
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Waiting,
+    On(bool),
+    /// An error: the headphones lack it
+    Lacks,
+}
+
+impl Read {
+    fn on(self) -> Option<bool> {
+        match self {
+            Read::On(on) => Some(on),
+            _ => None,
+        }
+    }
+}
+
+/// A model whose equalizer is known, from its model string
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Model {
+    Momentum4,
+    /// ACCENTUM Wireless and ACCENTUM Plus
+    Accentum,
+    AccentumTw,
+    Mtw3,
+    Mtw4,
+    MomentumSport,
+}
+
+/// The gains of a preset's curve, tenths of a dB, low band first
+type Curve = [i16; 5];
+
+const MOMENTUM_4_PRESETS: &[(&str, Curve)] = &[
+    ("Rock", [0, 20, 25, 15, -20]),
+    ("Pop", [0, -25, 0, 25, 0]),
+    ("Dance", [35, 20, -15, 15, 30]),
+    ("Hip-Hop", [30, 15, -15, 0, -15]),
+    ("Classical", [-20, -15, 0, 35, 40]),
+    ("Movie", [0, 0, 20, 20, -20]),
+    ("Jazz", [-32, 0, 22, 22, 0]),
+];
+const ACCENTUM_PRESETS: &[(&str, Curve)] = &[
+    ("Rock", [0, 0, 30, 30, -10]),
+    ("Pop", [0, -50, 0, 50, 0]),
+    ("Dance", [20, -30, -30, 10, 10]),
+    ("Hip-Hop", [30, -10, -40, 20, 0]),
+    ("Classical", [0, 0, 0, 10, 20]),
+    ("Movie", [0, 0, 20, 20, -10]),
+    ("Jazz", [-30, 0, 20, 20, 0]),
+];
+const TRUE_WIRELESS_PRESETS: &[(&str, Curve)] = &[
+    ("Rock", [-25, 5, 25, -5, -35]),
+    ("Pop", [0, -25, 0, 25, -10]),
+    ("Dance", [30, -10, -20, 0, 10]),
+    ("Hip-Hop", [25, 15, -15, -15, -15]),
+    ("Classical", [-35, -15, 0, 15, 5]),
+    ("Movie", [-30, -10, 0, 10, -40]),
+    ("Jazz", [-40, 0, 10, 30, -10]),
+];
+/// Momentum Sport's own preset, before the true wireless ones
+const NATURAL: (&str, Curve) = ("Natural", [-20, 10, 0, 7, 0]);
+
+impl Model {
+    /// The model a model string names; None: not one recognised. The
+    /// strings' exact wording is not known: matched loosely, true wireless
+    /// models first.
+    fn of(name: &str) -> Option<Model> {
+        let n: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_uppercase();
+        let tw = n.contains("TRUEWIRELESS") || n.contains("MTW");
+        if n.contains("MOMENTUM") && n.contains("SPORT") {
+            Some(Model::MomentumSport)
+        } else if n.contains("ACCENTUM") {
+            Some(if tw { Model::AccentumTw } else { Model::Accentum })
+        } else if tw && n.ends_with('4') {
+            Some(Model::Mtw4)
+        } else if tw && n.ends_with('3') {
+            Some(Model::Mtw3)
+        } else if n.contains("MOMENTUM4") {
+            Some(Model::Momentum4)
+        } else {
+            None
+        }
+    }
+
+    /// The firmware from which the model has the second generation
+    /// equalizer; None: never
+    fn eq_since(self) -> Option<Firmware> {
+        match self {
+            Model::Momentum4 => Some([3, 18, 0]),
+            Model::Accentum | Model::MomentumSport => Some([3, 16, 4]),
+            Model::AccentumTw => Some([5, 0, 26]),
+            Model::Mtw4 => Some([5, 0, 0]),
+            Model::Mtw3 => None,
+        }
+    }
+
+    /// Sennheiser's app's presets, in its order
+    fn presets(self) -> Vec<(&'static str, Curve)> {
+        match self {
+            Model::Momentum4 => MOMENTUM_4_PRESETS.to_vec(),
+            Model::Accentum => ACCENTUM_PRESETS.to_vec(),
+            Model::AccentumTw | Model::Mtw3 | Model::Mtw4 => TRUE_WIRELESS_PRESETS.to_vec(),
+            Model::MomentumSport => [NATURAL].into_iter().chain(TRUE_WIRELESS_PRESETS.iter().copied()).collect(),
+        }
+    }
+
+    /// The bands' frequencies as Sennheiser's app labels them; zeros: not
+    /// known
+    fn band_hz(self) -> [u32; 5] {
+        match self {
+            Model::Momentum4 => [63, 250, 1000, 4000, 8000],
+            Model::Accentum => [50, 250, 800, 3000, 8000],
+            _ => [0; 5],
+        }
+    }
+}
+
+/// Major, minor, patch
+type Firmware = [u16; 3];
+
+/// The second generation equalizer: from the firmware a model has it on;
+/// a model not recognised, from the latest such firmware of the models
+/// with a firmware 3 (a probe that the headphones must answer too)
+fn has_eq(firmware: Firmware, model: Option<Model>) -> bool {
+    match model {
+        Some(m) => m.eq_since().is_some_and(|since| firmware >= since),
+        None => firmware >= [3, 18, 0],
+    }
+}
+
+/// The equalizer's range: (bands, min, max) in tenths of a dB
+fn eq_config(payload: &[u8]) -> Option<(usize, i16, i16)> {
+    let &[bands, min, max, ..] = payload else { return None };
+    let (min, max) = (i16::from(min as i8), i16::from(max as i8));
+    (bands == 5 && payload.len() == 5 && min < 0 && max > 0).then_some((5, min, max))
+}
+
+/// A preset offered
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Preset {
+    /// The headphones' own tuning: a sound mode
+    Neutral,
+    Curve(&'static str, Curve),
+}
+
+/// What is known of the equalizer
+#[derive(Default)]
+struct Equalizer {
+    firmware: Option<Firmware>,
+    /// None while not read; Some(None): a model not recognised
+    model: Option<Option<Model>>,
+    /// (bands, min, max)
+    config: Option<(usize, i16, i16)>,
+    gains: Vec<i16>,
+    sound_mode: Option<u16>,
+    /// The sound mode write was refused: not written again
+    mode_refused: bool,
+    /// A band write was refused: no longer offered
+    refused: bool,
+}
+
+impl Equalizer {
+    fn model(&self) -> Option<Model> {
+        self.model.flatten()
+    }
+
+    fn presets(&self) -> Vec<Preset> {
+        let Some(m) = self.model() else { return Vec::new() };
+        let Some((_, min, max)) = self.config else { return Vec::new() };
+        let neutral = self.sound_mode.is_some() && !self.mode_refused;
+        let curves = m.presets().into_iter().filter(|(_, c)| c.iter().all(|g| (min..=max).contains(g)));
+        neutral.then_some(Preset::Neutral).into_iter().chain(curves.map(|(n, c)| Preset::Curve(n, c))).collect()
+    }
+
+    /// The equalizer shown; None: not offered, or not read yet
+    fn status(&self) -> Option<EqStatus> {
+        let (bands, min, max) = self.config?;
+        if self.refused || !self.firmware.is_some_and(|f| has_eq(f, self.model())) || self.gains.len() != bands {
+            return None;
+        }
+        let hz = self.model().map_or([0; 5], |m| m.band_hz());
+        let presets = self.presets();
+        let preset = presets.iter().position(|p| match p {
+            Preset::Neutral => self.sound_mode == Some(NEUTRAL),
+            Preset::Curve(_, c) => self.sound_mode != Some(NEUTRAL) && self.gains == c,
+        });
+        Some(EqStatus {
+            presets: presets
+                .iter()
+                .map(|p| match p {
+                    Preset::Neutral => "Neutral".to_string(),
+                    Preset::Curve(n, _) => n.to_string(),
+                })
+                .collect(),
+            preset: preset.map(|i| i as u32),
+            bands: hz.iter().map(|&hz| EqBand { hz, min, max, step: 1 }).collect(),
+            gains: self.gains.clone(),
+        })
+    }
+}
+
+/// An equalizer write that waits for its confirmation
+#[derive(Debug, Clone)]
+struct EqAsked {
+    gains: Vec<i16>,
+    sound_mode: Option<u16>,
+    until: Instant,
+    read_back: bool,
+}
+
+/// A switch's value: one byte, 0 off, 1 on
+fn switch(payload: &[u8]) -> Option<bool> {
+    match payload.first()? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// Adaptive noise cancellation in (mode, state) pairs; None: no such pair
+fn adaptive(payload: &[u8]) -> Option<bool> {
+    payload.as_chunks::<2>().0.iter().find(|p| p[0] == ADAPTIVE).map(|p| p[1] != 0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Probe(Instant),
+    Ready,
+}
+
+/// A write that waits for its confirmation
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    mode: NoiseMode,
+    until: Instant,
+    read_back: bool,
+}
+
+struct Gaia {
+    packets: Packets,
+    /// Another app's traffic from the headphones ([`Protocol::observe`]);
+    /// the app's requests prove nothing
+    watched: Packets,
+    stage: Stage,
+    anc: Read,
+    hearing: Read,
+    adaptive: Read,
+    asked: Option<Asked>,
+    refused: Vec<NoiseMode>,
+    eq: Equalizer,
+    /// The equalizer's reads: sent once the firmware is known
+    eq_probed: bool,
+    eq_asked: Option<EqAsked>,
+    status: BudsStatus,
+    /// The packets sent, for the tests
+    #[cfg(test)]
+    sent: Vec<Vec<u8>>,
+}
+
+impl Gaia {
+    fn new() -> Gaia {
+        Gaia {
+            packets: Packets::default(),
+            watched: Packets::default(),
+            stage: Stage::Ready,
+            anc: Read::Waiting,
+            hearing: Read::Waiting,
+            adaptive: Read::Waiting,
+            asked: None,
+            refused: Vec::new(),
+            eq: Equalizer::default(),
+            eq_probed: false,
+            eq_asked: None,
+            status: BudsStatus::default(),
+            #[cfg(test)]
+            sent: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, out: &mut Out, command: u16, payload: &[u8]) {
+        let p = packet(command, payload);
+        #[cfg(test)]
+        self.sent.push(p.clone());
+        out.send(p);
+    }
+
+    /// The reads of what the headphones offer (and the battery's)
+    fn read_all(&mut self, out: &mut Out) {
+        for c in [ANC_GET, HEARING_GET, PAIRS_GET] {
+            self.send(out, c, &[]);
+        }
+    }
+
+    fn modes(&self) -> Vec<NoiseMode> {
+        if !matches!(self.anc, Read::On(_)) {
+            return Vec::new();
+        }
+        let mut modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation];
+        if matches!(self.hearing, Read::On(_)) {
+            modes.push(NoiseMode::Transparency);
+        }
+        if matches!(self.adaptive, Read::On(_)) {
+            modes.push(NoiseMode::Adaptive);
+        }
+        modes.retain(|m| !self.refused.contains(m));
+        modes
+    }
+
+    /// The mode the switches make; None: unknown, or both noise
+    /// cancellation and transparency on
+    fn mode(&self) -> Option<NoiseMode> {
+        let hearing = self.hearing.on().unwrap_or(false);
+        match self.anc.on()? {
+            true if hearing => None,
+            true if self.adaptive.on() == Some(true) => Some(NoiseMode::Adaptive),
+            true => Some(NoiseMode::NoiseCancellation),
+            false if hearing => Some(NoiseMode::Transparency),
+            false => Some(NoiseMode::Off),
+        }
+    }
+
+    fn update(&mut self) {
+        if self.stage != Stage::Ready {
+            return;
+        }
+        self.status.noise_modes = self.modes();
+        self.status.noise = if self.status.noise_modes.is_empty() { None } else { self.mode() };
+        if let Some(a) = self.asked
+            && self.status.noise == Some(a.mode)
+        {
+            self.asked = None;
+        }
+    }
+
+    /// The mode another app's traffic shows: None until the switches it
+    /// depends on are known
+    fn watched_mode(&self) -> Option<NoiseMode> {
+        let hearing = match self.hearing {
+            Read::On(on) => on,
+            Read::Lacks => false,
+            Read::Waiting => return None,
+        };
+        match self.anc.on()? {
+            true if hearing => None,
+            true => match self.adaptive {
+                Read::On(true) => Some(NoiseMode::Adaptive),
+                Read::On(false) | Read::Lacks => Some(NoiseMode::NoiseCancellation),
+                Read::Waiting => None,
+            },
+            false if hearing => Some(NoiseMode::Transparency),
+            false => Some(NoiseMode::Off),
+        }
+    }
+
+    fn on_packet(&mut self, p: Packet, out: &mut Out) {
+        if p.vendor != VENDOR {
+            return;
+        }
+        if self.on_eq_packet(&p) {
+            self.eq_start(out, false);
+            return;
+        }
+        if !self.learn(&p)
+            && matches!((p.command(), p.kind()), (ANC_SET | HEARING_SET | PAIRS_SET, ERROR))
+            && let Some(a) = self.asked.take()
+        {
+            let code = p.payload.first().copied().unwrap_or(0);
+            tracing::info!("Sennheiser: {:?} refused (error {code})", a.mode);
+            self.refused.push(a.mode);
+        }
+        if let Stage::Probe(_) = self.stage
+            && [self.anc, self.hearing, self.adaptive].iter().all(|r| *r != Read::Waiting)
+        {
+            self.decide();
+        }
+        self.update();
+    }
+
+    /// Takes what a packet of the headphones reports: the battery, a
+    /// switch, or a read's error. False: nothing of that.
+    fn learn(&mut self, p: &Packet) -> bool {
+        match (p.command(), p.kind()) {
+            (BATTERY_GET, ANSWER | NOTIFICATION) => {
+                let level =
+                    p.payload.first().filter(|&&l| l <= 100).map(|&l| BudBattery { percent: l, charging: false });
+                self.status.left = level;
+                self.status.right = level;
+            }
+            (ANC_GET, ANSWER | NOTIFICATION) => {
+                if let Some(on) = switch(&p.payload) {
+                    self.anc = Read::On(on);
+                }
+            }
+            (HEARING_GET, ANSWER | NOTIFICATION) => {
+                if let Some(on) = switch(&p.payload) {
+                    self.hearing = Read::On(on);
+                }
+            }
+            (PAIRS_GET, ANSWER | NOTIFICATION) => {
+                // Pairs without adaptive (all zeros on models without it)
+                self.adaptive = adaptive(&p.payload).map_or(Read::Lacks, Read::On);
+            }
+            (c @ (ANC_GET | HEARING_GET | PAIRS_GET), ERROR) => {
+                let r = match c {
+                    ANC_GET => &mut self.anc,
+                    HEARING_GET => &mut self.hearing,
+                    _ => &mut self.adaptive,
+                };
+                if *r == Read::Waiting {
+                    *r = Read::Lacks;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn decide(&mut self) {
+        self.stage = Stage::Ready;
+        self.update();
+        tracing::info!("Sennheiser: noise control offers {:?}", self.status.noise_modes);
+    }
+
+    /// Takes what a packet of the headphones reports of the equalizer, the
+    /// firmware or the model. False: none of that.
+    fn learn_eq(&mut self, p: &Packet) -> bool {
+        let eq = &mut self.eq;
+        match (p.command(), p.kind()) {
+            (FIRMWARE_GET, ANSWER) => {
+                if let [a, b, c, d, e, f] = p.payload[..] {
+                    let v = [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]), u16::from_be_bytes([e, f])];
+                    eq.firmware = Some(v);
+                }
+            }
+            (MODEL_GET, ANSWER) => {
+                let name = p.payload.split(|&b| b == 0).next().unwrap_or_default();
+                eq.model = Some(std::str::from_utf8(name).ok().and_then(Model::of));
+            }
+            (MODEL_GET, ERROR) => {
+                eq.model.get_or_insert(None);
+            }
+            (EQ_CONFIG_GET, ANSWER) => {
+                if let Some(c) = eq_config(&p.payload) {
+                    eq.config = Some(c);
+                }
+            }
+            (EQ_GAINS_GET, ANSWER) | (EQ_GAINS_NOTIFIED, NOTIFICATION) => {
+                eq.gains = p.payload.iter().map(|&g| i16::from(g as i8)).collect();
+            }
+            (SOUND_MODE_GET, ANSWER | NOTIFICATION) => {
+                if let [a, b] = p.payload[..] {
+                    eq.sound_mode = Some(u16::from_be_bytes([a, b]));
+                }
+            }
+            _ => return false,
+        }
+        self.status.eq = self.eq.status();
+        true
+    }
+
+    /// The equalizer's packets, refusals of its writes included. False:
+    /// not one of them.
+    fn on_eq_packet(&mut self, p: &Packet) -> bool {
+        if self.learn_eq(p) {
+            if let Some(a) = &self.eq_asked
+                && self.eq.gains == a.gains
+                && (a.sound_mode.is_none() || self.eq.sound_mode == a.sound_mode)
+            {
+                self.eq_asked = None;
+            }
+            return true;
+        }
+        match (p.command(), p.kind()) {
+            (EQ_BAND_SET, ERROR) => {
+                let code = p.payload.first().copied().unwrap_or(0);
+                tracing::info!("Sennheiser: equalizer band write refused (error {code})");
+                self.eq.refused = true;
+                self.eq_asked = None;
+            }
+            (SOUND_MODE_SET, ERROR) => {
+                let code = p.payload.first().copied().unwrap_or(0);
+                tracing::info!("Sennheiser: sound mode write refused (error {code})");
+                self.eq.mode_refused = true;
+                if let Some(a) = &mut self.eq_asked {
+                    a.sound_mode = None;
+                }
+            }
+            // A write's empty answer: the read-back or notification tells
+            (EQ_BAND_SET | SOUND_MODE_SET, ANSWER) => {}
+            _ => return false,
+        }
+        self.status.eq = self.eq.status();
+        true
+    }
+
+    /// Once the firmware (and the model, unless `timed_out`) are known:
+    /// the equalizer's notifications and reads, for firmware that has it
+    fn eq_start(&mut self, out: &mut Out, timed_out: bool) {
+        let Some(firmware) = self.eq.firmware else { return };
+        if self.eq_probed || (self.eq.model.is_none() && !timed_out) {
+            return;
+        }
+        self.eq_probed = true;
+        let model = self.eq.model();
+        if !has_eq(firmware, model) {
+            tracing::info!("Sennheiser: no equalizer on this firmware ({model:?})");
+            return;
+        }
+        tracing::info!("Sennheiser: reading the equalizer ({model:?})");
+        for feature in EQ_NOTIFY {
+            self.send(out, REGISTER, &[feature]);
+        }
+        self.send(out, EQ_CONFIG_GET, &[]);
+        self.eq_read(out);
+    }
+
+    fn eq_read(&mut self, out: &mut Out) {
+        self.send(out, EQ_GAINS_GET, &[0]);
+        self.send(out, SOUND_MODE_GET, &[]);
+    }
+
+    /// Writes the bands that differ from `gains`, then the user equalizer's
+    /// sound mode (the bands are heard only in it; Sennheiser's app turns
+    /// it on after the bands too)
+    fn write_eq(&mut self, gains: &[i16], out: &mut Out) {
+        let changed: Vec<(u8, i16)> = (0u8..)
+            .zip(gains)
+            .filter(|&(i, g)| self.eq.gains.get(usize::from(i)) != Some(g))
+            .map(|(i, &g)| (i, g))
+            .collect();
+        for (band, gain) in changed {
+            self.send(out, EQ_BAND_SET, &[band, gain as i8 as u8]);
+        }
+        let mode = self.eq.sound_mode.filter(|_| !self.eq.mode_refused).map(|_| USER_EQ);
+        if mode.is_some() && self.eq.sound_mode != mode {
+            self.send(out, SOUND_MODE_SET, &USER_EQ.to_be_bytes());
+        }
+        self.eq_read(out);
+        self.eq_asked = Some(EqAsked {
+            gains: gains.to_vec(),
+            sound_mode: mode,
+            until: Instant::now() + CONFIRM_WAIT,
+            read_back: false,
+        });
+    }
+}
+
+impl Protocol for Gaia {
+    fn name(&self) -> &'static str {
+        "Sennheiser"
+    }
+
+    fn start(&mut self, out: &mut Out) {
+        for feature in NOTIFY {
+            self.send(out, REGISTER, &[feature]);
+        }
+        self.send(out, BATTERY_GET, &[]);
+        self.read_all(out);
+        // For the equalizer
+        self.send(out, FIRMWARE_GET, &[]);
+        self.send(out, MODEL_GET, &[]);
+        self.stage = Stage::Probe(Instant::now() + PROBE_WAIT);
+        out.status = self.status.clone();
+    }
+
+    fn received(&mut self, data: &[u8], out: &mut Out) {
+        for p in self.packets.feed(data) {
+            self.on_packet(p, out);
+        }
+        out.status = self.status.clone();
+    }
+
+    fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
+        if !self.status.noise_modes.contains(&mode) {
+            return;
+        }
+        let offered = |m| self.status.noise_modes.contains(&m);
+        let anc = matches!(mode, NoiseMode::NoiseCancellation | NoiseMode::Adaptive);
+        let hearing = mode == NoiseMode::Transparency;
+        let adaptive = mode == NoiseMode::Adaptive;
+        let mut writes: Vec<(u16, Vec<u8>)> = Vec::new();
+        // Transparency off first, on last: never both on between
+        if offered(NoiseMode::Transparency) && !hearing && self.hearing.on() != Some(false) {
+            writes.push((HEARING_SET, vec![0]));
+        }
+        if self.anc.on() != Some(anc) {
+            writes.push((ANC_SET, vec![u8::from(anc)]));
+        }
+        if anc && matches!(self.adaptive, Read::On(_)) && self.adaptive.on() != Some(adaptive) {
+            writes.push((PAIRS_SET, vec![ADAPTIVE, u8::from(adaptive)]));
+        }
+        if hearing && self.hearing.on() != Some(true) {
+            writes.push((HEARING_SET, vec![1]));
+        }
+        for (command, payload) in writes {
+            self.send(out, command, &payload);
+        }
+        self.read_all(out);
+        self.asked = Some(Asked { mode, until: Instant::now() + CONFIRM_WAIT, read_back: false });
+        out.status = self.status.clone();
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let stage = match self.stage {
+            Stage::Probe(t) => Some(t),
+            Stage::Ready => None,
+        };
+        [stage, self.asked.map(|a| a.until), self.eq_asked.as_ref().map(|a| a.until)].into_iter().flatten().min()
+    }
+
+    fn timer(&mut self, now: Instant, out: &mut Out) {
+        if let Stage::Probe(t) = self.stage
+            && now >= t
+        {
+            self.decide();
+            self.eq_start(out, true);
+        }
+        if let Some(a) = self.asked
+            && now >= a.until
+        {
+            if a.read_back {
+                tracing::info!("Sennheiser: {:?} not confirmed", a.mode);
+                self.asked = None;
+            } else {
+                self.read_all(out);
+                self.asked = Some(Asked { until: now + CONFIRM_WAIT, read_back: true, ..a });
+            }
+        }
+        if let Some(a) = self.eq_asked.take_if(|a| now >= a.until) {
+            if a.read_back {
+                tracing::info!("Sennheiser: equalizer write not confirmed");
+            } else {
+                self.eq_read(out);
+                self.eq_asked = Some(EqAsked { until: now + CONFIRM_WAIT, read_back: true, ..a });
+            }
+        }
+        out.status = self.status.clone();
+    }
+
+    fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
+        if self.status.eq.is_none() {
+            return;
+        }
+        match self.eq.presets().get(preset).copied() {
+            Some(Preset::Neutral) => {
+                self.send(out, SOUND_MODE_SET, &NEUTRAL.to_be_bytes());
+                self.eq_read(out);
+                self.eq_asked = Some(EqAsked {
+                    gains: self.eq.gains.clone(),
+                    sound_mode: Some(NEUTRAL),
+                    until: Instant::now() + CONFIRM_WAIT,
+                    read_back: false,
+                });
+            }
+            Some(Preset::Curve(_, curve)) => self.write_eq(&curve, out),
+            None => return,
+        }
+        out.status = self.status.clone();
+    }
+
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        if self.status.eq.as_ref().is_none_or(|e| e.gains.len() != gains.len()) {
+            return;
+        }
+        self.write_eq(gains, out);
+        out.status = self.status.clone();
+    }
+
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        if !from_earbuds {
+            return;
+        }
+        for p in self.watched.feed(data) {
+            if p.vendor == VENDOR && !self.learn_eq(&p) {
+                self.learn(&p);
+            }
+        }
+        self.status.noise = self.watched_mode();
+        out.status = self.status.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(s: &str) -> Vec<u8> {
+        s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+    }
+
+    fn started() -> (Gaia, Out) {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        g.start(&mut out);
+        (g, out)
+    }
+
+    #[test]
+    fn packets_sent() {
+        assert_eq!(packet(BATTERY_GET, &[]), hex("FF 03 00 00 04 95 06 03"));
+        assert_eq!(packet(REGISTER, &[13]), hex("FF 03 00 01 04 95 00 07 0D"));
+        assert_eq!(packet(ANC_SET, &[1]), hex("FF 03 00 01 04 95 1A 04 01"));
+        assert_eq!(packet(ANC_SET, &[0]), hex("FF 03 00 01 04 95 1A 04 00"));
+        assert_eq!(packet(ANC_GET, &[]), hex("FF 03 00 00 04 95 1A 05"));
+        assert_eq!(packet(HEARING_SET, &[1]), hex("FF 03 00 01 04 95 18 04 01"));
+        assert_eq!(packet(PAIRS_GET, &[]), hex("FF 03 00 00 04 95 1A 01"));
+        assert_eq!(packet(PAIRS_SET, &[ADAPTIVE, 0]), hex("FF 03 00 02 04 95 1A 00 03 00"));
+        let (g, _) = started();
+        assert_eq!(
+            g.sent,
+            [
+                hex("FF 03 00 01 04 95 00 07 03"),
+                hex("FF 03 00 01 04 95 00 07 0C"),
+                hex("FF 03 00 01 04 95 00 07 0D"),
+                hex("FF 03 00 00 04 95 06 03"),
+                hex("FF 03 00 00 04 95 1A 05"),
+                hex("FF 03 00 00 04 95 18 05"),
+                hex("FF 03 00 00 04 95 1A 01"),
+                hex("FF 03 00 00 04 95 12 01"),
+                hex("FF 03 00 00 04 95 12 06"),
+            ]
+        );
+    }
+
+    #[test]
+    fn packets_in_pieces_together_and_with_a_checksum() {
+        let mut p = Packets::default();
+        assert!(p.feed(&hex("00 FF 03 00 01 04")).is_empty());
+        let got = p.feed(&hex("95 07 03 2A FF 03 00 00 04 95 1B 04"));
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], Packet { vendor: VENDOR, word: 0x0703, payload: vec![0x2A] });
+        assert_eq!(got[1].command(), ANC_SET);
+        assert_eq!(got[1].kind(), ANSWER);
+        // Flag bit 0: a trailing XOR
+        let mut with = hex("FF 03 01 01 04 95 1B 05 01");
+        with.push(xor(&with));
+        assert_eq!(p.feed(&with)[0].payload, [1]);
+        with.pop();
+        with.push(0);
+        assert!(p.feed(&with).is_empty());
+    }
+
+    #[test]
+    fn momentum_4_style_answers() {
+        let (mut g, mut out) = started();
+        // Battery 42 %, noise cancellation on, no transparency switch, the
+        // pairs with adaptive on
+        g.received(&hex("FF 03 00 01 04 95 07 03 2A"), &mut out);
+        g.received(&hex("FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 85 05"), &mut out);
+        assert!(out.status.noise_modes.is_empty());
+        g.received(&hex("FF 03 00 06 04 95 1B 01 01 02 02 00 03 01"), &mut out);
+        assert_eq!(out.status.left.map(|b| b.percent), Some(42));
+        assert_eq!(out.status.right.map(|b| b.percent), Some(42));
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Adaptive]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        // Noise cancellation: adaptive off only
+        g.sent.clear();
+        g.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        assert_eq!(g.sent[0], hex("FF 03 00 02 04 95 1A 00 03 00"));
+        assert_eq!(g.sent.len(), 4);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        g.received(&hex("FF 03 00 00 04 95 1B 00 FF 03 00 06 04 95 1B 01 01 02 02 00 03 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert!(g.asked.is_none());
+        // Off on the headphones: a notification
+        g.received(&hex("FF 03 00 01 04 95 1A 85 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+    }
+
+    #[test]
+    fn accentum_style_answers() {
+        let (mut g, mut out) = started();
+        // Pairs all zeros: no adaptive
+        g.received(
+            &hex("FF 03 00 01 04 95 1B 05 00 FF 03 00 01 04 95 19 05 00 FF 03 00 02 04 95 1B 01 00 00"),
+            &mut out,
+        );
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        g.sent.clear();
+        g.set_noise(NoiseMode::Transparency, &mut out);
+        assert_eq!(g.sent[0], hex("FF 03 00 01 04 95 18 04 01"));
+        assert_eq!(g.sent.len(), 4);
+        // Answer, then the transparency notification
+        g.received(&hex("FF 03 00 00 04 95 19 04 FF 03 00 01 04 95 18 85 01"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // To noise cancellation: transparency off before noise cancellation on
+        g.sent.clear();
+        g.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        assert_eq!(g.sent[..2], [hex("FF 03 00 01 04 95 18 04 00"), hex("FF 03 00 01 04 95 1A 04 01")]);
+    }
+
+    #[test]
+    fn a_refused_write_is_no_longer_offered() {
+        let (mut g, mut out) = started();
+        g.received(&hex("FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 05 00 FF 03 00 01 04 95 1B 81 05"), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]);
+        g.set_noise(NoiseMode::Transparency, &mut out);
+        g.received(&hex("FF 03 00 01 04 95 19 84 05"), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
+        assert!(g.asked.is_none());
+    }
+
+    #[test]
+    fn unconfirmed_write_read_back_once() {
+        let (mut g, mut out) = started();
+        g.received(&hex("FF 03 00 01 04 95 1B 05 01"), &mut out);
+        // The other reads never answer: decided at the timeout
+        g.timer(Instant::now() + PROBE_WAIT, &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
+        g.sent.clear();
+        g.set_noise(NoiseMode::Off, &mut out);
+        assert_eq!(g.sent[0], hex("FF 03 00 01 04 95 1A 04 00"));
+        let t = Instant::now() + CONFIRM_WAIT;
+        g.timer(t, &mut out);
+        assert_eq!(g.sent.len(), 7);
+        g.timer(t + CONFIRM_WAIT, &mut out);
+        assert!(g.asked.is_none());
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+    }
+
+    #[test]
+    fn no_answer_no_noise_control() {
+        let (mut g, mut out) = started();
+        // Another vendor's packet does not count
+        g.received(&hex("FF 03 00 01 00 1D 1B 05 01"), &mut out);
+        g.timer(Instant::now() + PROBE_WAIT, &mut out);
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.noise, None);
+        let n = g.sent.len();
+        g.set_noise(NoiseMode::Off, &mut out);
+        assert_eq!(g.sent.len(), n);
+    }
+
+    /// Feeds another app's traffic: requests and the headphones' packets
+    fn watch(g: &mut Gaia, out: &mut Out, steps: &[(bool, &str)]) {
+        for &(from_earbuds, bytes) in steps {
+            g.observe(&hex(bytes), from_earbuds, out);
+        }
+    }
+
+    #[test]
+    fn watched_in_pieces_and_interleaved() {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        watch(
+            &mut g,
+            &mut out,
+            &[
+                (false, "FF 03 00 00 04"),
+                (true, "FF 03 00 01 04 95 07"),
+                (false, "95 1A 05 FF 03 00 00 04 95 18 05"),
+                (true, "03 2A FF 03 00 01 04 95 1B 05 01 FF 03"),
+                (false, "FF 03 00 00 04 95 1A 01"),
+                (true, "00 01 04 95 19 85 05"),
+            ],
+        );
+        assert_eq!(out.status.left.map(|b| b.percent), Some(42));
+        // Noise cancellation on, no transparency switch, adaptive unknown
+        assert_eq!(out.status.noise, None);
+        watch(&mut g, &mut out, &[(true, "FF 03 00 06 04 95 1B 01 01 02 02 00 03 01")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        assert!(out.status.noise_modes.is_empty());
+        assert!(g.sent.is_empty());
+        // The app turns noise cancellation off: shown once the headphones
+        // report it, not on their empty answer
+        watch(&mut g, &mut out, &[(false, "FF 03 00 01 04 95 1A 04 00"), (true, "FF 03 00 00 04 95 1B 04")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1A 85 00")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+    }
+
+    #[test]
+    fn watched_transparency_by_notification() {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        // The noise cancellation switch alone: transparency's unknown
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1B 05 00")]);
+        assert_eq!(out.status.noise, None);
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 19 05 00")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Transparency switched on at the headphones
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 18 85 01")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // Both on: no mode of ours
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1A 85 01")]);
+        assert_eq!(out.status.noise, None);
+    }
+
+    #[test]
+    fn watched_garbage_changes_nothing() {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 04 95 1B 05 00 FF 03 00 01 04 95 19 05 00")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Another vendor, a stray value, an unknown command, a bad checksum
+        let mut bad = hex("FF 03 01 01 04 95 1B 05 01");
+        bad.push(0);
+        watch(
+            &mut g,
+            &mut out,
+            &[(true, "FF 03 00 01 00 1D 1B 05 01 FF 03 00 01 04 95 1B 05 07 12 34 FF 03 00 01 04 95 09 00 05")],
+        );
+        g.observe(&bad, true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // The app's bytes never count
+        watch(&mut g, &mut out, &[(false, "FF 03 00 01 04 95 1B 05 01")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert_eq!(out.status.left, None);
+    }
+
+    /// The model string's answer
+    fn model(name: &str) -> Vec<u8> {
+        packet(0x1306, &[name.as_bytes(), &[0]].concat())
+    }
+
+    /// Started, the firmware and model answered and the equalizer read:
+    /// gains -3, -1, +2.5, +2, 0 dB, the user equalizer's sound mode
+    fn with_eq(firmware: &str, name: &str) -> (Gaia, Out) {
+        let (mut g, mut out) = started();
+        g.received(&hex(firmware), &mut out);
+        g.received(&model(name), &mut out);
+        g.received(&hex("FF 03 00 05 04 95 11 00 05 C4 3C 00 00"), &mut out);
+        g.received(&hex("FF 03 00 05 04 95 11 03 E2 F6 19 14 00"), &mut out);
+        g.received(&hex("FF 03 00 02 04 95 09 04 00 01"), &mut out);
+        (g, out)
+    }
+
+    const FW_3_37_3: &str = "FF 03 00 06 04 95 13 01 00 03 00 25 00 03";
+
+    #[test]
+    fn models_and_firmware() {
+        assert_eq!(Model::of("MOMENTUM 4"), Some(Model::Momentum4));
+        assert_eq!(Model::of("Momentum 4 Wireless"), Some(Model::Momentum4));
+        assert_eq!(Model::of("ACCENTUM Wireless"), Some(Model::Accentum));
+        assert_eq!(Model::of("ACCENTUM Plus"), Some(Model::Accentum));
+        assert_eq!(Model::of("ACCENTUM True Wireless"), Some(Model::AccentumTw));
+        assert_eq!(Model::of("MOMENTUM True Wireless 4"), Some(Model::Mtw4));
+        assert_eq!(Model::of("MTW3"), Some(Model::Mtw3));
+        assert_eq!(Model::of("MOMENTUM Sport"), Some(Model::MomentumSport));
+        assert_eq!(Model::of("HDB 630"), None);
+        assert!(has_eq([3, 18, 0], Some(Model::Momentum4)));
+        assert!(!has_eq([3, 17, 9], Some(Model::Momentum4)));
+        assert!(has_eq([3, 16, 4], Some(Model::Accentum)));
+        assert!(!has_eq([5, 0, 25], Some(Model::AccentumTw)));
+        assert!(!has_eq([9, 0, 0], Some(Model::Mtw3)));
+        assert!(has_eq([3, 18, 0], None));
+        assert!(!has_eq([3, 16, 4], None));
+        assert_eq!(Model::MomentumSport.presets()[0], NATURAL);
+        assert_eq!(Model::MomentumSport.presets()[1..], *TRUE_WIRELESS_PRESETS);
+    }
+
+    #[test]
+    fn equalizer_read_on_momentum_4() {
+        let (mut g, mut out) = started();
+        g.sent.clear();
+        g.received(&hex(FW_3_37_3), &mut out);
+        // The model first
+        assert!(g.sent.is_empty());
+        g.received(&model("MOMENTUM 4"), &mut out);
+        assert_eq!(
+            g.sent,
+            [
+                hex("FF 03 00 01 04 95 00 07 04"),
+                hex("FF 03 00 01 04 95 00 07 08"),
+                hex("FF 03 00 00 04 95 10 00"),
+                hex("FF 03 00 01 04 95 10 03 00"),
+                hex("FF 03 00 00 04 95 08 04"),
+            ]
+        );
+        assert_eq!(out.status.eq, None);
+        g.received(&hex("FF 03 00 05 04 95 11 00 05 C4 3C 00 00"), &mut out);
+        g.received(&hex("FF 03 00 05 04 95 11 03 E2 F6 19 14 00"), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.gains, [-30, -10, 25, 20, 0]);
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [63, 250, 1000, 4000, 8000]);
+        assert_eq!(eq.bands[0], EqBand { hz: 63, min: -60, max: 60, step: 1 });
+        // The sound mode not known yet: no Neutral
+        assert_eq!(eq.presets, ["Rock", "Pop", "Dance", "Hip-Hop", "Classical", "Movie", "Jazz"]);
+        assert_eq!(eq.preset, None);
+        g.received(&hex("FF 03 00 02 04 95 09 04 00 01"), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.presets[0], "Neutral");
+        assert_eq!(eq.presets.len(), 8);
+        assert_eq!(eq.preset, None);
+        // Jazz's curve
+        g.received(&hex("FF 03 00 05 04 95 10 82 E0 00 16 16 00"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(7));
+        // Neutral: the sound mode, whatever the bands
+        g.received(&hex("FF 03 00 02 04 95 08 84 00 00"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+    }
+
+    #[test]
+    fn accentum_presets_and_labels() {
+        let (_, out) = with_eq("FF 03 00 06 04 95 13 01 00 03 00 22 00 00", "ACCENTUM Plus");
+        let eq = out.status.eq.unwrap();
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [50, 250, 800, 3000, 8000]);
+        assert_eq!(eq.presets.len(), 8);
+    }
+
+    #[test]
+    fn equalizer_written() {
+        let (mut g, mut out) = with_eq(FW_3_37_3, "MOMENTUM 4");
+        // Band 4 to +1 dB: one frame, the sound mode already the user one
+        g.sent.clear();
+        g.set_eq_gains(&[-30, -10, 25, 20, 10], &mut out);
+        assert_eq!(
+            g.sent,
+            [hex("FF 03 00 02 04 95 10 01 04 0A"), hex("FF 03 00 01 04 95 10 03 00"), hex("FF 03 00 00 04 95 08 04")]
+        );
+        g.received(&hex("FF 03 00 00 04 95 11 01"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 0]);
+        g.received(&hex("FF 03 00 05 04 95 10 82 E2 F6 19 14 0A"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 10]);
+        assert!(g.eq_asked.is_none());
+        // Neutral
+        g.sent.clear();
+        g.set_eq_preset(0, &mut out);
+        assert_eq!(g.sent[0], hex("FF 03 00 02 04 95 08 03 00 00"));
+        g.received(&hex("FF 03 00 00 04 95 09 03 FF 03 00 02 04 95 09 04 00 00"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        assert!(g.eq_asked.is_none());
+        // Rock: the bands that differ, then the user equalizer's sound mode
+        g.sent.clear();
+        g.set_eq_preset(1, &mut out);
+        assert_eq!(
+            g.sent[..5],
+            [
+                hex("FF 03 00 02 04 95 10 01 00 00"),
+                hex("FF 03 00 02 04 95 10 01 01 14"),
+                hex("FF 03 00 02 04 95 10 01 03 0F"),
+                hex("FF 03 00 02 04 95 10 01 04 EC"),
+                hex("FF 03 00 02 04 95 08 03 00 01"),
+            ]
+        );
+        // The bands alone do not confirm it
+        g.received(&hex("FF 03 00 05 04 95 10 82 00 14 19 0F EC"), &mut out);
+        assert!(g.eq_asked.is_some());
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        g.received(&hex("FF 03 00 02 04 95 08 84 00 01"), &mut out);
+        assert!(g.eq_asked.is_none());
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        // Not an offered preset; gains of another length
+        let n = g.sent.len();
+        g.set_eq_preset(8, &mut out);
+        g.set_eq_gains(&[0, 0, 0], &mut out);
+        assert_eq!(g.sent.len(), n);
+    }
+
+    #[test]
+    fn equalizer_written_from_flat() {
+        let (mut g, mut out) = started();
+        g.received(&hex(FW_3_37_3), &mut out);
+        g.received(&model("MOMENTUM 4"), &mut out);
+        g.received(&hex("FF 03 00 05 04 95 11 00 05 C4 3C 00 00 FF 03 00 05 04 95 11 03 00 00 00 00 00"), &mut out);
+        g.received(&hex("FF 03 00 02 04 95 09 04 00 01"), &mut out);
+        g.sent.clear();
+        g.set_eq_gains(&[-30, -10, 25, 20, 0], &mut out);
+        assert_eq!(
+            g.sent[..4],
+            [
+                hex("FF 03 00 02 04 95 10 01 00 E2"),
+                hex("FF 03 00 02 04 95 10 01 01 F6"),
+                hex("FF 03 00 02 04 95 10 01 02 19"),
+                hex("FF 03 00 02 04 95 10 01 03 14"),
+            ]
+        );
+        assert_eq!(g.sent.len(), 6);
+        g.received(&hex("FF 03 00 05 04 95 11 03 E2 F6 19 14 00"), &mut out);
+        assert!(g.eq_asked.is_none());
+    }
+
+    #[test]
+    fn unconfirmed_equalizer_write_read_back_once() {
+        let (mut g, mut out) = with_eq(FW_3_37_3, "MOMENTUM 4");
+        g.sent.clear();
+        g.set_eq_gains(&[0, -10, 25, 20, 0], &mut out);
+        assert_eq!(g.sent.len(), 3);
+        let t = Instant::now() + CONFIRM_WAIT;
+        g.timer(t, &mut out);
+        assert_eq!(g.sent[3..], [hex("FF 03 00 01 04 95 10 03 00"), hex("FF 03 00 00 04 95 08 04")]);
+        g.timer(t + CONFIRM_WAIT, &mut out);
+        assert!(g.eq_asked.is_none());
+        assert_eq!(g.sent.len(), 5);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 0]);
+    }
+
+    #[test]
+    fn refused_equalizer_writes() {
+        // A sound mode write refused: Neutral no longer offered
+        let (mut g, mut out) = with_eq(FW_3_37_3, "MOMENTUM 4");
+        g.set_eq_preset(0, &mut out);
+        g.received(&hex("FF 03 00 01 04 95 09 83 05"), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.presets[0], "Rock");
+        // A band write refused: no equalizer any more
+        g.set_eq_gains(&[0, 0, 0, 0, 0], &mut out);
+        g.received(&hex("FF 03 00 01 04 95 11 81 05"), &mut out);
+        assert_eq!(out.status.eq, None);
+        assert!(g.eq_asked.is_none());
+        g.received(&hex("FF 03 00 05 04 95 11 03 E2 F6 19 14 00"), &mut out);
+        assert_eq!(out.status.eq, None);
+    }
+
+    #[test]
+    fn no_equalizer_on_older_firmware() {
+        let (mut g, mut out) = started();
+        g.sent.clear();
+        // Momentum 4 firmware 3.17.0
+        g.received(&hex("FF 03 00 06 04 95 13 01 00 03 00 11 00 00"), &mut out);
+        g.received(&model("MOMENTUM 4"), &mut out);
+        assert!(g.sent.is_empty());
+        // Answers of another generation's commands show nothing
+        g.received(&hex("FF 03 00 05 04 95 11 00 05 C4 3C 00 00 FF 03 00 05 04 95 11 03 E2 F6 19 14 00"), &mut out);
+        assert_eq!(out.status.eq, None);
+        g.set_eq_gains(&[0, 0, 0, 0, 0], &mut out);
+        assert!(g.sent.is_empty());
+    }
+
+    #[test]
+    fn a_model_not_recognised() {
+        // Custom bands without presets or frequencies
+        let (_, out) = with_eq(FW_3_37_3, "HDB 630");
+        let eq = out.status.eq.unwrap();
+        assert!(eq.presets.is_empty());
+        assert!(eq.bands.iter().all(|b| b.hz == 0));
+        // The model never answers: read at the timeout
+        let (mut g, mut out) = started();
+        g.received(&hex(FW_3_37_3), &mut out);
+        g.sent.clear();
+        g.timer(Instant::now() + PROBE_WAIT, &mut out);
+        assert_eq!(g.sent.len(), 5);
+        // A config of another shape: no equalizer
+        g.received(&hex("FF 03 00 05 04 95 11 00 03 C4 3C 00 00 FF 03 00 03 04 95 11 03 00 00 00"), &mut out);
+        assert_eq!(out.status.eq, None);
+    }
+
+    #[test]
+    fn watched_equalizer() {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        let name = model("MOMENTUM 4");
+        watch(&mut g, &mut out, &[(false, "FF 03 00 00 04 95 12 01"), (true, FW_3_37_3)]);
+        g.observe(&name, true, &mut out);
+        watch(
+            &mut g,
+            &mut out,
+            &[(true, "FF 03 00 05 04 95 11 00 05 C4 3C 00 00 FF 03 00 05"), (true, "04 95 11 03 E2 F6 19 14 00")],
+        );
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 0]);
+        // The app's write proves nothing; the notification does
+        watch(&mut g, &mut out, &[(false, "FF 03 00 02 04 95 10 01 04 0A")]);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 0]);
+        watch(&mut g, &mut out, &[(true, "FF 03 00 05 04 95 10 82 E2 F6 19 14 0A")]);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 10]);
+        assert!(g.sent.is_empty());
+    }
+}

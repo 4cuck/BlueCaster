@@ -9,7 +9,7 @@ nav_order: 3.3
 
 Tools for testing devices, tuning the link and checking what BlueCaster sends. Most users never need them.
 
-- Most of these tools need **Settings > Developer mode**.
+- Most of these tools need **Settings > Advanced > Developer mode**.
 - The others are expert tools: the command line, HCI captures and the peer receiver test.
 
 ## Table of contents
@@ -22,7 +22,7 @@ Tools for testing devices, tuning the link and checking what BlueCaster sends. M
 
 ## Developer Mode {#developer-mode}
 
-**Settings > Developer mode** takes effect without a restart. Developer mode adds:
+**Settings > Advanced > Developer mode** takes effect without a restart. Developer mode adds:
 
 - the [Developer](#developer) and **Tools** screens
 - the SBC **Frame setup** in the codec settings (see [Codec options](#developer-codec-options))
@@ -82,7 +82,7 @@ All of these are off by default and take effect when the next stream starts. Whi
 
 ### Vendors {#developer-vendors}
 
-On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC and low latency, OPPO for Hi-Res, vivo for LE Audio, AirPods for battery and noise control (see [Codecs](usage#codecs)).
+On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC and low latency, OPPO for Hi-Res, vivo for LE Audio, AirPods and many other earbuds for battery, noise control, equalizer and multipoint (see [Codecs](usage#codecs)).
 
 - Each vendor has **Vendor protocol**:
   - **Auto** (the default): earbuds that report that vendor as their maker, whatever their name
@@ -544,7 +544,7 @@ Hear other PCs on the headphones connected to this PC. Each PC sends what it pla
 
 Pair the PCs once with a code, as you would a Bluetooth device:
 
-1. On every PC, turn on **Settings > Developer mode**. Then open **Tools > Choose tools** and turn on **PC audio link**.
+1. On every PC, turn on **Settings > Advanced > Developer mode**. Then open **Tools > Choose tools** and turn on **PC audio link**.
 2. On the PC with the headphones, choose **Play other PCs' audio** in **Tools > PC audio link**. When Windows asks, allow BlueCaster through Windows Firewall.
 3. On that PC, select **Allow a new PC** under **Paired PCs**. A 6-digit code appears and stays valid for 2 minutes.
 4. On the sending PC, choose **Send this PC's audio**, then select **Search** under **Receiving PCs on the network**.
@@ -677,7 +677,7 @@ All options of `bluecaster-core.exe --cli` (basic use: [CLI Mode](usage#cli-mode
 |:-------|:------------|
 | `-d <addr>` | Bluetooth address of the headphones / receiver (`AA:BB:CC:DD:EE:FF`; default: the first audio device paired with Windows) |
 | `--device-name <name>` | The device's name, with `-d`, as for a saved device |
-| `--noise-control <mode>` | AirPods: switches to this noise control mode (`off`, `anc`, `transparency`, `adaptive`) once the earbuds support it |
+| `--noise-control <mode>` | Earbuds with noise control: switches to this noise control mode (`off`, `anc`, `transparency`, `adaptive`) once the earbuds support it |
 | `-l` | List the Bluetooth devices paired with Windows and exit |
 | `-u <adapter>` | The USB adapter to use when several have WinUSB: instance ID, device path or `VID:PID` (e.g. `0bda:8771`) |
 | `-c <codec>` | `ldac`, `aptxhd`, `aptxll`, `aptx`, `aptxad`, `aac`, `sbcxq`, `sbc`, `lhdcv5`, `opus`, `opus05`, `ssc`, `faststream`, `auto` (default: `auto`) |

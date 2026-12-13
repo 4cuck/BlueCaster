@@ -252,6 +252,8 @@ Disponible cuando `welcome.features` contiene `"rfcomm"` (2.0.2-beta.10 y poster
 - Errores: `rfcomm.not_connected`, `rfcomm.service_not_found`, `rfcomm.service_reserved`, `rfcomm.open_failed`, `rfcomm.busy`.
 - Los servicios de auriculares y manos libres (`1108`, `1112`, `111E`, `111F`) se rechazan con `rfcomm.service_reserved`, en cualquiera de las dos formas de UUID. BlueCaster los usa para el micrófono del auricular.
 - El paso directo necesita una conexión Classic (A2DP). Con un dispositivo conectado por LE Audio, `rfcomm.open` siempre devuelve `rfcomm.not_connected`.
+- Muchos auriculares solo aceptan un cliente en su servicio de control. En cuanto un cliente abre un canal hacia los auriculares, BlueCaster cierra su propio canal de control. BlueCaster vuelve a abrir ese canal cuando termina la conexión del cliente con la canalización.
+- Mientras el cliente controla los auriculares, BlueCaster muestra la configuración de control de ruido, ecualizador y conexión multipunto que los auriculares comunican al cliente. Los usuarios no pueden cambiarla en BlueCaster.
 
 ### Enviar y recibir {#sending-and-receiving}
 

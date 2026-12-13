@@ -252,6 +252,8 @@ Verfügbar, wenn `welcome.features` `"rfcomm"` enthält (2.0.2-beta.10 und neuer
 - Fehler: `rfcomm.not_connected`, `rfcomm.service_not_found`, `rfcomm.service_reserved`, `rfcomm.open_failed`, `rfcomm.busy`.
 - Die Headset- und Freisprechdienste (`1108`, `1112`, `111E`, `111F`) werden in beiden UUID-Formen mit `rfcomm.service_reserved` abgelehnt. BlueCaster verwendet sie für das Headset-Mikrofon.
 - Der Passthrough braucht eine klassische (A2DP-)Verbindung. Bei einem Gerät, das über LE Audio verbunden ist, liefert `rfcomm.open` immer `rfcomm.not_connected`.
+- Viele Kopfhörer lassen an ihrem Steuerungsdienst nur einen Client zu. Sobald ein Client einen Kanal zu den Kopfhörern öffnet, schließt BlueCaster seinen eigenen Steuerungskanal. BlueCaster öffnet diesen Kanal wieder, wenn die Pipe-Verbindung des Clients endet.
+- Solange der Client die Kopfhörer steuert, zeigt BlueCaster die Einstellungen für Geräuschkontrolle, Equalizer und Multipoint, die die Kopfhörer an den Client melden. Benutzer können diese Einstellungen in BlueCaster nicht ändern.
 
 ### Senden und empfangen
 

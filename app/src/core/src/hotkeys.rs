@@ -77,17 +77,20 @@ mod tests {
     #[test]
     fn a_key_two_actions_share_stays_with_the_first() {
         let (want, taken) = wanted(&keys(&[
-            ("noise_cycle", "Alt+Win+N"),
+            ("noise_cancellation", "Alt+Win+N"),
             ("resync", "ctrl+alt+r"),
-            ("noise_off", "win+alt+n"),
+            ("noise_transparency", "win+alt+n"),
             ("mic_mute", ""),
             ("from_a_newer_version", "ctrl+alt+x"),
             ("next_device", "ctrl+tab"),
         ]));
         assert_eq!(
             want,
-            [(HotkeyAction::Resync, "ctrl+alt+r".to_owned()), (HotkeyAction::NoiseCycle, "alt+win+n".to_owned())]
+            [
+                (HotkeyAction::Resync, "ctrl+alt+r".to_owned()),
+                (HotkeyAction::NoiseCancellation, "alt+win+n".to_owned())
+            ]
         );
-        assert_eq!(taken, [HotkeyAction::NoiseOff]);
+        assert_eq!(taken, [HotkeyAction::NoiseTransparency]);
     }
 }

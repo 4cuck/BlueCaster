@@ -161,11 +161,12 @@ pub fn bud_parts(s: &StreamStatus) -> Vec<BudPart> {
 }
 
 /// The listening modes to choose from, with their labels, and the one in
-/// force; empty while the earbuds offer none
+/// force; empty while the earbuds offer none. While another app controls
+/// them, only the mode in force ([`read_only`]).
 pub fn noise_choices(s: &StreamStatus) -> (Vec<(NoiseMode, String)>, Option<NoiseMode>) {
     let Some(b) = s.buds.as_ref() else { return (Vec::new(), None) };
-    let choices = b
-        .noise_modes
+    let shown: Vec<NoiseMode> = if b.read_only { b.noise.into_iter().collect() } else { b.noise_modes.clone() };
+    let choices = shown
         .iter()
         .map(|&m| {
             let key = match m {
@@ -177,7 +178,25 @@ pub fn noise_choices(s: &StreamStatus) -> (Vec<(NoiseMode, String)>, Option<Nois
             (m, t(key))
         })
         .collect();
-    (choices, b.noise.filter(|m| b.noise_modes.contains(m)))
+    (choices, b.noise.filter(|m| shown.contains(m)))
+}
+
+/// The mode a click on the noise control button asks for: the one after
+/// the mode in force, as the earbuds' own button cycles (the first while
+/// unknown); None with fewer than two modes or while another app controls
+/// the earbuds
+pub fn next_noise(s: &StreamStatus) -> Option<NoiseMode> {
+    let (choices, current) = noise_choices(s);
+    if choices.len() < 2 || read_only_buds(s) {
+        return None;
+    }
+    let at = current.and_then(|c| choices.iter().position(|(m, _)| *m == c));
+    Some(choices[at.map_or(0, |i| (i + 1) % choices.len())].0)
+}
+
+/// Another app controls the earbuds' listening mode: shown, not chosen here
+pub fn read_only_buds(s: &StreamStatus) -> bool {
+    s.buds.as_ref().is_some_and(|b| b.read_only)
 }
 
 /// The earbuds' low latency (Huawei, issue #842), on or off; None while

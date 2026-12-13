@@ -9,7 +9,7 @@
 //! socket. Neither side allocates or blocks once running.
 
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle, Thread};
@@ -175,7 +175,11 @@ impl Sender {
     /// `audio_capture::Capture::start`; `mic` gets the receiver's
     /// microphone while it is asked for.
     pub fn start(config: SenderConfig, mic: Option<Box<dyn MicHandler>>) -> io::Result<(Sender, CaptureSink)> {
-        let socket = crate::receive::bind(0)?;
+        let socket = match config.target {
+            // On this PC only: the target's own loopback (not dual-stack)
+            SocketAddr::V6(_) if crate::loopback_only() => UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))?,
+            _ => crate::receive::bind(0)?,
+        };
         socket.set_nonblocking(true)?;
         let port = socket.local_addr()?.port();
         let dual = socket.local_addr()?.is_ipv6();

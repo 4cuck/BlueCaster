@@ -252,6 +252,8 @@ Disponible quand `welcome.features` contient `"rfcomm"` (2.0.2-beta.10 et ultér
 - Erreurs : `rfcomm.not_connected`, `rfcomm.service_not_found`, `rfcomm.service_reserved`, `rfcomm.open_failed`, `rfcomm.busy`.
 - Les services casque et mains libres (`1108`, `1112`, `111E`, `111F`) sont refusés avec `rfcomm.service_reserved`, sous les deux formes d'UUID. BlueCaster les utilise pour le micro du casque.
 - Le relais nécessite une connexion Classic (A2DP). Pour un appareil connecté en LE Audio, `rfcomm.open` renvoie toujours `rfcomm.not_connected`.
+- Beaucoup de casques n'acceptent qu'un seul client sur leur service de contrôle. Dès qu'un client ouvre un canal vers le casque, BlueCaster ferme son propre canal de contrôle. BlueCaster rouvre ce canal quand le client se déconnecte du cœur.
+- Tant que le client contrôle le casque, BlueCaster affiche les paramètres de contrôle du bruit, d'égaliseur et de multipoint que le casque indique au client. Les utilisateurs ne peuvent pas les modifier dans BlueCaster.
 
 ### Envoyer et recevoir {#sending-and-receiving}
 
