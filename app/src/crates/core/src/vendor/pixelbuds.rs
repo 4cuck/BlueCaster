@@ -417,15 +417,14 @@ fn write_multipoint(channel: u32, on: bool, call: u32) -> Vec<u8> {
     write_setting(channel, &value, call)
 }
 
-/// The equalizer's gains (tenths of a dB) as floats in dB, fields 1 to 5;
-/// a zero gain is left out, as protobuf leaves out a default value
+/// The equalizer's gains (tenths of a dB) as floats in dB, fields 1 to 5.
+/// Every band is written, zeros included, so that no band is left to how
+/// the earbuds treat a missing field.
 fn write_eq(channel: u32, gains: &[i16; EQ_BANDS], call: u32) -> Vec<u8> {
     let mut bands = Vec::new();
     for (field, &g) in (1u32..).zip(gains) {
-        if g != 0 {
-            put_tag(&mut bands, field, 5);
-            bands.extend((f32::from(g) / 10.0).to_le_bytes());
-        }
+        put_tag(&mut bands, field, 5);
+        bands.extend((f32::from(g) / 10.0).to_le_bytes());
     }
     let mut value = Vec::new();
     put_bytes_field(&mut value, SETTING_EQ, &bands);
@@ -1147,9 +1146,19 @@ mod tests {
         );
         assert_eq!(payload_of(&write_multipoint(18, true, 101)), hex("22 02 58 01"));
         assert_eq!(payload_of(&read_setting(18, SETTING_EQ, READ_EQ_CALL)), hex("20 10"));
-        // Floats in dB, a zero band left out
-        assert_eq!(payload_of(&write_eq(18, &EQ_GAINS, 100)), hex(&format!("22 12 {EQ_VALUE}")));
-        assert_eq!(payload_of(&write_eq(18, &[0; EQ_BANDS], 100)), hex("22 03 82 01 00"));
+        // Floats in dB, every band written (zeros included)
+        assert_eq!(
+            write_eq(18, &[50, 30, 0, 0, 0], 102),
+            hex(
+                "7E 00 2B 03 10 12 1D EA 71 DE 7D 5E 25 1D 9A 8C 9E 2A 1E 22 1C 82 01 19 0D 00 00 A0 40 15 00 00 40 40 1D 00 00 00 00 25 00 00 00 00 2D 00 00 00 00 38 66 7A 54 53 7A 7E"
+            )
+        );
+        assert_eq!(
+            write_eq(18, &[0; EQ_BANDS], 103),
+            hex(
+                "7E 00 2B 03 10 12 1D EA 71 DE 7D 5E 25 1D 9A 8C 9E 2A 1E 22 1C 82 01 19 0D 00 00 00 00 15 00 00 00 00 1D 00 00 00 00 25 00 00 00 00 2D 00 00 00 00 38 67 84 EA 74 4C 7E"
+            )
+        );
     }
 
     #[test]
