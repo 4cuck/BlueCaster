@@ -37,6 +37,9 @@ pub struct Found {
 /// Broadcast address of every IPv4 network this PC is on, plus the limited
 /// broadcast (which Windows sends on one interface only)
 fn broadcast_v4(port: u16) -> Vec<SocketAddr> {
+    if crate::loopback_only() {
+        return vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))];
+    }
     let mut out = vec![SocketAddr::from((Ipv4Addr::BROADCAST, port))];
     let Ok(ifaces) = if_addrs::get_if_addrs() else { return out };
     for iface in &ifaces {
@@ -57,6 +60,10 @@ fn broadcast_v4(port: u16) -> Vec<SocketAddr> {
 /// node is in it, so the receivers need not join anything
 fn all_nodes_v6(port: u16) -> Vec<SocketAddr> {
     let mut out = Vec::new();
+    // A receiver on this PC only listens on 127.0.0.1
+    if crate::loopback_only() {
+        return out;
+    }
     let Ok(ifaces) = if_addrs::get_if_addrs() else { return out };
     for iface in &ifaces {
         let if_addrs::IfAddr::V6(v6) = &iface.addr else { continue };
@@ -98,13 +105,13 @@ pub fn find(port: u16, id: &PeerId, also: &[SocketAddr], timeout: Duration) -> O
 }
 
 fn socket_v4() -> Option<UdpSocket> {
-    let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    let s = UdpSocket::bind((crate::local_ip(false), 0)).ok()?;
     let _ = s.set_broadcast(true);
     Some(s)
 }
 
 fn socket_v6() -> Option<UdpSocket> {
-    UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()
+    UdpSocket::bind((crate::local_ip(true), 0)).ok()
 }
 
 /// Sends the probe to `targets` (twice) and collects the answers until

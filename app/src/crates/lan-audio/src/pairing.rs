@@ -10,7 +10,7 @@
 //! when [`crate::PAIRING_OPEN_FOR`] has passed.
 
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use spake2::{Ed25519Group, Identity as SpakeId, Password, Spake2};
@@ -387,10 +387,7 @@ pub fn pair(
     if !code_ok(code) {
         return Err(PairError::BadCode);
     }
-    let local: SocketAddr = match target {
-        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
-        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
-    };
+    let local = SocketAddr::from((crate::local_ip(target.is_ipv6()), 0));
     let io = |e: io::Error| PairError::Io(e.kind());
     let socket = UdpSocket::bind(local).map_err(io)?;
     // A start, and the SPAKE2 state of it (made again when a reply that

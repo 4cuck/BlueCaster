@@ -21,7 +21,10 @@ use bluecaster_core::settings::Settings;
 /// One test at a time: the stream's source (`Origin::PcLink`) is global
 static TURN: Mutex<()> = Mutex::new(());
 
+/// Also keeps every link on loopback: the PCs are this PC, and a test
+/// build that listens on the network gets a firewall prompt
 fn turn() -> std::sync::MutexGuard<'static, ()> {
+    lan_audio::set_loopback_only();
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -204,7 +207,7 @@ fn folder(name: &str) -> PathBuf {
 
 /// A UDP port free right now
 fn free_port() -> u16 {
-    std::net::UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port()
+    std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// Settings of a PC with the link in developer mode

@@ -355,7 +355,13 @@ fn broadcast_addresses() -> Vec<Ipv4Addr> {
 /// if given. Blocks for up to `timeout` (less when `host` answers).
 pub fn discover(host: Option<&str>, port: u16, timeout: Duration) -> Vec<ReceiverInfo> {
     let mut found: Vec<ReceiverInfo> = Vec::new();
-    let socket = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) {
+    // A receiver on this PC is asked from loopback (tests: no firewall prompt)
+    let local = if host.is_some_and(|h| h == "127.0.0.1" || h.eq_ignore_ascii_case("localhost")) {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
+    let socket = match UdpSocket::bind((local, 0)) {
         Ok(s) => s,
         Err(e) => {
             tracing::debug!("receiver discovery: cannot bind a UDP socket: {e}");
