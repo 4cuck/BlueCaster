@@ -30,11 +30,13 @@ pub mod huawei;
 pub mod moondrop;
 pub mod nothing;
 pub mod oppo;
+pub mod pixelbuds;
 pub mod qcy;
 pub mod sony;
 pub mod soundcore;
 pub mod soundpeats;
 pub mod technics;
+pub mod tozo;
 pub mod ugreen;
 pub mod vivo;
 
@@ -119,6 +121,8 @@ pub const CAMBRIDGE_AUDIO: &str = "cambridge_audio";
 pub const SOUNDPEATS: &str = "soundpeats";
 pub const QCY: &str = "qcy";
 pub const MOONDROP: &str = "moondrop";
+pub const GOOGLE: &str = "google";
+pub const TOZO: &str = "tozo";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -318,6 +322,19 @@ pub const VENDORS: &[Vendor] = &[
         control: None,
         untested: true,
     },
+    // Google's Pixel Buds: noise control and batteries over their own
+    // control service
+    Vendor {
+        id: GOOGLE,
+        name: "Pixel Buds",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x00E0)],
+        services: &[pixelbuds::SERVICE],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(pixelbuds::CONTROL),
+        untested: true,
+    },
     // No Device ID and no service of their own known for these: only
     // developer mode's "Always" uses them, and what the device answers
     // decides whether it is theirs.
@@ -358,6 +375,18 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: Some(moondrop::SWITCH),
         control: None,
+        untested: true,
+    },
+    // TOZO: noise control over their control channel, RFCOMM channel 1
+    Vendor {
+        id: TOZO,
+        name: "TOZO",
+        ids: &[],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(tozo::CONTROL),
         untested: true,
     },
 ];
