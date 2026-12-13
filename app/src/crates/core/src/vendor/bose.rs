@@ -1,5 +1,5 @@
-//! Bose headphones and earbuds: noise control and the battery over Bose's
-//! control protocol on the serial port service.
+//! Bose headphones and earbuds: noise control, multipoint and the battery
+//! over Bose's control protocol on the serial port service.
 //!
 //! A frame is `function block | function | flags | length | payload`, with
 //! no start byte and no checksum; the flags' low four bits are the operator
@@ -27,10 +27,16 @@
 //! is read as one level (headphones, shown for both sides) or one per bud
 //! and the case.
 //!
+//! Multipoint (block 1, function 10) is read last: offered only when the
+//! headphones answer that they have it, and shown once they report the new
+//! value, read back once like a mode. A refused write stops the offer. The
+//! equalizer is left alone: its bytes are not known well enough to write.
+//!
 //! While another app controls the headphones, its traffic is only watched:
 //! the mode comes from the headphones' statuses, read by the newest
 //! generation that reported one. An older generation counts only once the
 //! headphones said they lack the newer ones; until then no mode is shown.
+//! Multipoint shows from the headphones' statuses of it alone.
 //!
 //! Not tried with real headphones yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
@@ -70,6 +76,7 @@ type Function = (u8, u8);
 const VERSION: Function = (0, 1);
 const CNC: Function = (1, 5);
 const ANR: Function = (1, 6);
+const MULTIPOINT: Function = (1, 10);
 const BATTERY: Function = (2, 2);
 const NOTIFICATIONS: Function = (9, 2);
 const AUDIO_MODE: Function = (31, 3);
@@ -85,6 +92,9 @@ const ANR_OFF: u8 = 0;
 const ANR_HIGH: u8 = 1;
 /// The cancelling steps' flag: on
 const CNC_ON: u8 = 0x01;
+/// Multipoint status bits: on, and the headphones have the setting
+const MP_ON: u8 = 0x01;
+const MP_HAS: u8 = 0x02;
 
 /// How long the version read is waited for before the rest is sent anyway
 const HELLO_WAIT: Duration = Duration::from_secs(1);
@@ -236,10 +246,19 @@ enum Stage {
 
 /// A write that waits for its confirmation
 #[derive(Debug, Clone, Copy)]
-struct Asked {
-    mode: NoiseMode,
+struct Asked<T = NoiseMode> {
+    mode: T,
     until: Instant,
     read_back: bool,
+}
+
+/// Multipoint as a status of it reports it: None, a payload of another
+/// size or headphones without the setting
+fn multipoint(payload: &[u8]) -> Option<bool> {
+    match *payload {
+        [b] if b & MP_HAS != 0 => Some(b & MP_ON != 0),
+        _ => None,
+    }
 }
 
 /// Another app's traffic, watched ([`Protocol::observe`])
@@ -299,6 +318,10 @@ struct Bmap {
     generation: Option<Generation>,
     asked: Option<Asked>,
     refused: Vec<NoiseMode>,
+    /// A multipoint write waiting for its confirmation
+    mp_asked: Option<Asked<bool>>,
+    /// The headphones refused a multipoint write: no longer offered
+    mp_refused: bool,
     status: BudsStatus,
     /// The frames sent, for the tests
     #[cfg(test)]
@@ -317,6 +340,8 @@ impl Bmap {
             generation: None,
             asked: None,
             refused: Vec::new(),
+            mp_asked: None,
+            mp_refused: false,
             status: BudsStatus::default(),
             #[cfg(test)]
             sent: Vec::new(),
@@ -329,12 +354,13 @@ impl Bmap {
         out.send(frame);
     }
 
-    /// Notifications on, then the battery and the three generations read
+    /// Notifications on, then the battery, the three generations and
+    /// multipoint read
     fn probe(&mut self, out: &mut Out) {
         let mut enable = vec![0x01];
         enable.extend(NOTIFY_BLOCKS.to_be_bytes());
         self.send(out, frame(NOTIFICATIONS, SETGET, &enable));
-        for f in [BATTERY, AUDIO_MODE, CNC, ANR] {
+        for f in [BATTERY, AUDIO_MODE, CNC, ANR, MULTIPOINT] {
             self.send(out, frame(f, GET, &[]));
         }
         self.stage = Stage::Probe(Instant::now() + PROBE_WAIT);
@@ -419,9 +445,34 @@ impl Bmap {
         }
     }
 
+    /// A status or error of multipoint
+    fn on_multipoint(&mut self, f: &Frame) {
+        match f.operator {
+            STATUS => {
+                self.status.multipoint = multipoint(&f.payload).filter(|_| !self.mp_refused);
+                if self.mp_asked.is_some_and(|a| self.status.multipoint == Some(a.mode)) {
+                    self.mp_asked = None;
+                }
+            }
+            ERROR => {
+                let code = f.payload.first().copied().unwrap_or(0);
+                if self.mp_asked.take().is_some() {
+                    tracing::info!("Bose: multipoint write refused (error {code})");
+                    self.mp_refused = true;
+                }
+                self.status.multipoint = None;
+            }
+            _ => {}
+        }
+    }
+
     fn on_frame(&mut self, f: Frame, out: &mut Out) {
         if f.function == VERSION && matches!(self.stage, Stage::Hello(_)) {
             self.probe(out);
+            return;
+        }
+        if f.function == MULTIPOINT {
+            self.on_multipoint(&f);
             return;
         }
         match f.operator {
@@ -464,6 +515,11 @@ impl Bmap {
             STATUS if f.function == BATTERY => {
                 if !f.payload.is_empty() {
                     self.on_battery(&f.payload);
+                }
+            }
+            STATUS if f.function == MULTIPOINT => {
+                if let Some(on) = multipoint(&f.payload) {
+                    self.status.multipoint = Some(on);
                 }
             }
             STATUS | RESULT if Watch::plausible(f.function, &f.payload) => {
@@ -517,12 +573,21 @@ impl Protocol for Bmap {
         out.status = self.status.clone();
     }
 
+    fn set_multipoint(&mut self, on: bool, out: &mut Out) {
+        if self.status.multipoint.is_none() || self.mp_refused {
+            return;
+        }
+        self.send(out, frame(MULTIPOINT, SETGET, &[u8::from(on)]));
+        self.mp_asked = Some(Asked { mode: on, until: Instant::now() + CONFIRM_WAIT, read_back: false });
+        out.status = self.status.clone();
+    }
+
     fn deadline(&self) -> Option<Instant> {
         let stage = match self.stage {
             Stage::Hello(t) | Stage::Probe(t) => Some(t),
             Stage::Ready => None,
         };
-        [stage, self.asked.map(|a| a.until)].into_iter().flatten().min()
+        [stage, self.asked.map(|a| a.until), self.mp_asked.map(|a| a.until)].into_iter().flatten().min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -543,6 +608,17 @@ impl Protocol for Bmap {
                     tracing::info!("Bose: {:?} not confirmed", a.mode);
                     self.asked = None;
                 }
+            }
+        }
+        if let Some(a) = self.mp_asked
+            && now >= a.until
+        {
+            if a.read_back {
+                tracing::info!("Bose: multipoint write not confirmed");
+                self.mp_asked = None;
+            } else {
+                self.send(out, frame(MULTIPOINT, GET, &[]));
+                self.mp_asked = Some(Asked { until: now + CONFIRM_WAIT, read_back: true, ..a });
             }
         }
         out.status = self.status.clone();
@@ -610,14 +686,15 @@ mod tests {
                 hex("02 02 01 00"),
                 hex("1F 03 01 00"),
                 hex("01 05 01 00"),
-                hex("01 06 01 00")
+                hex("01 06 01 00"),
+                hex("01 0A 01 00")
             ]
         );
         // No version answer: the rest goes anyway
         let mut b = Bmap::new();
         b.start(&mut out);
         b.timer(Instant::now() + HELLO_WAIT, &mut out);
-        assert_eq!(b.sent.len(), 6);
+        assert_eq!(b.sent.len(), 7);
     }
 
     #[test]
@@ -711,8 +788,10 @@ mod tests {
         assert_eq!(b.generation, None);
         assert!(out.status.noise_modes.is_empty());
         b.set_noise(NoiseMode::NoiseCancellation, &mut out);
-        assert_eq!(b.sent.len(), 6);
+        b.set_multipoint(true, &mut out);
+        assert_eq!(b.sent.len(), 7);
         assert_eq!(b.deadline(), None);
+        assert_eq!(out.status.multipoint, None);
     }
 
     #[test]
@@ -734,6 +813,70 @@ mod tests {
         // Unknown level
         b.received(&hex("02 02 03 04 FF FF FF 03"), &mut out);
         assert_eq!(out.status.case, None);
+    }
+
+    #[test]
+    fn multipoint_read_and_written() {
+        let (mut b, mut out) = probed();
+        b.received(&hex("1F 03 03 01 00 01 05 04 01 03 01 06 04 01 04"), &mut out);
+        // On, and the headphones have the setting
+        b.received(&hex("01 0A 03 01 07"), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        b.sent.clear();
+        b.set_multipoint(false, &mut out);
+        assert_eq!(b.sent, [hex("01 0A 02 01 00")]);
+        // Shown only once the headphones answer
+        assert_eq!(out.status.multipoint, Some(true));
+        b.received(&hex("01 0A 03 01 06"), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        assert!(b.mp_asked.is_none());
+        assert_eq!(b.deadline(), None);
+        // On again: no answer, read back once, then given up
+        b.set_multipoint(true, &mut out);
+        assert_eq!(b.sent[1], hex("01 0A 02 01 01"));
+        let t = Instant::now() + CONFIRM_WAIT;
+        b.timer(t, &mut out);
+        assert_eq!(b.sent[2], hex("01 0A 01 00"));
+        b.timer(t + CONFIRM_WAIT, &mut out);
+        assert!(b.mp_asked.is_none());
+        assert_eq!(b.sent.len(), 3);
+        assert_eq!(out.status.multipoint, Some(false));
+        // A change made elsewhere (the maker's app on a phone)
+        b.received(&hex("01 0A 03 01 07"), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        // The noise mode is untouched
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+    }
+
+    #[test]
+    fn multipoint_not_offered_without_the_setting() {
+        let (mut b, mut out) = probed();
+        // The setting's bit clear
+        b.received(&hex("01 0A 03 01 00"), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        // A function the headphones lack
+        b.received(&hex("01 0A 04 01 04"), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        let n = b.sent.len();
+        b.set_multipoint(true, &mut out);
+        assert_eq!(b.sent.len(), n);
+    }
+
+    #[test]
+    fn a_refused_multipoint_write_is_no_longer_offered() {
+        let (mut b, mut out) = probed();
+        b.received(&hex("01 0A 03 01 06"), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        b.set_multipoint(true, &mut out);
+        b.received(&hex("01 0A 04 01 06"), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        assert!(b.mp_asked.is_none());
+        // A later status does not bring the offer back
+        b.received(&hex("01 0A 03 01 06"), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        let n = b.sent.len();
+        b.set_multipoint(true, &mut out);
+        assert_eq!(b.sent.len(), n);
     }
 
     /// Feeds another app's traffic: requests and the headphones' frames
@@ -797,6 +940,23 @@ mod tests {
         assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
         watch(&mut b, &mut out, &[(true, "01 06 03 02 00 0B")]);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
+    }
+
+    #[test]
+    fn watched_multipoint() {
+        let mut b = Bmap::new();
+        let mut out = Out::default();
+        // The app's write proves nothing
+        watch(&mut b, &mut out, &[(false, "01 0A 02 01 00")]);
+        assert_eq!(out.status.multipoint, None);
+        watch(&mut b, &mut out, &[(true, "01 0A 03"), (true, "01 06")]);
+        assert_eq!(out.status.multipoint, Some(false));
+        // Wrong size, no setting bit: ignored
+        watch(&mut b, &mut out, &[(true, "01 0A 03 02 07 00 01 0A 03 01 01")]);
+        assert_eq!(out.status.multipoint, Some(false));
+        watch(&mut b, &mut out, &[(true, "01 0A 03 01 07")]);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert!(b.sent.is_empty());
     }
 
     #[test]
