@@ -37,9 +37,13 @@ Giriş ekranında kayıtlı her ses cihazı için durumunu ve pil düzeyini gös
   - Bir codec seçmek otomatik seçimi kapatır. Otomatik seçimi Codec'ler ekranından yeniden açabilirsiniz.
   - Seçtiğinizden farklı bir codec kullanılıyorsa codec satırı kısa bir süre nedenini gösterir, örneğin **aptX Adaptive (Opus desteklenmiyor)**. Ardından bir uyarı işareti kalır. Nedeni görmek için işaretin üzerine gelin.
 - **Bağlantı kalitesi**: Akış sırasında küçük bir grafik.
-- **Kulaklık pili ve gürültü denetimi** (deneysel; gerçek kulak içi kulaklıklarla test edilene kadar yalnızca geliştirici modunda): Her kulaklığın ve kutunun pil düzeyi, ayrıca modelinizdeki modlarla **Gürültü denetimi** (**Kapalı**, **Gürültü engelleme**, **Şeffaflık**, **Uyarlamalı**). Bu bilgiler akış başladıktan birkaç saniye sonra görünür.
+- **Kulaklık ayarları** (deneysel; gerçek kulak içi kulaklıklarla test edilene kadar yalnızca geliştirici modunda): Modelinizin ayarları akış başladıktan birkaç saniye sonra görünür.
+  - Her kulaklığın ve kutunun pil düzeyi.
+  - **Gürültü denetimi**: Modelinizdeki modlar (**Kapalı**, **Gürültü engelleme**, **Şeffaflık**, **Uyarlamalı**).
+  - **Ekolayzer**: Kulaklığın kendi hazır ayarları. Kulaklıkta ayarlanabilir bantlar varsa **Özel** ve dişli düğmesi her bant için bir kaydırıcı açar. Bunlar kulaklığın kendi ayarlarıdır ve BlueCaster'ın ekolayzerinden ayrıdır.
+  - **Aynı anda iki cihaza bağlan**. Bazı kulaklıklar bu ayar değiştiğinde yeniden başlar. Ardından akış otomatik olarak yeniden bağlanır.
   - Desteklenen üreticiler: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme ve TOZO. Gösterilen bilgiler, her modelin bildirdiklerine bağlıdır.
-  - Bu bilgisayardaki başka bir uygulama kulaklıkları BlueCaster üzerinden denetlerken **Gürültü denetimi**, o uygulamada ayarlanan modu gösterir. Modu değiştirmek için o uygulamayı kullanın. O uygulama kapandığında denetim yeniden BlueCaster'a geçer.
+  - Bu bilgisayardaki başka bir uygulama kulaklıkları BlueCaster üzerinden denetlerken bu ayarlar, o uygulamada ayarlanan değerleri gösterir. Değiştirmek için o uygulamayı kullanın. O uygulama kapandığında denetim yeniden BlueCaster'a geçer.
 - **Hatalar** nedenlerini ve varsa sorunu gideren bir düğmeyi gösterir (**WinUSB sürücüsüyle değiştir**, **Bluetooth'u yeniden başlat**, **Yeniden dene**, ...).
 - Kartların üstündeki **bildirimler** siz kapatana kadar görünür: Windows'ta başka bir Bluetooth bağdaştırıcısı etkin veya OPPO kulak içi kulaklıklar Hi-Res'i açtı (bkz. [OPPO Hi-Res](#oppo-hi-res)).
 

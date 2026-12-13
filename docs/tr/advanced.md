@@ -82,7 +82,7 @@ Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başla
 
 ### Üreticiler {#developer-vendors}
 
-**Akış** sekmesindeki **Üreticiler** bölümü, BlueCaster'ın kulak içi kulaklıkların kendi protokollerini kullanıp kullanmayacağını belirler: LDAC ve düşük gecikme için Huawei, Hi-Res için OPPO, LE Audio için vivo, pil ve gürültü denetimi için AirPods ve diğer birçok kulak içi kulaklık (bkz. [Codec'ler](usage#codecs)).
+**Akış** sekmesindeki **Üreticiler** bölümü, BlueCaster'ın kulak içi kulaklıkların kendi protokollerini kullanıp kullanmayacağını belirler: LDAC ve düşük gecikme için Huawei, Hi-Res için OPPO, LE Audio için vivo, pil, gürültü denetimi, ekolayzer ve çoklu bağlantı için AirPods ve diğer birçok kulak içi kulaklık (bkz. [Codec'ler](usage#codecs)).
 
 - Her üreticinin bir **Üretici protokolü** ayarı vardır:
   - **Otomatik** (varsayılan): Adı ne olursa olsun, üreticisi olarak bu üreticiyi bildiren kulak içi kulaklıklar

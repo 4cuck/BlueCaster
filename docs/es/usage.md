@@ -37,9 +37,13 @@ Inicio muestra una tarjeta por cada dispositivo de audio guardado, con su estado
   - Al elegir un códec se desactiva la selección automática. Puede volver a activarla en Códecs.
   - Si se usa un códec distinto del que eligió, la línea del códec indica brevemente el motivo, p. ej. **aptX Adaptive (Opus no compatible)**. Después queda una marca de advertencia. Pase el puntero por encima de la marca para ver el motivo.
 - **Calidad del enlace**: un pequeño gráfico mientras el dispositivo transmite.
-- **Batería y control de ruido de los auriculares** (experimental; solo en el modo de desarrollador hasta probarlo con auriculares reales): la batería de cada auricular y del estuche, y **Control de ruido** con los modos que tiene su modelo (**Desactivado**, **Cancelación de ruido**, **Modo Ambiente**, **Adaptativo**). Estos datos aparecen unos segundos después de que empiece la transmisión.
+- **Configuración de los auriculares** (experimental; solo en el modo de desarrollador hasta probarlo con auriculares reales): la configuración de su modelo aparece unos segundos después de que empiece la transmisión.
+  - La batería de cada auricular y del estuche.
+  - **Control de ruido** con los modos que tiene su modelo (**Desactivado**, **Cancelación de ruido**, **Modo Ambiente**, **Adaptativo**).
+  - **Ecualizador**: los ajustes preestablecidos de los propios auriculares. Si los auriculares tienen bandas ajustables, **Personalizado** y el botón del engranaje abren un control deslizante para cada banda. Es la configuración de los propios auriculares, independiente del ecualizador de BlueCaster.
+  - **Conectar a dos dispositivos a la vez**. Algunos auriculares se reinician cuando cambia esta opción. Después, la transmisión se vuelve a conectar automáticamente.
   - Fabricantes compatibles: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme y TOZO. Los datos que se muestran dependen de lo que informe cada modelo.
-  - Cuando otra aplicación de este PC controla los auriculares a través de BlueCaster, **Control de ruido** muestra el modo elegido en esa aplicación. Para cambiar el modo, use esa aplicación. BlueCaster vuelve a tomar el control cuando se cierra esa aplicación.
+  - Cuando otra aplicación de este PC controla los auriculares a través de BlueCaster, esta configuración muestra los valores elegidos en esa aplicación. Para cambiarlos, use esa aplicación. BlueCaster vuelve a tomar el control cuando se cierra esa aplicación.
 - **Errores**: muestran su causa y, cuando existe, un botón que soluciona el problema (**Reemplazar por el controlador WinUSB**, **Reiniciar Bluetooth**, **Reintentar**, ...).
 - **Avisos** encima de las tarjetas, visibles hasta que los cierre: hay otro adaptador Bluetooth activo en Windows, o unos auriculares OPPO han activado Hi-Res (consulte [OPPO Hi-Res](#oppo-hi-res)).
 
