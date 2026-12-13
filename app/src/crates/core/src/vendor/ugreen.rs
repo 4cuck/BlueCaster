@@ -32,6 +32,16 @@
 //! answer to the state read is not in UGREEN's format with a valid checksum,
 //! or whose Hi-Res byte is neither 00 nor 01.
 //!
+//! Noise control ([`CONTROL`]): byte 3 of the state read is the mode, its
+//! high half the depth (A deep, B medium, C light, D adaptive) and its low
+//! half the mode (0 off, 1 noise cancelling, 2 transparency); 01 alone is
+//! adaptive too. Command 0x09 writes such a value, and event 0x02 tells a
+//! change made on the headphones. Noise cancelling keeps the depth chosen
+//! in UGREEN's app (deep when none is), adaptive is D1, and off and
+//! transparency keep the depth they had where UGREEN's app writes that
+//! value. A write is read back before the new mode shows. The battery is
+//! one value for both sides: not read.
+//!
 //! UGREEN's company id in a Device ID record is assumed, not seen. Not tried
 //! with real headphones yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
@@ -40,8 +50,10 @@ use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
 use codec::CodecKind;
+use ipc::NoiseMode;
 
 use super::channel::{Channel, Place, Received};
+use super::control::{Control, Out, Protocol};
 use super::{Asked, CodecSwitch};
 
 /// The serial port service
@@ -144,6 +156,7 @@ enum Frame {
     },
     Event {
         event: u8,
+        data: Vec<u8>,
     },
     /// An answer whose checksum did not match: not taken
     BadChecksum {
@@ -207,7 +220,7 @@ impl Frames {
                 if b.len() < end {
                     break;
                 }
-                out.push(Frame::Event { event: b[4] });
+                out.push(Frame::Event { event: b[4], data: b[5..end].to_vec() });
                 self.buf.drain(..end);
             } else {
                 self.buf.remove(0);
@@ -527,6 +540,232 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     written
 }
 
+/// Noise control over the serial port service ([`super::Vendor::control`])
+pub const CONTROL: Control = Control { places: |_, _| PLACES.to_vec(), protocol: || Box::new(Noise::default()) };
+
+const NOISE: u8 = 0x09;
+/// Byte of the state read's answer
+const STATE_NOISE: usize = 3;
+/// Event: the noise control value changed
+const EVENT_NOISE: u8 = 0x02;
+
+const DEPTH_DEEP: u8 = 0xA;
+const DEPTH_MEDIUM: u8 = 0xB;
+const DEPTH_LIGHT: u8 = 0xC;
+const DEPTH_ADAPTIVE: u8 = 0xD;
+const MODE_OFF: u8 = 0x0;
+const MODE_CANCELLING: u8 = 0x1;
+const MODE_TRANSPARENCY: u8 = 0x2;
+/// Read as adaptive, never written
+const ADAPTIVE_SHORT: u8 = 0x01;
+
+/// The modes offered once a read gives one of them, in this order
+const NOISE_MODES: [NoiseMode; 4] =
+    [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency, NoiseMode::Adaptive];
+/// State reads sent before the headphones count as not answering
+const READ_TRIES: u32 = 2;
+
+/// The mode of a noise control value
+fn noise_mode(raw: u8) -> Option<NoiseMode> {
+    if raw == ADAPTIVE_SHORT {
+        return Some(NoiseMode::Adaptive);
+    }
+    match (raw >> 4, raw & 0x0F) {
+        (DEPTH_DEEP..=DEPTH_ADAPTIVE, MODE_OFF) => Some(NoiseMode::Off),
+        (DEPTH_ADAPTIVE, MODE_CANCELLING) => Some(NoiseMode::Adaptive),
+        (DEPTH_DEEP..=DEPTH_LIGHT, MODE_CANCELLING) => Some(NoiseMode::NoiseCancellation),
+        (DEPTH_DEEP | DEPTH_MEDIUM | DEPTH_ADAPTIVE, MODE_TRANSPARENCY) => Some(NoiseMode::Transparency),
+        _ => None,
+    }
+}
+
+/// The value written for `mode`, `raw` the one read last: the depth in it
+/// stays where the value is one UGREEN's app writes
+fn noise_raw(mode: NoiseMode, raw: Option<u8>) -> u8 {
+    let depth = raw.map(|r| r >> 4);
+    let keep = |allowed: &[u8], default: u8| depth.filter(|d| allowed.contains(d)).unwrap_or(default);
+    match mode {
+        NoiseMode::Off => {
+            keep(&[DEPTH_DEEP, DEPTH_MEDIUM, DEPTH_LIGHT, DEPTH_ADAPTIVE], DEPTH_ADAPTIVE) << 4 | MODE_OFF
+        }
+        NoiseMode::NoiseCancellation => {
+            keep(&[DEPTH_DEEP, DEPTH_MEDIUM, DEPTH_LIGHT], DEPTH_DEEP) << 4 | MODE_CANCELLING
+        }
+        NoiseMode::Transparency => {
+            keep(&[DEPTH_DEEP, DEPTH_MEDIUM, DEPTH_ADAPTIVE], DEPTH_ADAPTIVE) << 4 | MODE_TRANSPARENCY
+        }
+        NoiseMode::Adaptive => DEPTH_ADAPTIVE << 4 | MODE_CANCELLING,
+    }
+}
+
+fn noise_frame(raw: u8) -> Vec<u8> {
+    let mut f = REQUEST.to_vec();
+    f.extend([NOISE, 1, raw]);
+    let crc = crc16(&f[3..]);
+    f.extend(crc.to_le_bytes());
+    f
+}
+
+/// The answer waited for
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    State,
+    Write(NoiseMode),
+}
+
+/// The noise control protocol
+#[derive(Default)]
+struct Noise {
+    frames: Frames,
+    pending: Option<Pending>,
+    /// When the pending answer is given up on
+    until: Option<Instant>,
+    tries: u32,
+    /// Asked for while another request was pending
+    queued: Option<NoiseMode>,
+    /// Written, not read back yet
+    asked: Option<NoiseMode>,
+    /// The value read last
+    raw: Option<u8>,
+    /// Modes the headphones refused
+    refused: Vec<NoiseMode>,
+}
+
+impl Noise {
+    fn request(&mut self, pending: Pending, out: &mut Out) {
+        let f = match pending {
+            Pending::State => Request::StateRead.frame(),
+            Pending::Write(mode) => {
+                self.asked = Some(mode);
+                noise_frame(noise_raw(mode, self.raw))
+            }
+        };
+        if self.pending != Some(pending) {
+            self.tries = 0;
+        }
+        self.tries += 1;
+        self.pending = Some(pending);
+        self.until = Some(Instant::now() + ANSWER_TIMEOUT);
+        out.send(f);
+    }
+
+    fn settled(&mut self, out: &mut Out) {
+        self.pending = None;
+        self.until = None;
+        self.tries = 0;
+        if let Some(mode) = self.queued.take() {
+            self.request(Pending::Write(mode), out);
+        }
+    }
+
+    fn offer(&self, out: &mut Out) {
+        out.status.noise_modes = NOISE_MODES.iter().copied().filter(|m| !self.refused.contains(m)).collect();
+    }
+
+    /// A noise control value read or told
+    fn value(&mut self, raw: u8, out: &mut Out) {
+        let Some(mode) = noise_mode(raw) else {
+            tracing::info!("UGREEN: noise control value {raw:#04X} not known");
+            return;
+        };
+        if out.status.noise_modes.is_empty() && self.refused.is_empty() {
+            self.offer(out);
+            tracing::info!("UGREEN: noise control, {mode:?}");
+        }
+        self.raw = Some(raw);
+        out.status.noise = Some(mode);
+    }
+
+    fn frame_in(&mut self, f: Frame, out: &mut Out) {
+        match f {
+            Frame::Answer { command: STATE_READ, status, data } if self.pending == Some(Pending::State) => {
+                let asked = self.asked.take();
+                match data.get(STATE_NOISE) {
+                    Some(&raw) if status != 0 => {
+                        self.value(raw, out);
+                        if let Some(a) = asked.filter(|&a| out.status.noise != Some(a)) {
+                            tracing::info!("UGREEN: asked for {a:?}, the headphones keep {:?}", out.status.noise);
+                        }
+                    }
+                    _ => tracing::info!("UGREEN: the state read was refused or too short"),
+                }
+                self.settled(out);
+            }
+            Frame::Answer { command: NOISE, status, .. } => {
+                if let Some(Pending::Write(mode)) = self.pending {
+                    if status == 0 {
+                        tracing::info!("UGREEN: {mode:?} refused, no longer offered");
+                        self.asked = None;
+                        self.refused.push(mode);
+                        self.offer(out);
+                        self.settled(out);
+                    } else {
+                        // Taken: read back
+                        self.request(Pending::State, out);
+                    }
+                }
+            }
+            Frame::Event { event: EVENT_NOISE, data } => {
+                if let Some(&raw) = data.first() {
+                    self.value(raw, out);
+                }
+            }
+            Frame::BadChecksum { command } => {
+                tracing::info!("UGREEN: an answer to {command:#04X} with a wrong checksum, not taken");
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Protocol for Noise {
+    fn name(&self) -> &'static str {
+        "UGREEN"
+    }
+
+    fn start(&mut self, out: &mut Out) {
+        self.request(Pending::State, out);
+    }
+
+    fn received(&mut self, data: &[u8], out: &mut Out) {
+        for f in self.frames.feed(data) {
+            self.frame_in(f, out);
+        }
+    }
+
+    fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
+        if !out.status.noise_modes.contains(&mode) {
+            return;
+        }
+        if self.pending.is_some() {
+            self.queued = Some(mode);
+        } else {
+            self.request(Pending::Write(mode), out);
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.until
+    }
+
+    fn timer(&mut self, now: Instant, out: &mut Out) {
+        if !self.until.is_some_and(|t| t <= now) {
+            return;
+        }
+        match self.pending {
+            Some(Pending::State) if self.tries < READ_TRIES => self.request(Pending::State, out),
+            Some(Pending::State) => {
+                tracing::info!("UGREEN: no answer to the state read");
+                self.asked = None;
+                self.settled(out);
+            }
+            // No answer to a write: it may still be taken
+            Some(Pending::Write(_)) => self.request(Pending::State, out),
+            None => self.settled(out),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,7 +894,7 @@ mod tests {
             got.extend(frames.feed(piece));
         }
         let events: Vec<u8> =
-            got.iter().filter_map(|f| if let Frame::Event { event } = f { Some(*event) } else { None }).collect();
+            got.iter().filter_map(|f| if let Frame::Event { event, .. } = f { Some(*event) } else { None }).collect();
         assert_eq!(events, [0x04, 0x0A, 0x0C, 0x01, 0x02, 0x08, 0x09]);
         assert!(matches!(got.last(), Some(Frame::Answer { command: STATE_READ, status: 1, .. })));
         assert!(frames.buf.is_empty());
@@ -715,5 +954,157 @@ mod tests {
         // Nothing while Hi-Res does not read off
         assert!(restores(all, &now(OFF, OFF, ON)).is_empty());
         assert!(restores(all, &now(OFF, OFF, 0x02)).is_empty());
+    }
+
+    /// State data with `noise` at byte 3
+    fn state_noise(noise: u8) -> Vec<u8> {
+        let mut d = state_data(OFF, OFF, OFF);
+        d[STATE_NOISE] = noise;
+        d
+    }
+
+    /// A noise control run up to the first state read, answered with `noise`
+    fn noise_run(noise: u8) -> (Noise, Out) {
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 04 01 00 31 91")]);
+        // In pieces
+        for piece in answer(STATE_READ, 0x01, &state_noise(noise)).chunks(5) {
+            p.received(piece, &mut out);
+        }
+        (p, out)
+    }
+
+    #[test]
+    fn noise_values() {
+        use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
+        for (raw, mode) in [
+            (0xA1, Anc),
+            (0xB1, Anc),
+            (0xC1, Anc),
+            (0xD1, Adaptive),
+            (0x01, Adaptive),
+            (0xD0, Off),
+            (0xA0, Off),
+            (0xB0, Off),
+            (0xC0, Off),
+            (0xD2, Transparency),
+            (0xB2, Transparency),
+            (0xA2, Transparency),
+        ] {
+            assert_eq!(noise_mode(raw), Some(mode), "{raw:#04X}");
+        }
+        for raw in [0x00, 0x02, 0xC2, 0xA3, 0xE1, 0x91, 0xFF] {
+            assert_eq!(noise_mode(raw), None, "{raw:#04X}");
+        }
+        // The depth chosen stays where UGREEN's app writes that value
+        assert_eq!(noise_raw(Anc, Some(0xB0)), 0xB1);
+        assert_eq!(noise_raw(Anc, Some(0xD1)), 0xA1);
+        assert_eq!(noise_raw(Anc, None), 0xA1);
+        assert_eq!(noise_raw(Off, Some(0xC1)), 0xC0);
+        assert_eq!(noise_raw(Off, Some(0x01)), 0xD0);
+        assert_eq!(noise_raw(Transparency, Some(0xB1)), 0xB2);
+        assert_eq!(noise_raw(Transparency, Some(0xC1)), 0xD2);
+        assert_eq!(noise_raw(Adaptive, Some(0xA1)), 0xD1);
+        // Every value written reads back as the mode asked for
+        for raw in [None, Some(0xA1), Some(0xB0), Some(0xC1), Some(0xD2), Some(0x01)] {
+            for mode in NOISE_MODES {
+                assert_eq!(noise_mode(noise_raw(mode, raw)), Some(mode), "{mode:?} {raw:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn noise_frames() {
+        assert_eq!(noise_frame(0xA1), hex("AA BB CC 09 01 A1 61 EA"));
+        assert_eq!(noise_frame(0xD0), hex("AA BB CC 09 01 D0 A1 CE"));
+        assert_eq!(noise_frame(0xD1), hex("AA BB CC 09 01 D1 60 0E"));
+        assert_eq!(noise_frame(0xB2), hex("AA BB CC 09 01 B2 20 27"));
+        // The event of the sheet: transparency, medium depth
+        let got = Frames::default().feed(&hex("85 86 87 00 02 B2"));
+        assert_eq!(got, [Frame::Event { event: EVENT_NOISE, data: vec![0xB2] }]);
+    }
+
+    #[test]
+    fn noise_control_run() {
+        let (mut p, mut out) = noise_run(0xB1);
+        assert_eq!(out.status.noise_modes, NOISE_MODES);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(out.status.left, None);
+        // A write, answered, then read back
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 09 01 B2 20 27")]);
+        // Asked for while the write waits: sent after it
+        p.set_noise(NoiseMode::Off, &mut out);
+        assert!(out.take_sent().is_empty());
+        p.received(&answer(NOISE, 0x01, &[0xB2]), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 04 01 00 31 91")]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // The read-back and an event in one piece
+        let mut both = answer(STATE_READ, 0x01, &state_noise(0xB2));
+        both.extend(hex("85 86 87 00 04 01"));
+        p.received(&both, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        assert_eq!(out.take_sent(), [noise_frame(0xB0)]);
+        p.received(&answer(NOISE, 0x01, &[0xB0]), &mut out);
+        out.take_sent();
+        p.received(&answer(STATE_READ, 0x01, &state_noise(0xB0)), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert_eq!(p.deadline(), None);
+        // A change made on the headphones
+        p.received(&hex("85 86 87 00 02 D1"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn noise_control_refused_and_unanswered() {
+        let (mut p, mut out) = noise_run(0xD0);
+        p.set_noise(NoiseMode::Adaptive, &mut out);
+        assert_eq!(out.take_sent(), [noise_frame(0xD1)]);
+        // Status 0: refused, no longer offered
+        p.received(&answer(NOISE, 0x00, &[0xD1]), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        p.set_noise(NoiseMode::Adaptive, &mut out);
+        assert!(out.take_sent().is_empty());
+        // A wrong checksum is not an answer; no answer: read back
+        p.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        assert_eq!(out.take_sent(), [noise_frame(0xA1)]);
+        let mut bad = answer(NOISE, 0x01, &[0xA1]);
+        let last = bad.len() - 1;
+        bad[last] ^= 0xFF;
+        p.received(&bad, &mut out);
+        assert!(out.take_sent().is_empty());
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 04 01 00 31 91")]);
+        p.received(&answer(STATE_READ, 0x01, &state_noise(0xA1)), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+    }
+
+    #[test]
+    fn no_noise_control() {
+        // No answer: one resend, then nothing offered
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        out.take_sent();
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 04 01 00 31 91")]);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(p.deadline(), None);
+        assert!(out.status.noise_modes.is_empty());
+        p.set_noise(NoiseMode::Off, &mut out);
+        assert!(out.take_sent().is_empty());
+        // A value not known, a refused read: nothing offered
+        let (_, out) = noise_run(0x77);
+        assert!(out.status.noise_modes.is_empty());
+        let mut p = Noise::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.received(&answer(STATE_READ, 0x00, &state_noise(0xA1)), &mut out);
+        assert!(out.status.noise_modes.is_empty());
     }
 }
