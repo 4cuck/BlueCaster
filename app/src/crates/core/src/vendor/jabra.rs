@@ -1,6 +1,7 @@
 //! Noise cancelling of Jabra headsets (the Evolve2 55), over their serial
-//! port service, while a stream runs ([`CONTROL`]): on or off. Their
-//! hear-through mode and their battery are not used.
+//! port service, while a stream runs ([`CONTROL`]): on or off, and
+//! hear-through once the headset reports it in force. Their battery is not
+//! used.
 //!
 //! A request is `04 09 | sequence | command | feature (2 bytes) | params`,
 //! an answer `09 04 | sequence | result | feature | data`. The sequence
@@ -12,10 +13,14 @@
 //! The serial port service is common to many makers, and the model numbers
 //! of the headsets known to work are not known: noise control is offered
 //! only after the headset answered the product id read and the noise
-//! cancelling read in this format, with an on or off value. The product id
-//! goes to the log. A mode is shown once a read-back reports it; a write the
-//! headset refuses takes noise control away. The headset gets a read every
-//! 15 seconds, which also picks up a change made with its button.
+//! cancelling read in this format, the latter with its one byte. The
+//! product id goes to the log. A value not known leaves the mode in force
+//! unset. A read that goes unanswered is sent again after growing pauses
+//! (about 40 seconds in all); then the place is given up. Sequence 00 is
+//! never used: the headset sends its notifications with it. A mode is shown
+//! once a read-back reports it; a mode the headset refuses twice is no
+//! longer offered. The headset gets a read every 15 seconds, which also
+//! picks up a change made with its button.
 //!
 //! The music equalizer is offered as the maker's app's presets. The headset
 //! keeps no preset, only a curve: choosing a preset turns the equalizer on
@@ -70,6 +75,8 @@ const NOISE: [u8; 2] = [0x13, 0xBE];
 /// The parameter of the noise cancelling mode
 const NOISE_MODE: u8 = 0x01;
 const NOISE_OFF: u8 = 0x01;
+/// Hear-through: offered only once the headset reports it in force
+const NOISE_HEAR_THROUGH: u8 = 0x02;
 const NOISE_ON: u8 = 0x04;
 /// Pushed by the headset (only after a subscription, which is never sent)
 const NOTIFICATION: [u8; 2] = [0x0D, 0x4C];
@@ -110,6 +117,10 @@ const HEADER: usize = 6;
 
 /// How long an answer is waited for
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
+/// When the product id or the noise cancelling read went unanswered: the
+/// pauses before it is sent again, as a headset may take a while to settle
+/// once connected (about 40 seconds in all). Then the place is given up.
+const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
 /// Between reads while nothing else is asked: keeps the link in use and
 /// picks up the button
 const POLL_GAP: Duration = Duration::from_secs(15);
@@ -268,11 +279,22 @@ fn request(seq: u8, command: u8, feature: [u8; 2], params: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The noise cancelling mode in a read's answer: exactly one byte, on or off
+/// The noise cancelling mode in a read's answer: exactly one byte, on, off
+/// or hear-through. A longer answer is that of another parameter (the
+/// supported modes), not the mode.
 fn noise_mode(a: &Answer) -> Option<NoiseMode> {
+    match noise_value(a)? {
+        NOISE_OFF => Some(NoiseMode::Off),
+        NOISE_HEAR_THROUGH => Some(NoiseMode::Transparency),
+        NOISE_ON => Some(NoiseMode::NoiseCancellation),
+        _ => None,
+    }
+}
+
+/// The one byte of a noise cancelling read's answer, whatever its value
+fn noise_value(a: &Answer) -> Option<u8> {
     match (a.feature, a.error(), a.data.as_slice()) {
-        (NOISE, false, [NOISE_OFF]) => Some(NoiseMode::Off),
-        (NOISE, false, [NOISE_ON]) => Some(NoiseMode::NoiseCancellation),
+        (NOISE, false, &[value]) => Some(value),
         _ => None,
     }
 }
@@ -283,6 +305,12 @@ fn product_id(a: &Answer) -> Option<u16> {
         (PRODUCT_ID, false, &[lo, hi]) => Some(u16::from_le_bytes([lo, hi])),
         _ => None,
     }
+}
+
+/// What the headset pushes by itself (seq 00, an event's type): never the
+/// answer to a request, whose sequence may be the same
+fn unasked(a: &Answer) -> bool {
+    a.feature == NOTIFICATION || a.result < 0x40
 }
 
 /// The equalizer on (the curve) or off (flat) in a read's answer
@@ -391,6 +419,15 @@ struct Jabra {
     eq_curve: Option<[u16; 5]>,
     /// A preset written and not read back yet
     eq_asking: Option<usize>,
+    /// Pauses taken after the product id or noise read went unanswered
+    /// ([`SETTLE_AGAIN`])
+    rounds: u8,
+    /// When that read is sent again
+    again: Option<Instant>,
+    /// Nothing answered through every pause: the session moves on
+    wrong_place: bool,
+    /// Modes the headset refused once (a second refusal hides the mode)
+    refused_once: Vec<NoiseMode>,
 }
 
 /// Mode reads of another app remembered at most
@@ -398,11 +435,19 @@ const MAX_READS: usize = 8;
 
 impl Jabra {
     fn ask(&mut self, asked: Asked, now: Instant, out: &mut Out) {
+        // 00 is the sequence of what the headset sends by itself
+        if self.seq == 0 {
+            self.seq = 1;
+        }
         let frame = match asked {
             Asked::ProductId => request(self.seq, READ, PRODUCT_ID, &[]),
             Asked::Noise => request(self.seq, READ_PARAM, NOISE, &[NOISE_MODE]),
             Asked::Write(mode) => {
-                let value = if mode == NoiseMode::Off { NOISE_OFF } else { NOISE_ON };
+                let value = match mode {
+                    NoiseMode::Off => NOISE_OFF,
+                    NoiseMode::Transparency => NOISE_HEAR_THROUGH,
+                    _ => NOISE_ON,
+                };
                 request(self.seq, WRITE_PARAM, NOISE, &[NOISE_MODE, value])
             }
             Asked::EqMode => request(self.seq, READ, EQ_MODE, &[]),
@@ -421,6 +466,41 @@ impl Jabra {
         self.phase = Phase::Done;
         self.out.clear();
         self.next_poll = None;
+        self.again = None;
+    }
+
+    /// The mode read answered with the headset's one byte: the modes known
+    /// are offered (hear-through once reported), the mode in force shown
+    /// when it is one of them
+    fn noise_read(&mut self, value: u8, out: &mut Out) {
+        let mode = noise_mode(&Answer { seq: 0, result: 0, feature: NOISE, data: vec![value] });
+        if out.status.noise_modes.is_empty() {
+            out.status.noise_modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation];
+        }
+        if mode == Some(NoiseMode::Transparency) && !out.status.noise_modes.contains(&NoiseMode::Transparency) {
+            out.status.noise_modes.push(NoiseMode::Transparency);
+        }
+        if mode.is_none() {
+            tracing::info!("Jabra: noise cancelling value {value:#04X} is not one of ours");
+        }
+        out.status.noise = mode;
+    }
+
+    /// The product id or noise read went unanswered: a pause before it is
+    /// sent again, or once the pauses ran out, the place is given up
+    fn unanswered(&mut self, now: Instant) {
+        match SETTLE_AGAIN.get(usize::from(self.rounds)) {
+            Some(&pause) => {
+                self.rounds += 1;
+                tracing::info!("Jabra: no answer yet ({:?}), asking again in {} s", self.phase, pause.as_secs());
+                self.again = Some(now + pause);
+            }
+            None => {
+                self.give_up("no answer");
+                // Kept open only while the equalizer is shown
+                self.wrong_place = self.eq_curve.is_none();
+            }
+        }
     }
 
     /// Reads again after a while, once nothing else is out
@@ -483,31 +563,47 @@ impl Jabra {
     }
 
     fn handle(&mut self, a: &Answer, now: Instant, out: &mut Out) {
-        let Some(i) = self.out.iter().position(|o| o.0 == a.seq) else { return };
-        let Some((_, asked, _)) = self.out.remove(i) else { return };
+        // A notification's sequence says nothing of a request
+        if unasked(a) {
+            return;
+        }
+        let asked = match self.out.iter().position(|o| o.0 == a.seq) {
+            Some(i) => self.out.remove(i).map(|o| o.1),
+            // A late answer to a read given up on: still taken while that
+            // read's step waits (no write is out then)
+            None => match (self.phase, a.feature) {
+                (Phase::ProductId, PRODUCT_ID) => Some(Asked::ProductId),
+                (Phase::Noise, NOISE) if noise_value(a).is_some() => Some(Asked::Noise),
+                _ => None,
+            },
+        };
+        let Some(asked) = asked else { return };
         if self.handle_eq(asked, a, now, out) {
             self.idle(now);
             return;
         }
         match (asked, self.phase) {
-            (Asked::ProductId, Phase::ProductId) => match product_id(a) {
-                Some(id) => {
-                    tracing::info!("Jabra: product id {id:#06X}");
-                    self.phase = Phase::Noise;
-                    self.ask(Asked::Noise, now, out);
+            // Any answer in this format will do: the id is only logged
+            (Asked::ProductId, Phase::ProductId) => {
+                match product_id(a) {
+                    Some(id) => tracing::info!("Jabra: product id {id:#06X}"),
+                    None if a.error() => tracing::info!("Jabra: the product id read refused"),
+                    None => tracing::info!("Jabra: product id answer of {} bytes", a.data.len()),
                 }
-                None => self.give_up("the product id answer is not in their format"),
-            },
-            (Asked::Noise, Phase::Noise) => match noise_mode(a) {
-                Some(mode) => {
-                    tracing::info!("Jabra: noise cancelling is {mode:?}");
+                self.phase = Phase::Noise;
+                self.again = None;
+                self.ask(Asked::Noise, now, out);
+            }
+            (Asked::Noise, Phase::Noise) => match noise_value(a) {
+                Some(value) => {
+                    tracing::info!("Jabra: noise cancelling is {:?}", noise_mode(a));
                     self.phase = Phase::Ready;
-                    out.status.noise_modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation];
-                    out.status.noise = Some(mode);
+                    self.again = None;
+                    self.noise_read(value, out);
                     self.ask(Asked::EqMode, now, out);
                 }
                 None => {
-                    self.give_up("the noise cancelling read is not answered with on or off");
+                    self.give_up("the noise cancelling read is not answered with its one byte");
                     // The headset answers in this format: its equalizer may
                     // still be there
                     self.ask(Asked::EqMode, now, out);
@@ -515,21 +611,28 @@ impl Jabra {
             },
             (Asked::Noise, Phase::Ready) => {
                 let mode = noise_mode(a);
-                if let (Some(asked), Some(_)) = (self.asking.take(), mode) {
+                if let Some(asked) = self.asking.take() {
                     if mode == Some(asked) {
                         tracing::info!("Jabra: noise control set to {asked:?}");
                     } else {
-                        tracing::info!("Jabra: the headset did not take {asked:?} (it reports {mode:?})");
+                        tracing::info!("Jabra: {asked:?} not confirmed (the headset reports {mode:?})");
                     }
                 }
-                if mode.is_some() {
-                    out.status.noise = mode;
+                if let Some(value) = noise_value(a) {
+                    self.noise_read(value, out);
                 }
             }
             (Asked::Write(mode), Phase::Ready) => {
                 if a.error() {
-                    tracing::info!("Jabra: the headset refused {mode:?}");
                     self.asking = None;
+                    if !self.refused_once.contains(&mode) {
+                        // A refusal may be of the moment: still offered
+                        tracing::info!("Jabra: the headset refused {mode:?}");
+                        self.refused_once.push(mode);
+                        self.idle(now);
+                        return;
+                    }
+                    tracing::info!("Jabra: the headset refused {mode:?} again, no longer offered");
                     out.status.noise_modes.retain(|&m| m != mode);
                     // Off alone is no control
                     if out.status.noise_modes.len() < 2 {
@@ -581,17 +684,32 @@ impl control::Protocol for Jabra {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.out.iter().map(|o| o.2).chain(self.next_poll).min()
+        self.out.iter().map(|o| o.2).chain(self.next_poll).chain(self.again).min()
+    }
+
+    /// Nothing answered the product id or noise read through every pause,
+    /// and nothing else is shown
+    fn wrong_place(&self) -> bool {
+        self.wrong_place
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
+        if self.again.is_some_and(|t| t <= now) {
+            self.again = None;
+            // A read again, never a write
+            match self.phase {
+                Phase::ProductId => self.ask(Asked::ProductId, now, out),
+                Phase::Noise => self.ask(Asked::Noise, now, out),
+                Phase::Ready | Phase::Done => {}
+            }
+        }
         while let Some(&(_, asked, until)) = self.out.front()
             && until <= now
         {
             self.out.pop_front();
             match (asked, self.phase) {
-                (Asked::ProductId | Asked::Noise, Phase::ProductId | Phase::Noise) => {
-                    self.give_up("no answer");
+                (Asked::ProductId, Phase::ProductId) | (Asked::Noise, Phase::Noise) => {
+                    self.unanswered(now);
                     return;
                 }
                 // No answer to the write: read back what is in force
@@ -631,15 +749,16 @@ impl control::Protocol for Jabra {
             return;
         }
         for a in self.answers.feed(data) {
-            if a.feature == NOTIFICATION {
+            if unasked(&a) {
                 continue;
             }
             let Some(i) = self.reads.iter().position(|&(s, _)| s == a.seq) else { continue };
             let Some((_, read)) = self.reads.remove(i) else { continue };
             match read {
                 Read::Noise => {
-                    if let Some(mode) = noise_mode(&a) {
-                        out.status.noise = Some(mode);
+                    // A value not of ours: the mode is not known
+                    if noise_value(&a).is_some() {
+                        out.status.noise = noise_mode(&a);
                     }
                 }
                 Read::EqMode => {
@@ -662,7 +781,7 @@ impl control::Protocol for Jabra {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use NoiseMode::{NoiseCancellation as Anc, Off};
+    use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
     use control::Protocol as _;
 
     fn hex(s: &str) -> Vec<u8> {
@@ -706,17 +825,17 @@ mod tests {
         let mut p = Jabra::default();
         let mut out = Out::default();
         p.start(&mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 00 46 02 11")]);
-        p.received(&hex("09 04 00 C8 02 11 4B 25"), &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 01 47 13 BE 01")]);
+        assert_eq!(out.take_sent(), [hex("04 09 01 46 02 11")]);
+        p.received(&hex("09 04 01 C8 02 11 4B 25"), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 02 47 13 BE 01")]);
         assert!(out.status.noise_modes.is_empty());
-        p.received(&hex("09 04 01 C7 13"), &mut out);
+        p.received(&hex("09 04 02 C7 13"), &mut out);
         p.received(&hex("BE 01"), &mut out);
         assert_eq!(out.status.noise_modes, [Off, Anc]);
         assert_eq!(out.status.noise, Some(Off));
         // The equalizer read, refused: none
-        assert_eq!(out.take_sent(), [hex("04 09 02 46 13 7E")]);
-        p.received(&hex("09 04 02 CB 13 7E"), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 03 46 13 7E")]);
+        p.received(&hex("09 04 03 CB 13 7E"), &mut out);
         assert!(out.take_sent().is_empty());
         assert_eq!(out.status.eq, None);
         (p, out)
@@ -726,21 +845,21 @@ mod tests {
     fn a_run_by_hand() {
         let (mut p, mut out) = ready();
         p.set_noise(Anc, &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 03 88 13 BE 01 04")]);
+        assert_eq!(out.take_sent(), [hex("04 09 04 88 13 BE 01 04")]);
         assert_eq!(out.status.noise, Some(Off));
         // Acknowledged: read back, then shown
-        p.received(&hex("09 04 03 80 13 BE"), &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 04 47 13 BE 01")]);
-        p.received(&hex("09 04 04 C7 13 BE 04"), &mut out);
+        p.received(&hex("09 04 04 80 13 BE"), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 05 47 13 BE 01")]);
+        p.received(&hex("09 04 05 C7 13 BE 04"), &mut out);
         assert_eq!(out.status.noise, Some(Anc));
         // A read later picks up the button
         let t = p.deadline().unwrap();
         p.timer(t, &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 05 47 13 BE 01")]);
-        p.received(&hex("09 04 05 C7 13 BE 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 06 47 13 BE 01")]);
+        p.received(&hex("09 04 06 C7 13 BE 01"), &mut out);
         assert_eq!(out.status.noise, Some(Off));
         // An answer to no request is ignored
-        p.received(&hex("09 04 33 C7 13 BE 04"), &mut out);
+        p.received(&hex("09 04 34 C7 13 BE 04"), &mut out);
         assert_eq!(out.status.noise, Some(Off));
     }
 
@@ -751,19 +870,27 @@ mod tests {
         out.take_sent();
         let t = p.deadline().unwrap();
         p.timer(t, &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 04 47 13 BE 01")]);
+        assert_eq!(out.take_sent(), [hex("04 09 05 47 13 BE 01")]);
         // Still off: not taken
-        p.received(&hex("09 04 04 C7 13 BE 01"), &mut out);
+        p.received(&hex("09 04 05 C7 13 BE 01"), &mut out);
         assert_eq!(out.status.noise, Some(Off));
         assert!(p.asking.is_none());
     }
 
     #[test]
     fn a_refused_write_takes_noise_control_away() {
+        // Was: taken away at the first refusal. Now the second.
         let (mut p, mut out) = ready();
         p.set_noise(Anc, &mut out);
         out.take_sent();
-        p.received(&hex("09 04 03 CB 13 BE"), &mut out);
+        p.received(&hex("09 04 04 CB 13 BE"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc]);
+        assert_eq!(out.status.noise, Some(Off));
+        // Not sent again by itself
+        assert!(out.take_sent().is_empty());
+        p.set_noise(Anc, &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 05 88 13 BE 01 04")]);
+        p.received(&hex("09 04 05 CB 13 BE"), &mut out);
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.noise, None);
         assert!(p.deadline().is_none());
@@ -773,20 +900,33 @@ mod tests {
 
     #[test]
     fn another_device_gets_nothing() {
-        // No answer at all
+        // No answer at all (was: given up after one try): asked again
+        // after each pause, then the place is given up
         let mut p = Jabra::default();
         let mut out = Out::default();
         p.start(&mut out);
         out.take_sent();
+        let mut seq = 1;
+        for pause in SETTLE_AGAIN {
+            let t = p.deadline().unwrap();
+            p.timer(t, &mut out);
+            assert!(out.take_sent().is_empty());
+            assert_eq!(p.deadline(), Some(t + pause));
+            assert!(!p.wrong_place());
+            p.timer(t + pause, &mut out);
+            seq += 1;
+            assert_eq!(out.take_sent(), [request(seq, READ, PRODUCT_ID, &[])]);
+        }
         let t = p.deadline().unwrap();
         p.timer(t, &mut out);
         assert!(out.take_sent().is_empty());
         assert!(p.deadline().is_none());
-        // Answers in the format, but no on/off value
+        assert!(p.wrong_place());
+        // Answers in the format, but not the mode's one byte
         let mut p = Jabra::default();
         p.start(&mut out);
-        p.received(&hex("09 04 00 C8 02 11 4B 25"), &mut out);
-        p.received(&hex("09 04 01 C8 13 BE 00 04"), &mut out);
+        p.received(&hex("09 04 01 C8 02 11 4B 25"), &mut out);
+        p.received(&hex("09 04 02 C8 13 BE 00 04"), &mut out);
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(p.phase, Phase::Done);
         // Other bytes: nothing
@@ -794,6 +934,98 @@ mod tests {
         p.start(&mut out);
         p.received(b"AT+BRSF=0\r\nOK\r\n", &mut out);
         assert_eq!(p.phase, Phase::ProductId);
+    }
+
+    #[test]
+    fn any_product_id_answer_leads_on() {
+        // Was: only a 2-byte id went on. A longer one, an empty one, a
+        // refusal: the noise read follows
+        for answer in ["09 04 01 C9 02 11 4B 25 00", "09 04 01 C6 02 11", "09 04 01 CB 02 11"] {
+            let mut p = Jabra::default();
+            let mut out = Out::default();
+            p.start(&mut out);
+            out.take_sent();
+            p.received(&hex(answer), &mut out);
+            assert_eq!(out.take_sent(), [hex("04 09 02 47 13 BE 01")], "{answer}");
+            assert_eq!(p.phase, Phase::Noise);
+        }
+    }
+
+    #[test]
+    fn a_late_answer_after_a_pause_is_taken() {
+        let mut p = Jabra::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.received(&hex("09 04 01 C8 02 11 4B 25"), &mut out);
+        out.take_sent();
+        // The noise read times out; its answer comes in the pause
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert!(p.again.is_some());
+        p.received(&hex("09 04 02 C7 13 BE 04"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert_eq!(p.phase, Phase::Ready);
+        assert!(p.again.is_none());
+        assert_eq!(out.take_sent(), [hex("04 09 03 46 13 7E")]);
+    }
+
+    #[test]
+    fn unknown_values_and_hear_through() {
+        let (mut p, mut out) = ready();
+        // A value not known: the modes stay, the mode is unset
+        p.set_noise(Anc, &mut out);
+        p.received(&hex("09 04 04 80 13 BE"), &mut out);
+        out.take_sent();
+        p.received(&hex("09 04 05 C7 13 BE 80"), &mut out);
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.noise_modes, [Off, Anc]);
+        // Hear-through reported: offered, and written with its value
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 06 47 13 BE 01")]);
+        p.received(&hex("09 04 06 C7 13 BE 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        p.set_noise(Off, &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 07 88 13 BE 01 01")]);
+        p.received(&hex("09 04 07 80 13 BE"), &mut out);
+        out.take_sent();
+        p.received(&hex("09 04 08 C7 13 BE 01"), &mut out);
+        p.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 09 88 13 BE 01 02")]);
+        // A first noise read with a value not known still offers the modes
+        let mut p = Jabra::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.received(&hex("09 04 01 C8 02 11 4B 25 09 04 02 C7 13 BE 07"), &mut out);
+        assert_eq!(p.phase, Phase::Ready);
+        assert_eq!(out.status.noise_modes, [Off, Anc]);
+        assert_eq!(out.status.noise, None);
+    }
+
+    #[test]
+    fn notifications_answer_no_request() {
+        let mut p = Jabra::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        // Sequence 00 is never used: the first request is 01
+        assert_eq!(out.take_sent(), [hex("04 09 01 46 02 11")]);
+        p.received(&hex("09 04 01 C8 02 11 4B 25"), &mut out);
+        out.take_sent();
+        // A notification, and an event of another feature, with the noise
+        // read's sequence: neither answers it
+        p.received(&hex("09 04 02 09 0D 4C 09 01 04"), &mut out);
+        p.received(&hex("09 04 02 08 13 BE"), &mut out);
+        assert_eq!(p.phase, Phase::Noise);
+        assert!(out.status.noise_modes.is_empty());
+        p.received(&hex("09 04 02 C7 13 BE 01"), &mut out);
+        assert_eq!(out.status.noise, Some(Off));
+        // The sequence wraps past 00
+        p.seq = 0xFF;
+        p.set_noise(Anc, &mut out);
+        out.take_sent();
+        p.set_noise(Off, &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 01 88 13 BE 01 01")]);
     }
 
     #[test]
@@ -919,14 +1151,14 @@ mod tests {
         let mut p = Jabra::default();
         let mut out = Out::default();
         p.start(&mut out);
-        p.received(&hex("09 04 00 C8 02 11 4B 25"), &mut out);
-        p.received(&hex("09 04 01 C7 13 BE 04"), &mut out);
-        let sent = [hex("04 09 00 46 02 11"), hex("04 09 01 47 13 BE 01"), hex("04 09 02 46 13 7E")];
+        p.received(&hex("09 04 01 C8 02 11 4B 25"), &mut out);
+        p.received(&hex("09 04 02 C7 13 BE 04"), &mut out);
+        let sent = [hex("04 09 01 46 02 11"), hex("04 09 02 47 13 BE 01"), hex("04 09 03 46 13 7E")];
         assert_eq!(out.take_sent(), sent);
-        p.received(&hex("09 04 02 C7 13 7E 01"), &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 03 47 13 7D 00")]);
+        p.received(&hex("09 04 03 C7 13 7E 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 04 47 13 7D 00")]);
         assert_eq!(out.status.eq, None);
-        let answer = curve_answer(3, BASS_BOOST);
+        let answer = curve_answer(4, BASS_BOOST);
         p.received(&answer[..10], &mut out);
         p.received(&answer[10..], &mut out);
         let eq = out.status.eq.clone().unwrap();
@@ -942,17 +1174,17 @@ mod tests {
         let (mut p, mut out) = eq_ready();
         // Smooth: on, then the curve, then read back
         p.set_eq_preset(4, &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 04 87 13 7E 01")]);
-        p.received(&hex("09 04 04 80 13 7E"), &mut out);
-        let mut smooth = hex("04 09 05 A8 13 7D");
+        assert_eq!(out.take_sent(), [hex("04 09 05 87 13 7E 01")]);
+        p.received(&hex("09 04 05 80 13 7E"), &mut out);
+        let mut smooth = hex("04 09 06 A8 13 7D");
         smooth.extend(curve_write(&PRESETS[4].1));
         assert_eq!(out.take_sent(), [smooth]);
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
-        p.received(&hex("09 04 05 80 13 7D"), &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 06 46 13 7E")]);
-        p.received(&hex("09 04 06 C7 13 7E 01"), &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 07 47 13 7D 00")]);
-        let mut answer = hex("09 04 07 E8 13 7D");
+        p.received(&hex("09 04 06 80 13 7D"), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 07 46 13 7E")]);
+        p.received(&hex("09 04 07 C7 13 7E 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 08 47 13 7D 00")]);
+        let mut answer = hex("09 04 08 E8 13 7D");
         answer.extend(curve_write(&PRESETS[4].1));
         p.received(&answer, &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(4));
@@ -968,26 +1200,26 @@ mod tests {
         p.set_eq_preset(1, &mut out);
         out.take_sent();
         // Refused: no curve written, nothing changes
-        p.received(&hex("09 04 04 CB 13 7E"), &mut out);
+        p.received(&hex("09 04 05 CB 13 7E"), &mut out);
         assert!(out.take_sent().is_empty());
         assert!(p.eq_asking.is_none());
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
         // No answer to the curve's write: read back, still Bass boost
         p.set_eq_preset(0, &mut out);
-        p.received(&hex("09 04 05 80 13 7E"), &mut out);
+        p.received(&hex("09 04 06 80 13 7E"), &mut out);
         out.take_sent();
         let t = p.deadline().unwrap();
         p.timer(t, &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 07 46 13 7E")]);
-        p.received(&hex("09 04 07 C7 13 7E 01"), &mut out);
-        p.received(&curve_answer(8, BASS_BOOST), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 08 46 13 7E")]);
+        p.received(&hex("09 04 08 C7 13 7E 01"), &mut out);
+        p.received(&curve_answer(9, BASS_BOOST), &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
         assert!(p.eq_asking.is_none());
         // The equalizer off: the flat preset
         let (mut p, mut out) = eq_ready();
         p.set_eq_preset(3, &mut out);
-        p.received(&hex("09 04 04 80 13 7E 09 04 05 80 13 7D 09 04 06 C7 13 7E 00"), &mut out);
-        p.received(&curve_answer(7, BASS_BOOST), &mut out);
+        p.received(&hex("09 04 05 80 13 7E 09 04 06 80 13 7D 09 04 07 C7 13 7E 00"), &mut out);
+        p.received(&curve_answer(8, BASS_BOOST), &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
     }
 
@@ -997,8 +1229,8 @@ mod tests {
         let mut p = Jabra::default();
         let mut out = Out::default();
         p.start(&mut out);
-        p.received(&hex("09 04 00 C8 02 11 4B 25 09 04 01 C7 13 BE 01 09 04 02 C7 13 7E 01"), &mut out);
-        p.received(&hex("09 04 03 C9 13 7D 00 00 00"), &mut out);
+        p.received(&hex("09 04 01 C8 02 11 4B 25 09 04 02 C7 13 BE 01 09 04 03 C7 13 7E 01"), &mut out);
+        p.received(&hex("09 04 04 C9 13 7D 00 00 00"), &mut out);
         assert_eq!(out.status.eq, None);
         p.set_eq_preset(0, &mut out);
         out.take_sent();
@@ -1007,16 +1239,16 @@ mod tests {
         let mut p = Jabra::default();
         let mut out = Out::default();
         p.start(&mut out);
-        p.received(&hex("09 04 00 C8 02 11 4B 25 09 04 01 C8 13 BE 00 04"), &mut out);
-        assert_eq!(out.take_sent().last(), Some(&hex("04 09 02 46 13 7E")));
-        p.received(&hex("09 04 02 C7 13 7E 00"), &mut out);
-        p.received(&curve_answer(3, BASS_BOOST), &mut out);
+        p.received(&hex("09 04 01 C8 02 11 4B 25 09 04 02 C8 13 BE 00 04"), &mut out);
+        assert_eq!(out.take_sent().last(), Some(&hex("04 09 03 46 13 7E")));
+        p.received(&hex("09 04 03 C7 13 7E 00"), &mut out);
+        p.received(&curve_answer(4, BASS_BOOST), &mut out);
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
         // No answer to the mode read: none, and nothing more asked
         let (mut p, mut out) = (Jabra::default(), Out::default());
         p.start(&mut out);
-        p.received(&hex("09 04 00 C8 02 11 4B 25 09 04 01 C7 13 BE 01"), &mut out);
+        p.received(&hex("09 04 01 C8 02 11 4B 25 09 04 02 C7 13 BE 01"), &mut out);
         out.take_sent();
         let t = p.deadline().unwrap();
         p.timer(t, &mut out);

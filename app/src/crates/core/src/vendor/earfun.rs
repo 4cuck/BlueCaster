@@ -11,8 +11,8 @@
 //! [`super::vivo`]. EarFun's commands are under vendor 0x000A; a read has no
 //! payload, a write carries the value. An answer is read from its command
 //! with or without the top bit set; the value is the second payload byte.
-//! Whether the first one is a status is not known: with the top bit set, a
-//! first byte other than 0 is taken as a refusal.
+//! The first one is a status, 0 in every answer seen: with the top bit set,
+//! a first byte other than 0 is taken as a refusal.
 //!
 //! The codec setting is read with 0x032F and written with 0x032E. Its values:
 //! 0x00 stable connection (SBC and AAC), 0x01 aptX, 0x03 aptX Adaptive, 0x13
@@ -34,14 +34,24 @@
 //! ambient sound setting (read 0x0315, written 0x0314): 00 off, 01 noise
 //! cancelling, 02 transparency. The noise cancelling mode (read 0x033B,
 //! written 0x033A): 02 strong, 03 balanced, 01 wind, and two adaptive ones,
-//! 00 and 04. Off, noise cancelling and transparency are offered once the
-//! ambient setting reads as one of its values; adaptive (written as 04) once
-//! the noise cancelling mode reads as one of its values too. Noise
-//! cancelling asked for from an adaptive mode writes strong. A write is sent
-//! once and read back; an answer with a status other than 0 drops that mode.
-//! No notice of a change made on the earbuds is known, so both settings are
-//! read again every 30 seconds. Battery levels are not read: their scale is
-//! not known.
+//! 00 and 04, on the Air Pro 4, 4+ and 5. Other models use the same values
+//! for other modes, so adaptive is offered only once the firmware string
+//! names one of those models. Off, noise cancelling and transparency are
+//! offered once the ambient setting is read with a value (one not known
+//! shows no mode); adaptive (written as 04) once the noise cancelling mode
+//! reads as one of its values too. Noise cancelling asked for from an
+//! adaptive mode writes strong. A write is sent once, and the earbuds take
+//! up to about 3 seconds to change: the settings are read back every second
+//! for up to 5 seconds, until they show the mode asked for. A refusal has
+//! not been seen, so a mode is no longer offered only once the earbuds
+//! refused it twice. No notice of a change made on the earbuds is known, so
+//! both settings are read again every 30 seconds. Battery levels are not
+//! read: their scale is not known.
+//!
+//! The earbuds may take a while to settle once connected: settings not read
+//! yet are read again after growing pauses. The serial port is shared with
+//! other makers' protocols, so once nothing answers in EarFun's format after
+//! those pauses, the place is given up.
 //!
 //! Multipoint is read with 0x0326 (00 off, 01 on) after the noise settings,
 //! and offered once it reads as one of those. It is written with 0x0327,
@@ -67,7 +77,8 @@
 //! While another app controls the earbuds, the mode is taken from the
 //! earbuds' answers to that app's reads of both settings, and multipoint from
 //! their answers to its multipoint reads. Noise cancelling shows as adaptive
-//! only once the noise cancelling mode was read as one of the adaptive ones.
+//! only once the noise cancelling mode was read as one of the adaptive ones,
+//! and the earbuds' answer to its firmware read named a model that has them.
 //! Write answers carry no value and are passed over, as are the app's own
 //! requests. The equalizer is not shown then: it cannot be read.
 //!
@@ -374,18 +385,37 @@ const AMBIENT_OFF: u8 = 0x00;
 const AMBIENT_ANC: u8 = 0x01;
 const AMBIENT_TRANSPARENCY: u8 = 0x02;
 /// The noise cancelling mode: the two adaptive ones, and strong. Balanced
-/// (03) and wind (01) show as noise cancelling.
+/// (03), wind (01) and the levels (05, 06) show as noise cancelling.
 const ANC_EAR_ADAPTIVE: u8 = 0x00;
 const ANC_STRONG: u8 = 0x02;
 const ANC_ADAPTIVE: u8 = 0x04;
-const ANC_LAST: u8 = 0x04;
+const ANC_LAST: u8 = 0x06;
+/// The models whose noise cancelling modes 00 and 04 are the adaptive ones:
+/// on others the same values mean other modes, so adaptive is offered only
+/// once the firmware string named one of these
+const ADAPTIVE_MODELS: [&str; 4] = ["TW600", "TW700", "TW700AI", "TW800"];
 
 /// How long the answer to a read is waited for
 const READ_WAIT: Duration = Duration::from_millis(1500);
 /// How often a read is sent when no answer comes
 const READ_TRIES: u8 = 2;
-/// From a write to its read-back
-const READ_BACK: Duration = Duration::from_secs(1);
+/// When the ambient setting's read went unanswered once every read went
+/// out: the pauses before the reads are sent again, as the earbuds may take a while
+/// to settle once connected. Then, if nothing of EarFun's answered, the
+/// place counts as one where nothing answers.
+const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
+/// From a write to its read-backs, until one shows the mode asked for: the
+/// earbuds take up to about 3 seconds to change
+const READ_BACKS: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+    Duration::from_secs(4),
+    Duration::from_secs(5),
+];
+/// Refusals before a mode is no longer offered: a refusal has not been seen,
+/// and whether one is final is not known
+const REFUSALS: usize = 2;
 /// Between reads of the settings (no notice of a change is known)
 const REFRESH: Duration = Duration::from_secs(30);
 /// From a multipoint write to its read-back, should the channel outlast the
@@ -497,6 +527,12 @@ fn model_code(payload: &[u8]) -> Option<String> {
     (!code.is_empty() && code.len() <= 16 && code.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| code.to_owned())
 }
 
+/// The model code in an answer to the firmware read; none when refused
+fn firmware_model(p: &Packet) -> Option<String> {
+    let refused = p.command & ANSWER != 0 && p.payload.first() != Some(&0x00);
+    if refused { None } else { model_code(&p.payload) }
+}
+
 /// A band write waiting for its acknowledgements
 struct EqWrite {
     gains: Gains,
@@ -517,15 +553,34 @@ struct Noise {
     offered: bool,
     ambient: Option<u8>,
     /// The noise cancelling mode once read as one of its values: adaptive
-    /// is offered
+    /// is offered on the models that have it
     adaptive: bool,
     anc: Option<u8>,
-    /// Modes the earbuds refused
+    /// The firmware string named one of [`ADAPTIVE_MODELS`]
+    adaptive_model: bool,
+    /// Modes the earbuds refused, once per refusal ([`REFUSALS`])
     refused: Vec<NoiseMode>,
     /// The mode written last, until an answer or its read-back
     asked: Option<NoiseMode>,
+    /// A write's next read-back; the write's time and the read-backs made
     read_back: Option<Instant>,
+    backs: Option<(Instant, usize)>,
     refresh: Option<Instant>,
+    /// Something of EarFun's answered on this channel
+    answered: bool,
+    /// The ambient setting's read was answered, whatever it said
+    ambient_answered: bool,
+    /// The firmware read was answered
+    firmware: bool,
+    /// The pauses taken while the noise settings were not read
+    /// ([`SETTLE_AGAIN`]), and the end of the one running
+    rounds: u8,
+    wake: Option<Instant>,
+    /// Nothing of EarFun's answered through every pause: nothing more is
+    /// sent here
+    wrong_place: bool,
+    /// Another app's traffic is watched: nothing is sent
+    watching: bool,
     /// Multipoint once read as on or off
     multipoint: Option<bool>,
     /// Multipoint written, until its read-back: not written again meanwhile
@@ -544,8 +599,71 @@ struct Noise {
 
 impl Noise {
     fn queue(&mut self, command: u16) {
-        if self.pending.is_none_or(|(c, ..)| c != command) && !self.reads.contains(&command) {
+        if !self.wrong_place && self.pending.is_none_or(|(c, ..)| c != command) && !self.reads.contains(&command) {
             self.reads.push_back(command);
+        }
+    }
+
+    /// Every read went out and the ambient setting's got no answer: it, and
+    /// whatever else was not read, is read again after a pause. Once the
+    /// pauses ran out with nothing of EarFun's answered, the session moves
+    /// on to the next place.
+    fn settle(&mut self, now: Instant) {
+        if self.ambient_answered
+            || self.wrong_place
+            || self.watching
+            || self.wake.is_some()
+            || self.pending.is_some()
+            || !self.reads.is_empty()
+        {
+            return;
+        }
+        match SETTLE_AGAIN.get(usize::from(self.rounds)) {
+            Some(&pause) => {
+                self.rounds += 1;
+                tracing::info!("EarFun: no answer to the ambient read yet, reading again in {} s", pause.as_secs());
+                self.wake = Some(now + pause);
+            }
+            None if !self.answered => {
+                tracing::info!("EarFun: no answer in EarFun's format, no noise control here");
+                self.wrong_place = true;
+                self.read_back = None;
+                self.backs = None;
+                self.refresh = None;
+            }
+            None => {}
+        }
+    }
+
+    /// The reads of what is not known yet, after a pause
+    fn read_again(&mut self) {
+        self.read_all();
+        if self.multipoint.is_none() {
+            self.queue(MULTIPOINT_READ);
+        }
+        if !self.firmware {
+            self.queue(FIRMWARE_READ);
+        }
+    }
+
+    /// A write's read-back that is due, and the next one ([`READ_BACKS`])
+    fn backs_due(&mut self, now: Instant) {
+        if self.read_back.is_some_and(|t| t <= now) {
+            self.backs = self.backs.map(|(at, made)| (at, made + 1));
+            self.read_back = self.backs.and_then(|(at, made)| READ_BACKS.get(made).map(|&d| at + d));
+            self.read_all();
+        }
+    }
+
+    /// Adaptive is offered: read as a mode, on a model that has it
+    fn has_adaptive(&self) -> bool {
+        self.adaptive && self.adaptive_model
+    }
+
+    fn take_model(&mut self, model: Option<&str>) {
+        if !self.adaptive_model && model.is_some_and(|m| ADAPTIVE_MODELS.contains(&m)) {
+            tracing::info!("EarFun: a model with adaptive noise cancelling");
+            self.adaptive_model = true;
         }
     }
 
@@ -570,7 +688,7 @@ impl Noise {
         match self.ambient? {
             AMBIENT_OFF => Some(NoiseMode::Off),
             AMBIENT_TRANSPARENCY => Some(NoiseMode::Transparency),
-            _ if is_adaptive(self.anc) => Some(NoiseMode::Adaptive),
+            _ if self.adaptive_model && is_adaptive(self.anc) => Some(NoiseMode::Adaptive),
             _ => Some(NoiseMode::NoiseCancellation),
         }
     }
@@ -580,10 +698,10 @@ impl Noise {
             return Vec::new();
         }
         let mut modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];
-        if self.adaptive {
+        if self.has_adaptive() {
             modes.push(NoiseMode::Adaptive);
         }
-        modes.retain(|m| !self.refused.contains(m));
+        modes.retain(|m| self.refused.iter().filter(|r| *r == m).count() < REFUSALS);
         modes
     }
 
@@ -677,10 +795,20 @@ impl Noise {
         if self.pending.is_some_and(|(c, ..)| c == command) {
             self.pending = None;
         }
+        if !self.answered
+            && [AMBIENT_READ, AMBIENT_WRITE, ANC_READ, ANC_WRITE, MULTIPOINT_READ, MULTIPOINT_WRITE, FIRMWARE_READ]
+                .contains(&command)
+        {
+            self.answered = true;
+        }
+        if command == AMBIENT_READ {
+            self.ambient_answered = true;
+        }
         if command == FIRMWARE_READ {
-            let refused = p.command & ANSWER != 0 && p.payload.first() != Some(&0x00);
-            let model = if refused { None } else { model_code(&p.payload) };
+            self.firmware = true;
+            let model = firmware_model(p);
             tracing::info!("EarFun: model {}", model.as_deref().unwrap_or("not known"));
+            self.take_model(model.as_deref());
             if model.as_deref() == Some(AIR_PRO_4) && !self.eq {
                 tracing::info!("EarFun: equalizer found");
                 self.eq = true;
@@ -701,6 +829,16 @@ impl Noise {
                 self.adaptive = true;
                 self.anc = Some(v);
             }
+            // Read, with a value not known: the modes are offered, none
+            // shown as in force
+            (AMBIENT_READ, Reply::Value(v)) => {
+                tracing::info!("EarFun: ambient setting {v:#04X} is not one known");
+                if !self.offered {
+                    tracing::info!("EarFun: noise control found");
+                }
+                self.offered = true;
+                self.ambient = None;
+            }
             (AMBIENT_READ | ANC_READ, r) => {
                 tracing::info!("EarFun: {command:#06X} answered {r:?}");
                 if command == AMBIENT_READ {
@@ -711,6 +849,9 @@ impl Noise {
                 tracing::warn!("EarFun: the earbuds refused {:?} (status {status:#04X})", self.asked);
                 if let Some(m) = self.asked.take() {
                     self.refused.push(m);
+                    if self.refused.iter().filter(|&&r| r == m).count() == REFUSALS {
+                        tracing::info!("EarFun: {m:?} refused {REFUSALS} times, no longer offered");
+                    }
                 }
                 self.read_back = Some(now);
             }
@@ -727,8 +868,11 @@ impl Noise {
         let after = self.mode();
         if after != before && self.offered {
             tracing::info!("EarFun: noise mode {after:?}");
-            if after == self.asked {
+            if after.is_some() && after == self.asked {
+                // Confirmed: no further read-back
                 self.asked = None;
+                self.read_back = None;
+                self.backs = None;
             }
         }
     }
@@ -755,10 +899,8 @@ impl Protocol for Noise {
         for p in self.packets.feed(data) {
             self.take(&p, now, out);
         }
-        if self.read_back.is_some_and(|t| t <= now) {
-            self.read_back = None;
-            self.read_all();
-        }
+        self.backs_due(now);
+        self.settle(now);
         self.pump(now, out);
         self.show(out);
     }
@@ -780,7 +922,7 @@ impl Protocol for Noise {
                     writes.push((AMBIENT_WRITE, AMBIENT_ANC));
                 }
                 let adaptive = mode == NoiseMode::Adaptive;
-                if self.adaptive && is_adaptive(self.anc) != adaptive {
+                if self.has_adaptive() && is_adaptive(self.anc) != adaptive {
                     writes.push((ANC_WRITE, if adaptive { ANC_ADAPTIVE } else { ANC_STRONG }));
                 }
             }
@@ -790,7 +932,9 @@ impl Protocol for Noise {
             out.send(packet(command, &[value]));
         }
         self.asked = Some(mode);
-        self.read_back = Some(Instant::now() + READ_BACK);
+        let now = Instant::now();
+        self.read_back = Some(now + READ_BACKS[0]);
+        self.backs = Some((now, 0));
     }
 
     /// Writes multipoint and restarts the earbuds, which it needs; once only
@@ -838,9 +982,12 @@ impl Protocol for Noise {
         if !from_earbuds {
             return;
         }
+        self.watching = true;
         for p in self.packets.feed(data) {
             let command = p.command & !ANSWER;
             match (command, reply(&p, command)) {
+                // The model tells whether a mode read means adaptive
+                (FIRMWARE_READ, Some(_)) => self.take_model(firmware_model(&p).as_deref()),
                 (AMBIENT_READ, Some(Reply::Value(v))) if v <= AMBIENT_TRANSPARENCY => self.ambient = Some(v),
                 (ANC_READ, Some(Reply::Value(v))) if v <= ANC_LAST => self.anc = Some(v),
                 (MULTIPOINT_READ, Some(Reply::Value(v @ 0..=1))) => self.multipoint = Some(v == 1),
@@ -852,9 +999,15 @@ impl Protocol for Noise {
         out.status.multipoint = self.multipoint;
     }
 
+    /// Nothing answered in EarFun's format through every pause
+    fn wrong_place(&self) -> bool {
+        self.wrong_place && !self.watching
+    }
+
     fn deadline(&self) -> Option<Instant> {
         [
             self.pending.map(|(_, at, _)| at + READ_WAIT),
+            self.wake,
             self.read_back,
             self.multipoint_back,
             self.refresh,
@@ -877,10 +1030,12 @@ impl Protocol for Noise {
                 self.pending = None;
             }
         }
-        if self.read_back.is_some_and(|t| t <= now) {
-            self.read_back = None;
-            self.read_all();
+        if self.wake.is_some_and(|t| t <= now) {
+            // The pause after a round without an ambient answer
+            self.wake = None;
+            self.read_again();
         }
+        self.backs_due(now);
         if self.multipoint_back.is_some_and(|t| t <= now) {
             // Read back; a new write may follow, whatever it gives
             self.multipoint_back = None;
@@ -888,13 +1043,10 @@ impl Protocol for Noise {
             self.queue(MULTIPOINT_READ);
         }
         if self.refresh.is_some_and(|t| t <= now) {
-            // Earbuds that never answered are not asked again
-            let known = self.offered || self.multipoint.is_some();
-            self.refresh = known.then_some(now + REFRESH);
-            if self.offered {
+            self.refresh = Some(now + REFRESH);
+            // Until something of EarFun's answers, the pauses above read
+            if self.answered {
                 self.read_all();
-            }
-            if self.multipoint.is_some() {
                 self.queue(MULTIPOINT_READ);
             }
         }
@@ -902,6 +1054,7 @@ impl Protocol for Noise {
             tracing::info!("EarFun: {} of {EQ_BANDS} equalizer bands acknowledged", w.acks);
             self.eq_ended(None, now, out);
         }
+        self.settle(now);
         self.pump(now, out);
         self.show(out);
     }
@@ -1008,8 +1161,8 @@ mod tests {
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
         n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
-        // Another model's firmware string: no equalizer
-        n.received(&firmware("F3-3071_20240101_v1.0.0"), &mut out);
+        // The Air Pro 4+'s firmware string: adaptive, no equalizer
+        n.received(&firmware("TW700_20260805_v1.3.7"), &mut out);
         assert!(out.take_sent().is_empty());
         assert_eq!(out.status.eq, None);
         (n, out)
@@ -1050,9 +1203,20 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_mode_is_dropped() {
+    fn a_mode_refused_twice_is_dropped() {
         let (mut n, mut out) = started("FF 04 00 02 00 0A 83 15 00 01", "FF 04 00 02 00 0A 83 3B 00 03");
         assert_eq!(out.status.noise, Some(Anc));
+        n.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 14 02")]);
+        // Refused once: still offered, read back at once
+        n.received(&hex("FF 04 00 01 00 0A 83 14 01"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 01"), &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 3B 00 03"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        out.take_sent();
+        // Asked for again: written again, refused again
         n.set_noise(Transparency, &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 14 02")]);
         n.received(&hex("FF 04 00 01 00 0A 83 14 01"), &mut out);
@@ -1062,6 +1226,113 @@ mod tests {
         // No longer offered: not written
         n.set_noise(Transparency, &mut out);
         assert!(out.take_sent().is_empty());
+        // A refusal of another mode counts for that mode only
+        n.received(&hex("FF 04 00 01 00 0A 83 14 01"), &mut out);
+        n.set_noise(Off, &mut out);
+        n.received(&hex("FF 04 00 01 00 0A 83 14 01"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Adaptive]);
+    }
+
+    #[test]
+    fn a_write_is_read_back_until_it_shows() {
+        let (mut n, mut out) = started("FF 04 00 02 00 0A 83 15 00 00", "FF 04 00 02 00 0A 83 3B 00 02");
+        let before = Instant::now();
+        n.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 14 02")]);
+        // No answer to the write: about a second later, still the old mode
+        let first = n.deadline().unwrap();
+        assert!(first >= before + READ_BACKS[0] && first < before + READ_BACKS[1]);
+        n.timer(first, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 00"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 3B 00 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Off));
+        // About a second after that: the new mode; never written again
+        let second = n.deadline().unwrap();
+        assert!(second >= before + READ_BACKS[1] && second < before + REFRESH);
+        n.timer(second, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 3B 00 02"), &mut out);
+        assert!(out.take_sent().is_empty());
+        // Confirmed at the first read-back: no second one
+        n.set_noise(Off, &mut out);
+        out.take_sent();
+        let first = n.deadline().unwrap();
+        n.timer(first, &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 00"), &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 3B 00 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Off));
+        out.take_sent();
+        assert_eq!(n.deadline(), n.refresh);
+    }
+
+    #[test]
+    fn a_change_that_never_shows_is_read_back_for_five_seconds() {
+        let (mut n, mut out) = started("FF 04 00 02 00 0A 83 15 00 00", "FF 04 00 02 00 0A 83 3B 00 02");
+        let before = Instant::now();
+        n.set_noise(Anc, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 14 01")]);
+        let mut backs = Vec::new();
+        while let Some(t) = n.deadline().filter(|&t| Some(t) != n.refresh) {
+            n.timer(t, &mut out);
+            assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+            n.received(&hex("FF 04 00 02 00 0A 83 15 00 00"), &mut out);
+            assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
+            n.received(&hex("FF 04 00 02 00 0A 83 3B 00 02"), &mut out);
+            backs.push(t);
+        }
+        // Every second for five seconds, the write never sent again
+        assert_eq!(backs.len(), READ_BACKS.len());
+        for (t, d) in backs.iter().zip(READ_BACKS) {
+            assert!(*t >= before + d && *t < before + d + Duration::from_millis(500));
+        }
+        assert_eq!(out.status.noise, Some(Off));
+    }
+
+    #[test]
+    fn adaptive_only_on_models_that_have_it() {
+        // Another model: 00 is not an adaptive mode there
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 01"), &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 3B 00 00"), &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
+        n.received(&firmware("TW400_20240101_v1.0.0"), &mut out);
+        out.take_sent();
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.status.noise, Some(Anc));
+        // Noise cancelling from off: the ambient setting only, never the mode
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 00"), &mut out);
+        n.set_noise(Anc, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 14 01")]);
+        n.set_noise(Adaptive, &mut out);
+        assert!(out.take_sent().is_empty());
+        // The Air Pro 4: offered, and a level read as noise cancelling
+        let (mut n, mut out) = air_pro_4();
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 01"), &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 3B 00 06"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        n.received(&hex("FF 04 00 02 00 0A 83 3B 00 04"), &mut out);
+        assert_eq!(out.status.noise, Some(Adaptive));
+        // Another app's reads, its firmware read not seen: noise cancelling
+        let mut n = Noise::default();
+        n.observe(&hex("FF 04 00 02 00 0A 83 15 00 01 FF 04 00 02 00 0A 83 3B 00 00"), true, &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+    }
+
+    #[test]
+    fn an_ambient_value_not_known_offers_the_modes() {
+        let (mut n, mut out) = started("FF 04 00 02 00 0A 83 15 00 07", "FF 04 00 02 00 0A 83 3B 00 02");
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
+        assert_eq!(out.status.noise, None);
+        n.set_noise(Transparency, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 14 02")]);
     }
 
     #[test]
@@ -1085,36 +1356,110 @@ mod tests {
     fn silent_earbuds_get_no_noise_control() {
         let mut n = Noise::default();
         let mut out = Out::default();
+        let start = Instant::now();
         n.start(&mut out);
-        assert_eq!(out.take_sent().len(), 1);
-        let t = n.deadline().unwrap();
-        n.timer(t, &mut out);
-        // The read sent again, once
-        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
-        n.timer(t + READ_WAIT, &mut out);
-        // Given up; the mode read follows, and gets nothing either
-        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
-        n.timer(t + READ_WAIT * 2, &mut out);
-        n.timer(t + READ_WAIT * 3, &mut out);
-        // Then multipoint's, twice
-        assert_eq!(out.take_sent().last(), Some(&hex("FF 04 00 00 00 0A 03 26")));
-        n.timer(t + READ_WAIT * 4, &mut out);
-        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
-        // Then the firmware's, twice
-        n.timer(t + READ_WAIT * 5, &mut out);
-        n.timer(t + READ_WAIT * 6, &mut out);
-        assert_eq!(out.take_sent(), vec![hex("FF 04 00 00 00 0A 03 09"); 2]);
-        n.timer(t + READ_WAIT * 7, &mut out);
-        assert!(out.take_sent().is_empty());
+        let mut sent = vec![(start, out.take_sent())];
+        // Every read twice, 1.5 s apart, then the pauses
+        while let Some(t) = n.deadline() {
+            assert!(!n.wrong_place());
+            n.timer(t, &mut out);
+            sent.push((t, out.take_sent()));
+            assert!(t < start + REFRESH * 4);
+        }
+        let sent: Vec<_> = sent.into_iter().flat_map(|(t, s)| s.into_iter().map(move |p| (t, p))).collect();
+        let round =
+            [0x15, 0x15, 0x3B, 0x3B, 0x26, 0x26, 0x09, 0x09].map(|c| hex(&format!("FF 04 00 00 00 0A 03 {c:02X}")));
+        assert_eq!(sent.len(), round.len() * (SETTLE_AGAIN.len() + 1));
+        for (i, (_, p)) in sent.iter().enumerate() {
+            assert_eq!(*p, round[i % round.len()], "{i}");
+        }
+        // Each round begins after its pause
+        for (r, pause) in SETTLE_AGAIN.iter().enumerate() {
+            let last = sent[round.len() * (r + 1) - 1].0;
+            let next = sent[round.len() * (r + 1)].0;
+            assert_eq!(next - last, READ_WAIT + *pause, "{r}");
+        }
+        // Nothing of EarFun's: the next place is tried
+        assert!(n.wrong_place());
+        assert_eq!(n.deadline(), None);
         assert_eq!(out.status.eq, None);
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.multipoint, None);
-        n.timer(t + REFRESH * 2, &mut out);
-        assert!(out.take_sent().is_empty());
-        assert_eq!(n.deadline(), None);
         n.set_noise(Off, &mut out);
         n.set_multipoint(true, &mut out);
+        n.timer(start + REFRESH * 10, &mut out);
         assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn earbuds_that_answer_late_get_noise_control() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        // A first round without an answer
+        for _ in 0..8 {
+            let t = n.deadline().unwrap();
+            n.timer(t, &mut out);
+        }
+        out.take_sent();
+        let t = n.deadline().unwrap();
+        n.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        // Settled: answered after the pause
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 01"), &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 3B 00 02"), &mut out);
+        n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
+        n.received(&firmware("TW800_20260101_v1.0.0"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert_eq!(out.status.multipoint, Some(false));
+        assert!(!n.wrong_place());
+        assert_eq!(n.deadline(), n.refresh);
+    }
+
+    #[test]
+    fn an_unanswered_ambient_read_is_read_again_when_other_reads_answer() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        // The ambient and mode reads go unanswered, multipoint answers
+        for _ in 0..4 {
+            let t = n.deadline().unwrap();
+            n.timer(t, &mut out);
+        }
+        out.take_sent();
+        n.received(&hex("FF 04 00 02 00 0A 83 26 00 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        n.received(&firmware("F3-3071_20240101_v1.0.0"), &mut out);
+        // After a pause: only what was not read
+        let t = n.deadline().unwrap();
+        n.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        n.timer(t + READ_WAIT, &mut out);
+        n.timer(t + READ_WAIT * 2, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15"), hex("FF 04 00 00 00 0A 03 3B")]);
+        // Still the earbuds' place: read again at the refresh
+        while n.deadline().is_some_and(|d| n.refresh.is_none_or(|r| d < r)) {
+            let d = n.deadline().unwrap();
+            n.timer(d, &mut out);
+        }
+        assert!(!n.wrong_place());
+        out.take_sent();
+        let r = n.refresh.unwrap();
+        n.timer(r, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        n.received(&hex("FF 04 00 02 00 0A 83 15 00 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert_eq!(out.status.multipoint, Some(true));
+    }
+
+    #[test]
+    fn another_apps_traffic_keeps_the_place() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.observe(&hex("FF 04 00 02 00 0A 83 15 00 01"), true, &mut out);
+        n.wrong_place = true;
+        assert!(!n.wrong_place());
     }
 
     #[test]
@@ -1189,7 +1534,8 @@ mod tests {
             n.set_multipoint(true, &mut out);
             assert!(out.take_sent().is_empty(), "{answer}");
         }
-        // Multipoint without noise control: read again every 30 seconds
+        // Multipoint without noise control: both read again every 30
+        // seconds
         let mut n = Noise::default();
         let mut out = Out::default();
         n.start(&mut out);
@@ -1201,8 +1547,14 @@ mod tests {
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.multipoint, Some(true));
         let at = n.deadline().unwrap();
+        assert_eq!(n.deadline(), n.refresh);
         n.timer(at, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        n.received(&hex("FF 04 00 01 00 0A 83 15 01"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 3B")]);
+        n.received(&hex("FF 04 00 01 00 0A 83 3B 01"), &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
+        assert!(!n.wrong_place());
     }
 
     #[test]
@@ -1240,6 +1592,8 @@ mod tests {
         // The app's reads, then the answers, in pieces between its next requests
         let ambient = hex("FF 04 00 02 00 0A 83 15 00 01");
         let anc = hex("FF 04 00 02 00 0A 83 3B 00 00");
+        // The answer to its firmware read: a model with adaptive modes
+        n.observe(&firmware("TW600-3091_20250919_v0.4.1"), true, &mut out);
         n.observe(&hex("FF 04 00 00 00 0A 03 15 FF 04 00 00 00 0A 03 3B"), false, &mut out);
         n.observe(&ambient[..5], true, &mut out);
         n.observe(&hex("FF 04 00 00 00 0A 03 06"), false, &mut out);
