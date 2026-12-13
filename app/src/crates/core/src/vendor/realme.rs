@@ -11,6 +11,11 @@
 //! change made on the earbuds is asked for, so the mode and batteries are
 //! read again now and then.
 //!
+//! While another app controls the earbuds, its noise and battery reads are
+//! watched: the earbuds' answer to a noise read shows the mode, and to a
+//! battery read the batteries. A write's answer shows nothing ("taken" only),
+//! nor does an answer to a request not seen.
+//!
 //! Not tried with real earbuds yet.
 
 use std::collections::VecDeque;
@@ -69,6 +74,8 @@ const ANSWER_TIMEOUT: Duration = Duration::from_millis(3500);
 const READ_BACK: Duration = Duration::from_secs(1);
 /// Between reads of the mode and batteries
 const POLL: Duration = Duration::from_secs(20);
+/// Another app's reads kept for their answers (more: the oldest goes)
+const MAX_ASKED: usize = 16;
 
 /// The mode a value of the earbuds stands for; any level of noise
 /// cancellation counts as Noise Cancellation
@@ -129,8 +136,20 @@ struct Waiting {
     until: Instant,
 }
 
+/// A read another app sent the earbuds, its answer not seen yet
+struct Asked {
+    command: u16,
+    sequence: u8,
+    payload: Vec<u8>,
+}
+
 struct Realme {
     packets: Packets,
+    /// Another app's channel, each way: to the earbuds, from them
+    app_packets: Packets,
+    buds_packets: Packets,
+    /// Another app's reads waiting for their answers
+    asked: VecDeque<Asked>,
     sequence: u8,
     /// Requests not sent yet: command and payload
     queue: VecDeque<(u16, Vec<u8>)>,
@@ -152,6 +171,9 @@ impl Realme {
     fn new() -> Realme {
         Realme {
             packets: Packets::default(),
+            app_packets: Packets::default(),
+            buds_packets: Packets::default(),
+            asked: VecDeque::new(),
             sequence: 0,
             queue: VecDeque::new(),
             waiting: None,
@@ -330,6 +352,54 @@ impl Realme {
         }
     }
 
+    /// Another app's traffic: its reads are kept, and the earbuds' answers
+    /// to them read. Nothing else is placed.
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, status: &mut BudsStatus) {
+        if !from_earbuds {
+            for request in self.app_packets.feed(data) {
+                if matches!(request.command, NOISE_READ | BATTERY_READ) {
+                    if self.asked.len() == MAX_ASKED {
+                        self.asked.pop_front();
+                    }
+                    let Answer { command, sequence, payload } = request;
+                    self.asked.push_back(Asked { command, sequence, payload });
+                }
+            }
+            return;
+        }
+        for answer in self.buds_packets.feed(data) {
+            // Notifications and the earbuds' own requests are not placed
+            if answer.command & ANSWER == 0 {
+                continue;
+            }
+            let command = answer.command & !ANSWER;
+            // The read of the same sequence, else the oldest of that command
+            let Some(i) = self
+                .asked
+                .iter()
+                .position(|a| a.command == command && a.sequence == answer.sequence)
+                .or_else(|| self.asked.iter().position(|a| a.command == command))
+            else {
+                continue;
+            };
+            let Some(asked) = self.asked.remove(i) else { continue };
+            match command {
+                NOISE_READ if asked.payload == NOISE_KIND => {
+                    if let Some(mode) = read_mode(&answer.payload) {
+                        if status.noise != Some(mode) {
+                            tracing::info!("realme: another app reads noise mode {mode:?}");
+                        }
+                        status.noise = Some(mode);
+                    }
+                }
+                BATTERY_READ => {
+                    read_batteries(&answer.payload, status);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn set_noise(&mut self, mode: NoiseMode, now: Instant, status: &BudsStatus, sent: &mut Vec<Vec<u8>>) {
         if !status.noise_modes.contains(&mode) || self.given_up {
             return;
@@ -376,6 +446,10 @@ impl Protocol for Realme {
         let mut sent = Vec::new();
         Realme::timer(self, now, &mut out.status, &mut sent);
         send_all(sent, out);
+    }
+
+    fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
+        Realme::observe(self, data, from_earbuds, &mut out.status);
     }
 }
 
@@ -517,6 +591,137 @@ mod tests {
         r.received(&stream[4..], t, &mut s, &mut sent);
         assert!(r.waiting.is_none());
         assert!(r.noise && r.batteries);
+    }
+
+    /// Bytes of another app's channel, each way, fed in turns of `piece`
+    /// bytes so that the two directions interleave
+    fn watch(r: &mut Realme, s: &mut BudsStatus, app: &[u8], buds: &[u8], piece: usize) {
+        let (mut a, mut b) = (app.chunks(piece), buds.chunks(piece));
+        loop {
+            let (x, y) = (a.next(), b.next());
+            if x.is_none() && y.is_none() {
+                return;
+            }
+            if let Some(x) = x {
+                r.observe(x, false, s);
+            }
+            if let Some(y) = y {
+                r.observe(y, true, s);
+            }
+        }
+    }
+
+    #[test]
+    fn another_apps_reads_show_the_mode_and_batteries() {
+        let app = [hex("AA 09 00 00 0C 01 03 02 00 01 01"), hex("AA 07 00 00 06 01 04 00 00")].concat();
+        let buds = [answer(NOISE_READ, 3, &[0, 1, 1, DEEP]), answer(BATTERY_READ, 4, &hex("00 03 01 64 02 64 03 00"))]
+            .concat();
+        for piece in [1, 3, 7, 64] {
+            let mut r = Realme::new();
+            let mut s = BudsStatus::default();
+            watch(&mut r, &mut s, &app, &buds, piece);
+            assert_eq!(s.noise, Some(NoiseMode::NoiseCancellation), "pieces of {piece}");
+            assert_eq!(s.left, Some(BudBattery { percent: 100, charging: false }));
+            assert_eq!(s.case, None);
+            assert!(s.noise_modes.is_empty());
+        }
+        // Nothing is sent while watching
+        let mut out = Out::default();
+        let mut r = Realme::new();
+        Protocol::observe(&mut r, &app, false, &mut out);
+        Protocol::observe(&mut r, &buds, true, &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+    }
+
+    #[test]
+    fn a_write_shows_only_once_read_back() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        r.observe(&packet(NOISE_READ, 1, &NOISE_KIND), false, &mut s);
+        r.observe(&answer(NOISE_READ, 1, &[0, 1, 1, OFF]), true, &mut s);
+        assert_eq!(s.noise, Some(NoiseMode::Off));
+        r.observe(&hex("AA 0A 00 00 04 04 06 03 00 01 01 02"), false, &mut s);
+        r.observe(&answer(NOISE_WRITE, 6, &[0]), true, &mut s);
+        assert_eq!(s.noise, Some(NoiseMode::Off), "taken is not done");
+        // A notification is not placed
+        r.observe(&answer(0x0204, 0, &[5, 1]), true, &mut s);
+        r.observe(&packet(0x0204, 0, &[1, TRANSPARENCY]), true, &mut s);
+        assert_eq!(s.noise, Some(NoiseMode::Off));
+        // The app's read-back, the sequence left at 0
+        r.observe(&packet(NOISE_READ, 0, &NOISE_KIND), false, &mut s);
+        r.observe(&answer(NOISE_READ, 0, &[0, 1, 1, TRANSPARENCY]), true, &mut s);
+        assert_eq!(s.noise, Some(NoiseMode::Transparency));
+        // A change made on the earbuds, seen by the app's next read
+        r.observe(&packet(NOISE_READ, 0, &NOISE_KIND), false, &mut s);
+        r.observe(&answer(NOISE_READ, 0, &[0, 1, 1, SMART]), true, &mut s);
+        assert_eq!(s.noise, Some(NoiseMode::Adaptive));
+    }
+
+    #[test]
+    fn an_answer_to_no_read_seen_shows_nothing() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        r.observe(&answer(NOISE_READ, 1, &[0, 1, 1, DEEP]), true, &mut s);
+        r.observe(&answer(BATTERY_READ, 2, &hex("00 03 01 64 02 64 03 00")), true, &mut s);
+        assert_eq!(s, BudsStatus::default());
+        // A noise read of another kind: its answer is not the mode
+        r.observe(&packet(NOISE_READ, 3, &[2, 1]), false, &mut s);
+        r.observe(&answer(NOISE_READ, 3, &[0, 2, 1, DEEP]), true, &mut s);
+        assert_eq!(s.noise, None);
+        // Refused: nothing either
+        r.observe(&packet(NOISE_READ, 4, &NOISE_KIND), false, &mut s);
+        r.observe(&answer(NOISE_READ, 4, &[1]), true, &mut s);
+        assert_eq!(s, BudsStatus::default());
+        // The answer from the wrong side is not one
+        r.observe(&packet(NOISE_READ, 5, &NOISE_KIND), false, &mut s);
+        r.observe(&answer(NOISE_READ, 5, &[0, 1, 1, DEEP]), false, &mut s);
+        assert_eq!(s.noise, None);
+    }
+
+    #[test]
+    fn garbage_changes_nothing() {
+        let mut r = Realme::new();
+        let mut s = BudsStatus::default();
+        r.observe(&packet(NOISE_READ, 1, &NOISE_KIND), false, &mut s);
+        r.observe(&answer(NOISE_READ, 1, &[0, 1, 1, TRANSPARENCY]), true, &mut s);
+        let before = s.clone();
+        r.observe(&packet(NOISE_READ, 2, &NOISE_KIND), false, &mut s);
+        for data in [
+            &b"AT+BRSF=1023\r\n"[..],
+            &[0xAA, 0x05, 0x00, 0x00, 0x0C, 0x81, 0x02],
+            &[0xAA, 0xFF, 0xFF, 0xFF, 0xFF],
+            &[0xAA, 0x0A, 0x00, 0x00, 0x0C, 0x81, 0x02, 0x09, 0x00, 0x00],
+            &[0x01, 0x02, 0x03],
+        ] {
+            r.observe(data, true, &mut s);
+        }
+        assert_eq!(s, before);
+
+        // Any bytes, many of them frame starts: never a panic, never a list
+        let mut x: u32 = 0x1234_5678;
+        for _ in 0..20_000 {
+            let mut data = Vec::new();
+            for _ in 0..(x % 40) {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                data.push(if x.is_multiple_of(7) { 0xAA } else { x as u8 });
+            }
+            r.observe(&data, x.is_multiple_of(2), &mut s);
+        }
+        assert!(s.noise_modes.is_empty());
+        assert!(r.asked.len() <= MAX_ASKED);
+    }
+
+    #[test]
+    fn the_watcher_shows_the_mode_read_only() {
+        let mut w = super::super::control::Watcher::new(&CONTROL, &[]);
+        assert_eq!(w.feed(&packet(NOISE_READ, 1, &NOISE_KIND), false), None);
+        let s = w.feed(&answer(NOISE_READ, 1, &[0, 1, 1, OFF]), true).unwrap();
+        assert_eq!(s.noise, Some(NoiseMode::Off));
+        assert!(s.noise_read_only);
+        assert!(s.noise_modes.is_empty());
     }
 
     #[test]
