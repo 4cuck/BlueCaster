@@ -312,6 +312,12 @@ pub fn measure_signal_file(config: &Path) -> PathBuf {
     config.join("measure_signal.txt")
 }
 
+/// The headset microphone settings a profile had before Measurements
+/// turned its microphone on, until they are put back
+pub fn measure_mic_file(config: &Path) -> PathBuf {
+    config.join("measure_mic.json")
+}
+
 /// The TWS matrix mixer (LE Audio to a device), whether it is on, and its
 /// presets (developer mode)
 pub fn tws_mix_file(config: &Path) -> PathBuf {
