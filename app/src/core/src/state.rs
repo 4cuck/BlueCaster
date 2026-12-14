@@ -3382,6 +3382,8 @@ impl CoreState {
                 | Event::Receiver(_)
                 | Event::RfcommData(_)
                 | Event::RfcommClosed(_)
+                | Event::GattNotification(_)
+                | Event::GattClosed(_)
                 | Event::MediaButton(_)
                 | Event::UiClose
                 | Event::Bye => {
@@ -6722,6 +6724,12 @@ impl CoreState {
             Method::RfcommOpen { .. } | Method::RfcommSend { .. } | Method::RfcommClose { .. } => {
                 Err(err("rfcomm.no_channel", "ipc.error.rfcomm_no_channel"))
             }
+            Method::GattDevices
+            | Method::GattOpen { .. }
+            | Method::GattRead { .. }
+            | Method::GattWrite { .. }
+            | Method::GattSubscribe { .. }
+            | Method::GattClose { .. } => Err(err("gatt.no_session", "ipc.error.gatt_no_session")),
             Method::DiagCaptureStart => self.start_capture().map(Value::String),
             Method::DiagCaptureStop => Ok(json(&self.stop_capture())),
             Method::DiagInfo(params) => {

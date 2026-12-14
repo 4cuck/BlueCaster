@@ -185,6 +185,13 @@ pub fn access(m: &Method) -> Access {
         | Method::MicTestEnd => Open,
         // Only the device being streamed to, never the headset's own links
         Method::RfcommOpen { .. } | Method::RfcommSend { .. } | Method::RfcommClose { .. } => Open,
+        // Vendor services of the LE devices connected, never BlueCaster's own
+        Method::GattDevices
+        | Method::GattOpen { .. }
+        | Method::GattRead { .. }
+        | Method::GattWrite { .. }
+        | Method::GattSubscribe { .. }
+        | Method::GattClose { .. } => Open,
         // The code only proves that someone read the dialog: it turns
         // nothing on. hid.enable checks it, and that request needs an
         // administrator, so the user is asked once, when the feature is

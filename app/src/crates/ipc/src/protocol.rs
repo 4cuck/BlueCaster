@@ -8,7 +8,7 @@
 //!    with the next revision. A gap in the revisions means a lost event: the
 //!    client asks for a new snapshot ([`Method::StateSnapshot`]). Events
 //!    that are not state (link, log, receiver, rfcomm_data, rfcomm_closed,
-//!    media_button) carry the current revision: they are not compared with it.
+//!    gatt_notification, gatt_closed, media_button) carry the current revision: they are not compared with it.
 //! 4. Requests ([`ClientMessage::Request`]) are answered by a
 //!    [`ServerMessage::Response`] with the same id. A request this core
 //!    cannot read (a method it does not know, or bad parameters) is
@@ -35,7 +35,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// for adapter.repair, "driver_packages" for AdapterInfo::driver_packages
 /// and the `remove_packages` of adapter.repair and adapter.restore_driver,
 /// "pc_link_pairing" for pc_link.scan, pc_link.pairing_open,
-/// pc_link.pairing_close, pc_link.pair and pc_link.forget
+/// pc_link.pairing_close, pc_link.pair and pc_link.forget, "gatt" for the
+/// gatt.* methods and their events (LE devices' vendor services)
 pub const FEATURES: &[&str] = &[
     "rfcomm",
     "media_button",
@@ -45,6 +46,7 @@ pub const FEATURES: &[&str] = &[
     "adapter_repair",
     "driver_packages",
     "pc_link_pairing",
+    "gatt",
 ];
 
 /// The largest step of `stream.volume_step`, either way: the whole AVRCP
@@ -3197,6 +3199,13 @@ pub enum Event {
     /// An RFCOMM channel closed without its connection's rfcomm.close (to
     /// that connection only); its last event
     RfcommClosed(RfcommClosed),
+    /// A notification or indication of a characteristic a gatt.subscribe
+    /// asked for (to the connection that opened the session only, not part
+    /// of the state)
+    GattNotification(GattNotification),
+    /// A GATT session ended without its connection's gatt.close (to that
+    /// connection only); its last event
+    GattClosed(GattClosed),
     /// A headphone button arrived (to every connection, not part of the
     /// state), also with the "media keys" setting off
     MediaButton(ButtonPress),
@@ -4107,6 +4116,52 @@ pub enum Method {
     /// rfcomm.timeout.
     #[serde(rename = "rfcomm.close")]
     RfcommClose { channel_id: u32 },
+    /// The LE devices connected to BlueCaster and the services gatt.open
+    /// takes on them (vendor services only) -> `Vec<GattDevice>`
+    #[serde(rename = "gatt.devices")]
+    GattDevices,
+    /// Opens a session on the vendor GATT service `service` (UUID, as for
+    /// rfcomm.open) of the LE device at `address`, over the link the core
+    /// has to it: the core never connects or pairs for this (error
+    /// gatt.not_connected). Services of the Bluetooth SIG (16-bit UUIDs below
+    /// 0xFD00: LE Audio, battery, ...) and the member services BlueCaster
+    /// uses (hearing aids, 0xFDF0) are BlueCaster's own: error
+    /// gatt.service_reserved. The session ends when this connection ends,
+    /// gatt.close, or the link goes (gatt_closed "disconnected").
+    /// -> GattOpened. Errors: gatt.not_connected, gatt.service_not_found,
+    /// gatt.service_reserved.
+    #[serde(rename = "gatt.open")]
+    GattOpen { address: String, service: String },
+    /// Reads a characteristic (`characteristic`: its UUID) of a session of
+    /// this connection, a long value whole -> GattValue. Errors:
+    /// gatt.no_session, gatt.no_characteristic, gatt.failed (the ATT error),
+    /// gatt.timeout.
+    #[serde(rename = "gatt.read")]
+    GattRead { session_id: u32, characteristic: String },
+    /// Writes `data` (base64) to a characteristic of a session of this
+    /// connection, in the order of the requests -> null. A Write Request
+    /// (answered by the device; a long write when it does not fit the MTU),
+    /// or with `without_response` a Write Command (at most the MTU - 3
+    /// bytes). At most 512 bytes (else gatt.bad_request). Errors:
+    /// gatt.no_session, gatt.no_characteristic, gatt.failed, gatt.timeout.
+    #[serde(rename = "gatt.write")]
+    GattWrite {
+        session_id: u32,
+        characteristic: String,
+        data: String,
+        #[serde(default)]
+        without_response: bool,
+    },
+    /// Turns on notifications (indications for a characteristic that only
+    /// indicates) of a characteristic of a session of this connection: they
+    /// come as gatt_notification events -> null. Errors: gatt.no_session,
+    /// gatt.no_characteristic, gatt.failed, gatt.timeout.
+    #[serde(rename = "gatt.subscribe")]
+    GattSubscribe { session_id: u32, characteristic: String },
+    /// Ends a session of this connection; no gatt_closed follows -> null.
+    /// Errors: gatt.no_session.
+    #[serde(rename = "gatt.close")]
+    GattClose { session_id: u32 },
     /// Keyboards and mice through BlueCaster (experimental, developer mode,
     /// feature "hid-host"): a new code the user has to type into hid.enable,
     /// valid for 120 s and once -> HidCode
@@ -5005,6 +5060,70 @@ pub struct RfcommClosed {
     pub reason: String,
 }
 
+/// An LE device connected to BlueCaster (gatt.devices)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattDevice {
+    /// "XX:XX:XX:XX:XX:XX": the identity address once known
+    pub address: String,
+    pub name: String,
+    /// The services gatt.open takes
+    pub services: Vec<GattServiceInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattServiceInfo {
+    /// 128-bit, lower case ("00001100-d102-11e1-9b23-00025b00a5a5")
+    pub uuid: String,
+    pub characteristics: Vec<GattCharacteristic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattCharacteristic {
+    /// 128-bit, lower case
+    pub uuid: String,
+    /// "read", "write", "write_without_response", "notify", "indicate"
+    pub properties: Vec<String>,
+}
+
+/// gatt.open's result
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattOpened {
+    pub session_id: u32,
+    pub characteristics: Vec<GattCharacteristic>,
+}
+
+/// gatt.read's result
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattValue {
+    /// base64 (standard alphabet, padded)
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattNotification {
+    pub session_id: u32,
+    /// The characteristic's UUID, as in GattOpened
+    pub characteristic: String,
+    /// base64 (standard alphabet, padded)
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattClosed {
+    pub session_id: u32,
+    /// "disconnected": the LE link went down; "stopped": the Bluetooth
+    /// stack stopped; "overflow": this connection did not read the
+    /// notifications (over 1 MiB waiting)
+    pub reason: String,
+}
+
 /// A keyboard or mouse added for the HID host (experimental)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 
@@ -5527,6 +5646,50 @@ mod tests {
         let j = serde_json::to_value(&e).unwrap();
         assert_eq!(j, serde_json::json!({"type": "event", "rev": 4, "event": {"kind": "le_scanning", "value": true}}));
         assert_eq!(serde_json::from_value::<ServerMessage>(j).unwrap(), e);
+    }
+
+    /// GATT passthrough: the requests and the per-connection events
+    #[test]
+    fn gatt_wire_format() {
+        let m = |v: serde_json::Value| serde_json::from_value::<Method>(v).unwrap();
+        assert_eq!(m(serde_json::json!({"method": "gatt.devices"})), Method::GattDevices);
+        assert_eq!(
+            m(serde_json::json!({"method": "gatt.open", "params": {"address": "A", "service": "fe2c"}})),
+            Method::GattOpen { address: "A".into(), service: "fe2c".into() }
+        );
+        assert_eq!(
+            m(serde_json::json!({"method": "gatt.write",
+                "params": {"session_id": 3, "characteristic": "1101", "data": "AQI="}})),
+            Method::GattWrite {
+                session_id: 3,
+                characteristic: "1101".into(),
+                data: "AQI=".into(),
+                without_response: false
+            }
+        );
+        assert_eq!(
+            m(serde_json::json!({"method": "gatt.subscribe", "params": {"session_id": 3, "characteristic": "1102"}})),
+            Method::GattSubscribe { session_id: 3, characteristic: "1102".into() }
+        );
+        assert_eq!(
+            m(serde_json::json!({"method": "gatt.close", "params": {"session_id": 3}})),
+            Method::GattClose { session_id: 3 }
+        );
+        let n = Event::GattNotification(GattNotification {
+            session_id: 3,
+            characteristic: "1102".into(),
+            data: "AQI=".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&n).unwrap(),
+            serde_json::json!({"kind": "gatt_notification",
+                "value": {"session_id": 3, "characteristic": "1102", "data": "AQI="}})
+        );
+        let closed = Event::GattClosed(GattClosed { session_id: 3, reason: "disconnected".into() });
+        assert_eq!(
+            serde_json::to_value(&closed).unwrap(),
+            serde_json::json!({"kind": "gatt_closed", "value": {"session_id": 3, "reason": "disconnected"}})
+        );
     }
 
     /// RFCOMM passthrough: the requests and the per-connection events

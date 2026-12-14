@@ -903,9 +903,27 @@ impl BtHost {
 
     /// Turns on notifications of a characteristic of a connected device
     /// (one of [`BtHost::le_services`]): each value comes on the receiver,
-    /// until the link goes. Err: the ATT error, [`LE_NO_ANSWER`], or 0x0A
+    /// until the link goes or the receiver is dropped (the notifications
+    /// stay on in the device). Err: the ATT error, [`LE_NO_ANSWER`], or 0x0A
     /// when the device has no such characteristic.
     pub fn le_watch(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        self.le_watch_as(device, value_handle, false)
+    }
+
+    /// [`BtHost::le_watch`] with indications for a characteristic that
+    /// indicates and does not notify (the IPC GATT passthrough: any
+    /// characteristic a vendor service has)
+    pub fn le_watch_any(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        self.le_watch_as(device, value_handle, true)
+    }
+
+    fn le_watch_as(
+        &self,
+        device: LeDeviceId,
+        value_handle: u16,
+        indicate_if_only: bool,
+    ) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        use super::gatt_client::{PROPERTY_INDICATE, PROPERTY_NOTIFY};
         let (tx, rx) = mpsc::channel();
         let out = Arc::new(Mutex::new(None::<u8>));
         let o = out.clone();
@@ -917,18 +935,14 @@ impl BtHost {
                 *o.lock().unwrap_or_else(|e| e.into_inner()) = Some(0x0A);
                 return done(false);
             };
-            ctx.gatt().listen(
-                con,
-                value_handle,
-                Box::new(move |_, value| {
-                    let _ = tx.send(value.to_vec());
-                }),
-            );
+            ctx.gatt().watch(con, value_handle, tx.clone());
             let o = o.clone();
+            let indications =
+                indicate_if_only && chr.properties & PROPERTY_NOTIFY == 0 && chr.properties & PROPERTY_INDICATE != 0;
             ctx.gatt().subscribe(
                 con,
                 &chr,
-                false,
+                indications,
                 Some(Box::new(move |_, status| {
                     *o.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
                     done(status == 0);
