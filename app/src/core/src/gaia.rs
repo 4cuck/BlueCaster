@@ -460,6 +460,8 @@ struct Session {
     /// [`Scale::HalfDb`]: their own curve (1/60 dB per band), read with
     /// every gain written as 0
     curve: Vec<i16>,
+    /// Calibrations whose probe write never showed in what was read
+    blank_calibrations: u8,
     lost: bool,
     claimed: Option<[u8; 6]>,
 }
@@ -567,6 +569,7 @@ impl Session {
             published: None,
             scale: Scale::Unknown,
             curve: Vec::new(),
+            blank_calibrations: 0,
             lost: false,
             claimed: None,
         }
@@ -764,16 +767,17 @@ impl Session {
     }
 
     /// The raw gains once they differ from `before` and two reads in a row
-    /// agree; what is read at [`SETTLE`] when they never differ
+    /// agree; what is read at [`SETTLE`] when they never differ (bands
+    /// already at 0 before the first write: [`SETTLE`] in full)
     fn settled_gains(&mut self, before: &[i16]) -> Option<Vec<i16>> {
         let until = Instant::now() + SETTLE;
         let mut last = self.raw_gains()?;
         while last == before && Instant::now() < until {
-            self.idle(SETTLE_STEP);
+            self.listen(SETTLE_STEP);
             last = self.raw_gains()?;
         }
         while Instant::now() < until {
-            self.idle(SETTLE_STEP);
+            self.listen(SETTLE_STEP);
             let now = self.raw_gains()?;
             if now == last {
                 break;
@@ -783,8 +787,17 @@ impl Session {
         Some(last)
     }
 
+    /// Reads the raw gains again until they are `want`, for up to
+    /// [`SETTLE`]
+    fn await_gains(&mut self, want: &[i16]) {
+        let until = Instant::now() + SETTLE;
+        while self.raw_gains().is_some_and(|g| g != want) && Instant::now() < until {
+            self.listen(SETTLE_STEP);
+        }
+    }
+
     /// Waits, taking in what the headphones send meanwhile
-    fn idle(&mut self, d: Duration) {
+    fn listen(&mut self, d: Duration) {
         let until = Instant::now() + d;
         while !self.lost {
             match self.link.recv(until) {
@@ -811,9 +824,10 @@ impl Session {
         let Some(probed) = self.settled_gains(&zero) else { return };
         let step = i32::from(probed[0]) - i32::from(zero[0]);
         tracing::debug!("GAIA: calibration read {before:?}, all 0 {zero:?}, first band probed {probed:?}");
-        if step == 0 {
-            // The write did not show (yet): no verdict, tried again with
-            // the next gains
+        if step == 0 && self.blank_calibrations == 0 {
+            // The write did not show (yet): no verdict, tried once more
+            // with the next gains, then counted as Odd
+            self.blank_calibrations += 1;
             tracing::info!("GAIA: user band gains unchanged by the calibration write");
             return;
         }
@@ -864,6 +878,17 @@ impl Session {
                     payload.extend(self.encode(*g).to_be_bytes());
                     self.request(MUSIC, SET_CONFIG, &payload);
                 }
+                // Some headphones answer the old gains for a while; what
+                // is shown is compared with the next gains
+                let want: Vec<i16> = gains
+                    .iter()
+                    .enumerate()
+                    .map(|(i, g)| match self.scale {
+                        Scale::HalfDb => self.curve.get(i).copied().unwrap_or(0) + 30 * self.encode(*g),
+                        _ => self.encode(*g),
+                    })
+                    .collect();
+                self.await_gains(&want);
                 let last = (self.gs.bands.len() - 1) as u8;
                 self.read(MUSIC, GET_CONFIG, &[0, last]);
             }
@@ -1233,6 +1258,25 @@ mod tests {
         assert_eq!(s.scale, Scale::HalfDb);
         assert_eq!(*raw.lock().unwrap(), [120 + 30 * 6, -45 - 30 * 4]);
         assert_eq!(s.gs.bands.len(), 2);
+    }
+
+    #[test]
+    fn lagging_reads_do_not_hide_a_written_gain() {
+        let (mut s, raw) = eq_session_lagging(Some(vec![120, -45]), vec![120 + 90, -45], 2);
+        s.command(Cmd::Gains(vec![30, -20]));
+        assert_eq!(s.gs.bands.iter().map(|b| b.gain).collect::<Vec<_>>(), [30, -20]);
+        s.command(Cmd::Gains(vec![30, 0]));
+        assert_eq!(*raw.lock().unwrap(), [120 + 30 * 6, -45]);
+    }
+
+    #[test]
+    fn writes_that_never_show_end_calibration_on_the_second_try() {
+        let (mut s, _) = eq_session_lagging(Some(vec![120, -45]), vec![120 + 90, -45], usize::MAX);
+        s.command(Cmd::Gains(vec![30, -20]));
+        assert_eq!(s.scale, Scale::Unknown);
+        s.command(Cmd::Gains(vec![30, -20]));
+        assert_eq!(s.scale, Scale::Odd);
+        assert!(s.gs.bands.is_empty());
     }
 
     #[test]
