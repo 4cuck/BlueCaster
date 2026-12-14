@@ -606,7 +606,7 @@ Pendant la diffusion, le curseur **Volume** de l'Accueil et du volet de la zone 
 - L'audio n'est atténué qu'une seule fois, sur le casque.
 - Si le volume synchronisé modifie aussi l'audio capturé, le volume s'applique deux fois. Désactivez alors la synchronisation (voir [Applications d'effets à l'échelle du système](#effects-apps)).
 - La coupure du son n'est pas synchronisée : couper le son du périphérique de sortie rend le PC silencieux sans couper le son du casque.
-- Pour voir le nouveau volume à l'écran quand vous le modifiez sur le casque, activez **Afficher l'indicateur de volume de Windows quand le volume est modifié depuis l'appareil audio**. BlueCaster envoie alors à Windows deux touches de volume qui s'annulent. L'indicateur n'apparaît que si le périphérique synchronisé est le périphérique de sortie par défaut de Windows. Les autres programmes qui réagissent aux touches de volume reçoivent aussi ces touches.
+- Pour voir le nouveau volume à l'écran quand vous le modifiez sur le casque, activez **Afficher l'indicateur de volume de Windows quand le volume est modifié depuis l'appareil audio**. BlueCaster envoie alors à Windows la touche de volume correspondante (augmenter ou baisser). L'indicateur n'apparaît que si le périphérique synchronisé est le périphérique de sortie par défaut de Windows. Les autres programmes qui réagissent aux touches de volume reçoivent aussi ces touches.
 
 ### Boutons du casque {#headphone-buttons}
 

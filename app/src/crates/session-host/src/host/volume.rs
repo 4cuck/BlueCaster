@@ -76,10 +76,10 @@ pub enum Request {
     HoldMute { device: String },
     /// Lets go of a held mute and unmutes the output. Reply: bool, unmuted
     ReleaseMute { device: String },
-    /// Shows Windows' volume indicator with a pair of volume keys on the
-    /// default output ([`win_sys::volume_indicator::show`]; sent without
-    /// waiting). Reply: bool, the keys went in
-    ShowIndicator { high: bool },
+    /// Shows Windows' volume indicator with a volume key on the default
+    /// output, Volume Up if `up` ([`win_sys::volume_indicator::show`]; sent
+    /// without waiting). Reply: bool, the key went in
+    ShowIndicator { up: bool },
     /// Reply: `Vec<MixerApp>`
     MixerApps,
     /// Reply: bool, as [`audio_capture::set_mixer_app`]
@@ -232,15 +232,14 @@ impl OutputVolume {
         }
     }
 
-    /// Shows Windows' volume indicator for the default output (a pair of
-    /// volume keys that leaves the level as it was, see
-    /// [`win_sys::volume_indicator`]); `high`: the level is in the upper
-    /// half. False if the keys did not go in. Through the agent the keys go
-    /// without waiting for it.
-    pub fn show_indicator(&self, high: bool) -> bool {
+    /// Shows Windows' volume indicator for the default output with a volume
+    /// key, Volume Up if `up` (see [`win_sys::volume_indicator`]). False if
+    /// the key did not go in. Through the agent the key goes without
+    /// waiting for it.
+    pub fn show_indicator(&self, up: bool) -> bool {
         match &self.0 {
-            Inner::Local(_) => win_sys::volume_indicator::show(high).is_ok(),
-            Inner::Remote(r) => r.show_indicator(high),
+            Inner::Local(_) => win_sys::volume_indicator::show(up).is_ok(),
+            Inner::Remote(r) => r.show_indicator(up),
         }
     }
 
@@ -523,10 +522,10 @@ impl RemoteVolume {
         }
     }
 
-    fn show_indicator(&self, high: bool) -> bool {
+    fn show_indicator(&self, up: bool) -> bool {
         self.hub
             .agent()
-            .is_some_and(|agent| self.hub.notify(agent.generation, GROUP, to_body(&Request::ShowIndicator { high })))
+            .is_some_and(|agent| self.hub.notify(agent.generation, GROUP, to_body(&Request::ShowIndicator { up })))
     }
 
     fn set_muted(&self, muted: bool) -> bool {

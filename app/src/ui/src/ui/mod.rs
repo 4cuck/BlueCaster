@@ -300,6 +300,8 @@ pub fn menu_command(label: SharedString, disabled: bool) -> PopupMenuItem {
 mod page_tests;
 #[cfg(test)]
 mod select_tests;
+#[cfg(test)]
+mod tabs_tests;
 
 /// A few choices side by side, one chosen. When they do not fit on one row,
 /// they wrap into even rows of equal cells instead of scrolling
@@ -589,13 +591,17 @@ impl RenderOnce for WrapTabs {
             .children(cells)
             // Empty cells fill the last row: its tabs stay as wide as the others
             .children((n..rows * cols).map(|_| div().flex_grow(1.).flex_shrink_0().flex_basis(basis)));
-        base.child(match look {
-            TabsLook::Segmented => tabs.into_any_element(),
-            TabsLook::Underline => div().border_b_1().border_color(border).child(tabs).into_any_element(),
-        })
-        .child(measure)
-        .on_prepaint(record_width)
-        .into_any_element()
+        // Wrapped, the tabs take the whole width they may have: measured by
+        // their own width, the rows would keep the width they wrapped at and
+        // never join again when the window grows
+        base.w_full()
+            .child(match look {
+                TabsLook::Segmented => tabs.into_any_element(),
+                TabsLook::Underline => div().border_b_1().border_color(border).child(tabs).into_any_element(),
+            })
+            .child(measure)
+            .on_prepaint(record_width)
+            .into_any_element()
     }
 }
 

@@ -80,19 +80,43 @@ fn spec_with(k: &Keystroke, is_down: impl Fn(u32) -> bool) -> Option<String> {
     // key without Shift (Shift + Num 1 is End), recorded as such. Shift with
     // VK_NUMPAD1 itself comes only from software (a macro pad), and
     // RegisterHotKey fires for it as recorded.
-    let key = match win_sys::hotkey::numpad_key(&typed, is_down) {
+    let mut shift = m.shift;
+    let key = match win_sys::hotkey::numpad_key(&typed, &is_down) {
         // Alt + a numpad digit types an Alt code (Alt+0233) in every app
         Some(num) if alt_only(m) && win_sys::hotkey::is_numpad_digit(num) => return None,
         Some(num) => num.to_owned(),
-        None => typed,
+        None if win_sys::hotkey::is_key_name(&typed) => typed,
+        // GPUI names a digit or letter key by the character it types: "!"
+        // for Shift+1 (with Shift taken off), "&" for 1 on AZERTY, "ф" for
+        // A on a Cyrillic layout. The key held tells which one it is.
+        None => {
+            let key = held_digit_or_letter(&is_down)?;
+            shift = shift || is_down(VK_SHIFT);
+            key
+        }
     };
-    if !win_sys::hotkey::is_key_name(&key) {
+    // Shift alone with a digit or letter would take a character from typing
+    if !(m.control || m.alt || m.platform) && key.len() == 1 {
         return None;
     }
-    let parts = [(m.control, "ctrl"), (m.alt, "alt"), (m.shift, "shift"), (m.platform, "win")];
+    let parts = [(m.control, "ctrl"), (m.alt, "alt"), (shift, "shift"), (m.platform, "win")];
     let mut spec: Vec<&str> = parts.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
     spec.push(&key);
     win_sys::hotkey::normalize(&spec.join("+"))
+}
+
+/// VK_SHIFT
+const VK_SHIFT: u32 = 0x10;
+
+/// The one top-row digit (VK_0..VK_9) or letter (VK_A..VK_Z) held, by its
+/// name ("1", "a"); None when none or several are held
+fn held_digit_or_letter(is_down: impl Fn(u32) -> bool) -> Option<String> {
+    let mut held = (0x30..=0x39u32).chain(0x41..=0x5A).filter(|&vk| is_down(vk));
+    let vk = held.next()?;
+    if held.next().is_some() {
+        return None;
+    }
+    char::from_u32(vk).map(|c| c.to_ascii_lowercase().to_string())
 }
 
 /// Alt without Ctrl, Shift or Win
@@ -206,6 +230,29 @@ mod tests {
         assert_eq!(press_with("alt-1", &[0x31]).as_deref(), Some("alt+1"));
         assert_eq!(press_with("alt-+", &[0x6B]).as_deref(), Some("alt+numadd"));
         assert_eq!(press_with("alt-.", &[0x6E]).as_deref(), Some("alt+numdecimal"));
+    }
+
+    #[test]
+    fn shift_with_a_top_row_digit_records_the_digit() {
+        // GPUI reports Shift+1 as "!" without Shift (UK Shift+3: "£")
+        assert_eq!(press_with("ctrl-!", &[0x31, 0x10]).as_deref(), Some("ctrl+shift+1"));
+        assert_eq!(press_with("alt-£", &[0x33, 0x10]).as_deref(), Some("alt+shift+3"));
+        assert_eq!(press_with("ctrl-alt-)", &[0x30, 0x10]).as_deref(), Some("ctrl+alt+shift+0"));
+        // Shift alone with a digit or letter types a character: not recorded
+        assert_eq!(press_with("!", &[0x31, 0x10]), None);
+        assert_eq!(press_with("shift-a", &[0x41, 0x10]), None);
+        assert_eq!(press_with("shift-f9", &[0x78, 0x10]).as_deref(), Some("shift+f9"));
+    }
+
+    #[test]
+    fn other_layouts_record_the_key_held() {
+        // AZERTY: the top-row 1 types "&"
+        assert_eq!(press_with("ctrl-alt-&", &[0x31]).as_deref(), Some("ctrl+alt+1"));
+        // A Cyrillic layout: A types "ф"
+        assert_eq!(press_with("ctrl-alt-ф", &[0x41]).as_deref(), Some("ctrl+alt+a"));
+        // A character from some other key: nothing
+        assert_eq!(press_with("ctrl-alt-&", &[]), None);
+        assert_eq!(press_with("ctrl-alt-&", &[0x31, 0x32]), None);
     }
 
     #[test]

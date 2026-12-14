@@ -605,7 +605,7 @@ While streaming, the **Volume** slider on Home and in the tray flyout sets the v
 - The audio is lowered only once, on the headphones.
 - If the synced volume also changes the captured audio, the volume applies twice. Turn the sync off in that case (see [System-wide effects apps](#effects-apps)).
 - Mute is not synced: muting the output device keeps the PC silent and does not mute the headphones.
-- To see the new volume on screen when you change it on the headphones, turn on **Show the Windows volume indicator when you change the volume on the audio device**. BlueCaster then sends Windows a pair of volume keys that cancel each other out. The indicator appears only when the synced device is the Windows default output device. Other programs that react to the volume keys also receive these keys.
+- To see the new volume on screen when you change it on the headphones, turn on **Show the Windows volume indicator when you change the volume on the audio device**. BlueCaster then sends Windows the matching volume key (up or down). The indicator appears only when the synced device is the Windows default output device. Other programs that react to the volume keys also receive these keys.
 
 ### Headphone buttons {#headphone-buttons}
 

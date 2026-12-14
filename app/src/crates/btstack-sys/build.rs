@@ -1018,6 +1018,27 @@ static void hfp_ag_run_for_context(hfp_connection_t *hfp_connection){
         hfp_parse(hfp_connection, packet[pos], 0);
 "#,
     );
+    // Data on an RFCOMM channel with no HFP connection (issue #899): BTstack
+    // stops on an assert. The channel is closed instead: nothing answers on
+    // it, and the device may open a new one.
+    replace_once(
+        &mut source,
+        FILE,
+        "hfp_connection = get_hfp_connection_context_for_rfcomm_cid(channel);\n            btstack_assert(hfp_connection != NULL);\n",
+        r#"hfp_connection = get_hfp_connection_context_for_rfcomm_cid(channel);
+            if (hfp_connection == NULL){
+                log_error("HFP AG: %u bytes on RFCOMM channel 0x%04x without an HFP connection, closing it", size, channel);
+                rfcomm_disconnect(channel);
+                return;
+            }
+"#,
+    );
+    replace_once(
+        &mut source,
+        FILE,
+        "hfp_connection = get_hfp_connection_context_for_rfcomm_cid(rfcomm_cid);\n                btstack_assert(hfp_connection != NULL);\n",
+        "hfp_connection = get_hfp_connection_context_for_rfcomm_cid(rfcomm_cid);\n                if (hfp_connection == NULL) return;\n",
+    );
     let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
     std::fs::write(&path, source).unwrap();
     path
