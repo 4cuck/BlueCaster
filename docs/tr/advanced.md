@@ -78,6 +78,14 @@ Sekmede ayrıca **Crossfeed** (bkz. [Crossfeed](#crossfeed)) ve **Bildirim alan�
   - Takılmanın kendisi kısalmaz: Radyo bağlantısı yeniden çalışana kadar hiçbir şey gönderilmez. Yalnızca sonrasında açığı kapatmak için daha az veri gerekir.
   - Gönderim kuyruğu sınırından uzun bekleyen ses her durumda atılır. Tanılama, bekleyen sesi gönderim kuyruğundaki bekleme süresine dahil eder.
 
+**Codec'ler** ekranında AAC, LHDC V5, Opus ve Opus (PipeWire) ayarlarının **Geliştirici** sekmesinde **Kodlayıcı bit hızı (kbit/s)** bulunur:
+
+- Kodlayıcı, seçilen kalitenin bit hızı yerine bu bit hızını kullanır. Kalitenin bit hızına dönmek için alanı boş bırakın.
+- LHDC V5, yalnızca Android'in kullandığı adımları değil, 64 ile 1000 kbit/s arasındaki her bit hızını kabul eder. İki adım arasındaki bir bit hızı her pakete bir yerine iki çerçeve sığdırabilir. Kulaklık böylece yarı yarıya daha az paket alır.
+- Cihazın sınırları ve medya paketi boyutu yine geçerlidir. Günlük, kullanılan bit hızını gösterir. LHDC V5 için paket başına çerçeve sayısını da gösterir.
+- Bir bit hızı ayarlamak LHDC V5'in ABR'sini kapatır.
+- Bazı kulaklıklar, Android'in hiç kullanmadığı bit hızlarında sessiz kalır.
+
 Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başladığında etkinleşir. Herhangi bir anahtar açıkken bunu bildiren bir başlık görünür. **Tümünü kapat** tüm anahtarları sıfırlar.
 
 ### Üreticiler {#developer-vendors}

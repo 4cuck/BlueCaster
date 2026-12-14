@@ -78,6 +78,14 @@ Dans l'onglet **Flux**, sous **Réglages des codecs** :
   - Le blocage lui-même n'est pas raccourci : rien ne part avant que la radio reprenne. Seul le rattrapage qui suit demande moins de données.
   - L'audio qui attend plus longtemps que la limite de la file d'envoi est abandonné dans les deux cas. Diagnostic compte l'audio en attente dans l'attente de la file d'envoi.
 
+Dans **Codecs**, les réglages d'AAC, LHDC V5, Opus et Opus (PipeWire) comportent **Débit de l'encodeur (kbit/s)** dans l'onglet **Développeur** :
+
+- L'encodeur utilise ce débit au lieu de celui de la qualité choisie. Laissez le champ vide pour revenir au débit de la qualité.
+- LHDC V5 accepte n'importe quel débit de 64 à 1000 kbit/s, pas seulement les paliers qu'utilise Android. Un débit entre deux paliers peut faire tenir deux trames par paquet au lieu d'une : le casque reçoit alors deux fois moins de paquets.
+- Les limites de l'appareil et la taille des paquets média s'appliquent toujours. Le journal indique le débit utilisé. Pour LHDC V5, il indique aussi le nombre de trames par paquet.
+- Définir un débit désactive l'ABR de LHDC V5.
+- Certains casques deviennent muets à des débits qu'Android n'utilise jamais.
+
 Tous ces réglages sont désactivés par défaut et s'appliquent au démarrage du flux suivant. Tant que l'un d'eux est activé, un bandeau le signale. **Tout désactiver** les réinitialise.
 
 ### Fabricants {#developer-vendors}

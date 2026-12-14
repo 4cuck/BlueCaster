@@ -197,6 +197,9 @@ mod tests {
         ScriptCheck::export_all(&cfg).unwrap();
         ScriptResult::export_all(&cfg).unwrap();
         RfcommOpened::export_all(&cfg).unwrap();
+        GattOpened::export_all(&cfg).unwrap();
+        GattValue::export_all(&cfg).unwrap();
+        GattDevice::export_all(&cfg).unwrap();
         DevicePairing::export_all(&cfg).unwrap();
         DeviceService::export_all(&cfg).unwrap();
         ServiceList::export_all(&cfg).unwrap();

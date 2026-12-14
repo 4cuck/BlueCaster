@@ -120,7 +120,17 @@ impl OpusEncoder {
         // (as PipeWire); constrained VBR stays close to the target, and the
         // packet limit passed to opus_encode catches the rest
         let max_bitrate = u32::try_from(max_packet as u64 * 8 * 1000 / u64::from(frame_ms)).unwrap_or(u32::MAX);
-        let mut bitrate = quality_bitrate(config.quality, channels);
+        // Developer mode: a bit rate set in kbps (issue #897), still capped
+        // by the configuration and the payload below
+        let dev = crate::dev::overrides();
+        let set_kbps = if kind == CodecKind::Opus05 { dev.opus05_bitrate_kbps } else { dev.opus_bitrate_kbps };
+        let mut bitrate = match set_kbps {
+            0 => quality_bitrate(config.quality, channels),
+            k => {
+                tracing::info!("{kind}: {k} kbps set in developer mode");
+                k * 1000
+            }
+        };
         let configured = config.peer.opus_max_bitrate;
         tracing::debug!(
             "{kind}: {frame_ms} ms frames (configured {}), {channels} ch on the wire (configured {}), bit rate {bitrate} \

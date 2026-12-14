@@ -62,6 +62,27 @@ pub struct DevOverrides {
     /// Silence fill runs half a device period behind, so that the first
     /// packet of audio after it does not repeat time the silence covered
     pub silence_behind: bool,
+    /// LHDC V5: encoder bit rate in kbit/s, any rate in
+    /// [`LHDCV5_KBPS`], not only the encoder's table (issue #897); 0 = the
+    /// quality's. Turns ABR and the queue guard off
+    pub lhdcv5_bitrate_kbps: u32,
+    /// Opus: encoder bit rate in kbit/s ([`OPUS_KBPS`]); 0 = the quality's
+    pub opus_bitrate_kbps: u32,
+    /// Opus 05: the same as [`Self::opus_bitrate_kbps`]
+    pub opus05_bitrate_kbps: u32,
+}
+
+/// Range of [`DevOverrides::aac_bitrate_kbps`]
+pub const AAC_KBPS: std::ops::RangeInclusive<u32> = 32..=512;
+/// Range of [`DevOverrides::lhdcv5_bitrate_kbps`]: the encoder's lowest
+/// table rate to the most it takes
+pub const LHDCV5_KBPS: std::ops::RangeInclusive<u32> = 64..=1000;
+/// Range of [`DevOverrides::opus_bitrate_kbps`]: libopus' own
+pub const OPUS_KBPS: std::ops::RangeInclusive<u32> = 6..=510;
+
+/// A bit rate override within `range`, 0 (off) kept
+pub fn clamp_kbps(kbps: u32, range: std::ops::RangeInclusive<u32>) -> u32 {
+    if kbps == 0 { 0 } else { kbps.clamp(*range.start(), *range.end()) }
 }
 
 /// The most [`DevOverrides::controller_media_max`] may be
@@ -95,6 +116,9 @@ static CURRENT: RwLock<DevOverrides> = RwLock::new(DevOverrides {
     abr_extended: false,
     controller_media_max: 0,
     silence_behind: false,
+    lhdcv5_bitrate_kbps: 0,
+    opus_bitrate_kbps: 0,
+    opus05_bitrate_kbps: 0,
 });
 
 /// The overrides in force

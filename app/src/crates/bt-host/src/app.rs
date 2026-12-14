@@ -115,15 +115,27 @@ pub(crate) const CLASS_OF_DEVICE: u32 = 0x200428;
 /// buttons arrive
 pub(crate) const TARGET_FEATURES: u16 = AVRCP_FEATURE_MASK_CATEGORY_PLAYER_OR_RECORDER;
 
-/// LMP subversions Realtek chips report while running their ROM code,
-/// before a firmware download (BTstack's btstack_chipset_realtek.c)
 /// AVDTP signal identifiers (AVDTP 8.5)
 const AVDTP_SI_SET_CONFIGURATION: u8 = 0x03;
 const AVDTP_SI_START: u8 = 0x07;
 const AVDTP_SI_SUSPEND: u8 = 0x09;
 
+/// LMP subversions Realtek chips report while running their ROM code,
+/// before a firmware download (BTstack's btstack_chipset_realtek.c)
 fn is_realtek_rom_lmp(lmp_subver: u16) -> bool {
     matches!(lmp_subver, 0x1200 | 0x8723 | 0x8821 | 0x8761 | 0x8822 | 0x8852 | 0x8851)
+}
+
+/// The newest HCI version a Realtek ROM code with this LMP subversion
+/// reports, where a controller with built-in firmware reports the same
+/// subversion with a newer one: the RTL8761BU's ROM code reports HCI 10
+/// (issue #808), an ASUS USB-BT600 on its built-in firmware 0x8761 with
+/// HCI 14. None: no such controller known, the subversion alone decides.
+fn realtek_rom_max_hci(lmp_subver: u16) -> Option<u8> {
+    match lmp_subver {
+        0x8761 => Some(10),
+        _ => None,
+    }
 }
 
 /// The warning for a controller of a vendor whose chips need a firmware
@@ -143,10 +155,12 @@ fn missing_loader_warning(company: u16, loader_ok: bool, virtual_controller: boo
 
 /// A Realtek controller runs its ROM code while no Realtek setup ran: no
 /// chip of BTstack's table configured (`realtek_pid` 0) and no loader of ours
-/// loaded it (the LMP subversions of [`is_realtek_rom_lmp`])
+/// loaded it (the LMP subversions of [`is_realtek_rom_lmp`], at an HCI
+/// version the ROM code reports: [`realtek_rom_max_hci`])
 fn rom_without_setup(
     company: u16,
     lmp_subver: u16,
+    hci_ver: u8,
     realtek_pid: u16,
     loader_ok: bool,
     virtual_controller: bool,
@@ -156,6 +170,7 @@ fn rom_without_setup(
         && !loader_ok
         && !virtual_controller
         && is_realtek_rom_lmp(lmp_subver)
+        && realtek_rom_max_hci(lmp_subver).is_none_or(|max| hci_ver <= max)
 }
 
 /// How a loader's error ends the adapter's start, and what the user is told
@@ -2230,6 +2245,7 @@ impl HostApp {
         if rom_without_setup(
             manufacturer,
             lmp_subver,
+            hci_ver,
             self.setup.realtek_pid,
             self.loader_ok,
             self.setup.virtual_controller,
@@ -3661,12 +3677,14 @@ mod tests {
         assert_eq!(loader_failure("Broadcom", &replug, vec![], &none, "download"), (InitFailure::NeedsReplug, None));
 
         // A Realtek ROM with no setup (issue #808), and the cases that are not
-        assert!(rom_without_setup(0x005D, 0x8761, 0, false, false));
-        assert!(!rom_without_setup(0x005D, 0x8761, 0x8771, false, false), "the Realtek setup checks its own");
-        assert!(!rom_without_setup(0x005D, 0x8852, 0, true, false), "a loader of ours loaded it");
-        assert!(!rom_without_setup(0x005D, 0x1234, 0, false, false), "firmware runs");
-        assert!(!rom_without_setup(0x000F, 0x8761, 0, false, false), "not Realtek");
-        assert!(!rom_without_setup(0x005D, 0x8761, 0, false, true), "the emulator");
+        assert!(rom_without_setup(0x005D, 0x8761, 10, 0, false, false), "issue #808's ROM code");
+        assert!(!rom_without_setup(0x005D, 0x8761, 14, 0, false, false), "built-in firmware (ASUS USB-BT600)");
+        assert!(rom_without_setup(0x005D, 0x8852, 14, 0, false, false), "no HCI limit known for 0x8852");
+        assert!(!rom_without_setup(0x005D, 0x8761, 10, 0x8771, false, false), "the Realtek setup checks its own");
+        assert!(!rom_without_setup(0x005D, 0x8852, 10, 0, true, false), "a loader of ours loaded it");
+        assert!(!rom_without_setup(0x005D, 0x1234, 10, 0, false, false), "firmware runs");
+        assert!(!rom_without_setup(0x000F, 0x8761, 10, 0, false, false), "not Realtek");
+        assert!(!rom_without_setup(0x005D, 0x8761, 10, 0, false, true), "the emulator");
     }
 
     #[test]

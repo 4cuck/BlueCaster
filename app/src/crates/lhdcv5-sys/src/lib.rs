@@ -95,6 +95,8 @@ pub mod ffi {
         pub fn lhdcv5_enc_get_bitrate_index(h: *const lhdcv5_enc_t, bitrate_kbps: u32, bitrate_inx: *mut u32) -> i32;
         pub fn lhdcv5_enc_get_last_bitrate(h: *const lhdcv5_enc_t, bitrate_kbps: *mut u32) -> i32;
         pub fn lhdcv5_enc_get_quality_mode(h: *const lhdcv5_enc_t, quality_status: *mut u32) -> i32;
+        /// shim/lhdcv5_rate.c: a bit rate outside the table (1..=1000 kbps)
+        pub fn bc_lhdcv5_enc_set_bitrate_kbps(h: *mut lhdcv5_enc_t, kbps: u32) -> i32;
     }
 }
 
@@ -217,6 +219,14 @@ impl LhdcV5Enc {
     pub fn set_bitrate_index(&mut self, bitrate_inx: u32, update_quality_status: bool) -> Result<(), Error> {
         // SAFETY: the context is valid; the encoder validates the index
         check(unsafe { ffi::lhdcv5_enc_set_bitrate_index(self.ptr(), bitrate_inx, update_quality_status) })
+    }
+
+    /// A target bit rate in kbps (1..=1000) that need not be in the table.
+    /// Its frames take effect from the next encode call. Index calls after
+    /// it see the next table rate up, so make none while it is in use.
+    pub fn set_bitrate_kbps(&mut self, kbps: u32) -> Result<(), Error> {
+        // SAFETY: the context is valid; the shim validates the rate
+        check(unsafe { ffi::bc_lhdcv5_enc_set_bitrate_kbps(self.ptr(), kbps) })
     }
 
     /// lhdcv5_enc_set_max_bitrate_index (LHDC_QUALITY_LOW..=MAX_BITRATE)

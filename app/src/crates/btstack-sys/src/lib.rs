@@ -379,6 +379,12 @@ where
     Ok(())
 }
 
+/// Called with "BTstack check failed: <file>:<line>" when a btstack_assert
+/// fails, before the process ends (a crash report). The first one set stays.
+pub fn on_check_failed(f: fn(&str)) {
+    let _ = callbacks::ON_CHECK_FAILED.set(f);
+}
+
 /// Whether a callback panicked during the last run (the run loop was stopped)
 pub fn poisoned() -> bool {
     POISONED.load(Ordering::Acquire)

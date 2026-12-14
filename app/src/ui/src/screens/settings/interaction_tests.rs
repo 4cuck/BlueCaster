@@ -105,6 +105,21 @@ fn a_row_records_the_shortcut_pressed(cx: &mut TestAppContext) {
     assert_eq!(saved_keys(&h), json!({"resync": "ctrl+alt+r", "noise_cancellation": "alt+shift+n"}));
 }
 
+/// The press comes from the test, not the keyboard: no VK_NUMPAD* key is
+/// held, so a digit is the one above the letters and a "+" no key at all
+/// (the numpad's own keys: shortcut_keys' tests)
+#[gpui_kit::test]
+fn a_digit_from_the_main_keyboard_stays_a_digit(cx: &mut TestAppContext) {
+    let (mut h, w, view) = open(cx, json!({"resync": "ctrl+alt+num1"}));
+    click(&mut h, cx, w, "key-mic_mute");
+    h.key(cx, w, "ctrl-alt-+");
+    h.key(cx, w, "ctrl-alt--");
+    assert_eq!(recording(&view, cx), Some(HotkeyAction::MicMute));
+    h.key(cx, w, "ctrl-alt-1");
+    assert_eq!(recording(&view, cx), None);
+    assert_eq!(saved_keys(&h), json!({"resync": "ctrl+alt+num1", "mic_mute": "ctrl+alt+1"}));
+}
+
 #[gpui_kit::test]
 fn esc_leaves_the_shortcut_as_it_was(cx: &mut TestAppContext) {
     let (mut h, w, view) = open(cx, json!({"mic_mute": "ctrl+alt+m"}));

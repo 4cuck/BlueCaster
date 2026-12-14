@@ -27,6 +27,7 @@ pub mod link;
 mod loss_resync;
 pub mod matrix_mix;
 pub mod measure;
+pub mod measure_mic;
 pub mod media_eq;
 pub mod messages;
 mod mic_test;

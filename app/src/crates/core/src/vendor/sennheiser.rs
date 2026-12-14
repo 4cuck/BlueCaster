@@ -17,7 +17,11 @@
 //! answers is what is offered, whatever the model: noise cancellation's
 //! switch brings Off and Noise cancellation, the transparency switch
 //! Transparency, an adaptive pair Adaptive. Without the noise cancellation
-//! switch nothing is offered. A switch that answers with a value other than
+//! switch nothing is offered, and Off alone is not offered. A model known
+//! to lack noise cancellation ([`NO_ANC`]: HDR 275) answers its switch all
+//! the same: for it the switch is ignored (never offered, shown or
+//! written), and Off and Transparency are transparency's switch alone. A
+//! switch that answers with a value other than
 //! on or off is there, its mode not known. A mode whose write is refused
 //! twice is no longer offered. Answers that come late, and notifications,
 //! are taken whenever they come; while nothing at all is shown, the reads
@@ -335,6 +339,21 @@ impl NoiseFamily {
     }
 }
 
+/// Model strings (letters and digits, upper case) of headphones that
+/// answer the noise cancellation switch without having noise cancellation
+const NO_ANC: &[&str] = &["HDR275"];
+
+/// A model string with its letters and digits only, upper case
+fn normalized(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_uppercase()
+}
+
+/// Whether a model string names a model known to lack noise cancellation
+fn lacks_anc(name: &str) -> bool {
+    let n = normalized(name);
+    NO_ANC.iter().any(|m| n.contains(m))
+}
+
 /// A model whose equalizer is known, from its model string
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Model {
@@ -385,7 +404,7 @@ impl Model {
     /// strings' exact wording is not known: matched loosely, true wireless
     /// models first.
     fn of(name: &str) -> Option<Model> {
-        let n: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_uppercase();
+        let n = normalized(name);
         let tw = n.contains("TRUEWIRELESS") || n.contains("MTW");
         if n.contains("MOMENTUM") && n.contains("SPORT") {
             Some(Model::MomentumSport)
@@ -587,6 +606,9 @@ struct Gaia {
     wrong_place: bool,
     /// What the model string says the noise control lacks
     family: Option<NoiseFamily>,
+    /// The model string names a model without noise cancellation
+    /// ([`NO_ANC`]): its switch is ignored
+    no_anc: bool,
     eq: Equalizer,
     /// The equalizer's reads: sent once the firmware is known
     eq_probed: bool,
@@ -613,6 +635,7 @@ impl Gaia {
             rounds: 0,
             wrong_place: false,
             family: None,
+            no_anc: false,
             eq: Equalizer::default(),
             eq_probed: false,
             eq_asked: None,
@@ -641,18 +664,25 @@ impl Gaia {
             return Vec::new();
         }
         let family = self.family;
-        let mut modes = vec![NoiseMode::Off, NoiseMode::NoiseCancellation];
+        let cancels = !self.no_anc;
+        let mut modes = vec![NoiseMode::Off];
+        if cancels {
+            modes.push(NoiseMode::NoiseCancellation);
+        }
         if self.hearing.there() {
             modes.push(NoiseMode::Transparency);
         }
         // Earbuds report the pairs too, with an adaptive pair they lack
-        if matches!(self.adaptive, Read::On(_)) && family.is_none_or(NoiseFamily::has_adaptive) {
+        if cancels && matches!(self.adaptive, Read::On(_)) && family.is_none_or(NoiseFamily::has_adaptive) {
             modes.push(NoiseMode::Adaptive);
         }
         if !family.is_none_or(NoiseFamily::has_off) {
             modes.retain(|&m| m != NoiseMode::Off);
         }
         modes.retain(|m| !self.refused.contains(m));
+        if modes == [NoiseMode::Off] {
+            return Vec::new();
+        }
         modes
     }
 
@@ -661,6 +691,13 @@ impl Gaia {
     /// only with noise cancellation on); on, transparency's switch on is
     /// Transparency.
     fn mode(&self) -> Option<NoiseMode> {
+        if self.no_anc {
+            return match self.hearing {
+                Read::On(true) => Some(NoiseMode::Transparency),
+                Read::Unknown(_) => None,
+                _ => Some(NoiseMode::Off),
+            };
+        }
         if !self.anc.on()? {
             return Some(NoiseMode::Off);
         }
@@ -715,6 +752,17 @@ impl Gaia {
         writes
     }
 
+    /// The writes for `mode` on a model without noise cancellation: its
+    /// noise cancellation switch is never written, transparency's alone
+    /// makes Off and Transparency
+    fn no_anc_writes(&self, mode: NoiseMode) -> Vec<(u16, Vec<u8>)> {
+        let hearing = mode == NoiseMode::Transparency;
+        if self.hearing.on() == Some(hearing) {
+            return Vec::new();
+        }
+        vec![(HEARING_SET, vec![u8::from(hearing)])]
+    }
+
     /// Momentum 4's writes for `mode`, in the order of Sennheiser's app;
     /// those that change nothing are left out (each write the headphones
     /// take plays a tone). Turning noise cancellation on ends transparency,
@@ -761,6 +809,13 @@ impl Gaia {
     /// The mode another app's traffic shows: None until the switches it
     /// depends on are known
     fn watched_mode(&self) -> Option<NoiseMode> {
+        if self.no_anc {
+            return match self.hearing {
+                Read::On(on) => Some(if on { NoiseMode::Transparency } else { NoiseMode::Off }),
+                Read::Lacks => Some(NoiseMode::Off),
+                Read::Waiting | Read::Unknown(_) => None,
+            };
+        }
         // As [`Gaia::mode`]: noise cancellation off is Off
         if !self.anc.on()? {
             return Some(NoiseMode::Off);
@@ -918,6 +973,10 @@ impl Gaia {
                 let name = std::str::from_utf8(name).ok();
                 eq.model = Some(name.and_then(Model::of));
                 self.family = name.and_then(NoiseFamily::of);
+                self.no_anc = name.is_some_and(lacks_anc);
+                if self.no_anc {
+                    tracing::info!("Sennheiser: a model without noise cancellation");
+                }
                 if let Some(f) = self.family {
                     tracing::info!("Sennheiser: noise control of {f:?}");
                 }
@@ -1061,6 +1120,7 @@ impl Protocol for Gaia {
             return;
         }
         let writes = match self.family {
+            _ if self.no_anc => self.no_anc_writes(mode),
             Some(NoiseFamily::Momentum4) => self.momentum_4_writes(mode),
             _ => self.writes(mode),
         };
@@ -1259,6 +1319,68 @@ mod tests {
         assert!(g.asked.is_none());
         // Off on the headphones: a notification
         g.received(&hex("FF 03 00 01 04 95 1A 85 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+    }
+
+    /// Noise cancellation on, transparency off, pairs without adaptive
+    const ANC_ON_HEARING_OFF: &str =
+        "FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 05 00 FF 03 00 02 04 95 1B 01 00 00";
+
+    #[test]
+    fn a_model_without_noise_cancellation() {
+        let all = [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];
+        let (mut g, mut out) = started();
+        g.received(&hex(ANC_ON_HEARING_OFF), &mut out);
+        assert_eq!(out.status.noise_modes, all);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // The switch answers on, but the HDR 275 has no noise cancellation
+        g.received(&model("HDR 275"), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::Transparency]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        // Its switch is never written
+        g.sent.clear();
+        g.set_noise(NoiseMode::Transparency, &mut out);
+        assert_eq!(g.sent[0], hex("FF 03 00 01 04 95 18 04 01"));
+        assert!(!g.sent.iter().any(|p| p[6..8] == ANC_SET.to_be_bytes()));
+        g.received(&hex("FF 03 00 01 04 95 19 05 01"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+
+        // The model known before the switches
+        let (mut g, mut out) = started();
+        g.received(&model("HDR 275"), &mut out);
+        g.received(&hex(ANC_ON_HEARING_OFF), &mut out);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::Transparency]);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+
+        // Without transparency only Off would be left: nothing is offered
+        let (mut g, mut out) = started();
+        g.received(&model("HDR 275"), &mut out);
+        // Transparency's and the pairs' reads fail
+        g.received(&hex("FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 85 05 FF 03 00 01 04 95 1B 81 05"), &mut out);
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.status.noise, None);
+    }
+
+    #[test]
+    fn other_models_keep_noise_cancellation() {
+        let all = [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];
+        // Recognised, not recognised, and a model read that fails
+        for answer in [model("ACCENTUM Plus"), model("HDB 630"), hex("FF 03 00 01 04 95 13 86 05")] {
+            let (mut g, mut out) = started();
+            g.received(&hex(ANC_ON_HEARING_OFF), &mut out);
+            g.received(&answer, &mut out);
+            assert_eq!(out.status.noise_modes, all);
+            assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        }
+    }
+
+    #[test]
+    fn a_watched_model_without_noise_cancellation() {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        watch(&mut g, &mut out, &[(true, ANC_ON_HEARING_OFF)]);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        g.observe(&model("HDR 275"), true, &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
     }
 

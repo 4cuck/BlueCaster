@@ -50,5 +50,6 @@ pub mod tray_badge;
 pub mod usb_adapters;
 pub mod usb_control;
 pub mod usb_isoch;
+pub mod volume_indicator;
 pub mod window;
 pub mod wlan;
