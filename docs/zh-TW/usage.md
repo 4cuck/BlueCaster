@@ -44,7 +44,7 @@ nav_order: 2
     - **多點連線**（同時連線兩部裝置）：按一下即可開啟或關閉此設定。部分耳機在變更此設定後會重新啟動。之後串流會自動重新連線。「音訊裝置」畫面的 **其他設定** 中也有相同的開關。
   - 耳機本身的等化器位於 [等化器](#equalizer) 對話方塊中。
   - 支援的廠商：Apple（AirPods）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、UGREEN、EarFun、SoundPEATS、Moondrop、realme、TOZO，以及 OnePlus 和 OPPO 的較新型號。顯示哪些資訊取決於各型號回報的內容。
-  - BlueCaster 可以依回應方式辨識 SoundPEATS、EarFun、UGREEN、1MORE 和 Moondrop 耳機。如果沒有出現噪音控制，或您使用的是 TOZO 耳機，請在 [廠商](advanced#developer-vendors) 中將該廠商設為 **一律**，然後重新連線耳機。
+  - BlueCaster 可以依回應方式辨識 SoundPEATS、EarFun、UGREEN、1MORE 和 Moondrop 耳機。如果沒有出現噪音控制，請在 [廠商](advanced#developer-vendors) 中將該廠商設為 **一律**，然後重新連線耳機。
   - 當這台電腦上的其他應用程式透過 BlueCaster 控制耳機時，這些設定會顯示該應用程式中設定的值。若要變更，請使用該應用程式。該應用程式關閉後，BlueCaster 會重新接手控制。
 - **錯誤** 會顯示原因；若有解決方法，也會顯示對應的按鈕（**替換為 WinUSB 驅動程式**、**重新啟動藍牙**、**重試** 等）。
 - **通知** 顯示在卡片上方，直到您關閉為止：Windows 中有另一個藍牙介面卡正在使用，或 OPPO 耳機已開啟 Hi-Res（請參閱 [OPPO Hi-Res](#oppo-hi-res)）。
