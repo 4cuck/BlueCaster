@@ -340,7 +340,7 @@ fn look_over_le(
         return (advertised.then_some(Found::Advertised), None);
     };
     // Their adverts take turns between connectable and not: else the look
-    // finds them again, or connects to their identity
+    // finds a connectable one again
     let at = seen.iter().find(|r| r.connectable).map(|r| r.addr);
     let checked = le_gatt_check::look(host, keys, at, stopped);
     let found = match checked {

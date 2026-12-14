@@ -5,8 +5,10 @@
 //! services before the classic stream starts. Earbuds that list the Published
 //! Audio Capabilities and Audio Stream Control services get an LE Audio side,
 //! saved with the classic one as one device that connects over classic first,
-//! as before. Once per device and keys: the record keeps the outcome
-//! ([`Record`]), and a few failed connections end the tries.
+//! as before. Once per device and bond: the record keeps the outcome
+//! ([`Record`]), and a few failed tries end them. A device not seen
+//! advertising is not connected to: a few seconds, not more, for a device
+//! that gives LE keys but does not use LE.
 //!
 //! Never without stored keys, and never a pairing: a connection without keys
 //! would pair over LE, and the link key derived from that pairing could
@@ -21,10 +23,8 @@ use bt_host::{BtHost, LeAddr, LeKeys};
 const FIND_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long the LE link and its service discovery may take
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-/// The whole look, at most
-const TOTAL: Duration = Duration::from_secs(12);
-/// Connections that failed (no advert, no link, no encryption) before the
-/// device is no longer looked at
+/// Tries that failed (no advert, no link, no encryption) before the device
+/// is no longer looked at
 pub const MAX_TRIES: u8 = 3;
 
 // GATT services that tell LE Audio
@@ -51,13 +51,14 @@ pub struct Record {
     /// Looked at for good: its LE Audio side found, or none
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub done: bool,
-    /// Connections that failed so far
+    /// Tries that failed so far
     #[serde(default, skip_serializing_if = "is_zero")]
     pub tries: u8,
-    /// Which LE keys it was looked at with ([`keys_mark`]): new keys (a new
-    /// pairing) look again
+    /// The generation of the LE bond it was looked at with
+    /// ([`bt_host::LeKeys::generation`]): a new bond (a new pairing) looks
+    /// again. Never anything of the keys: this file goes into diagnostics.
     #[serde(default)]
-    pub keys: u32,
+    pub bond: u32,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -65,32 +66,24 @@ fn is_zero(n: &u8) -> bool {
 }
 
 impl Record {
-    /// The record after a look with keys `mark`; None: unchanged
-    pub fn after(record: Option<&Record>, mark: u32, outcome: Outcome) -> Option<Record> {
-        let tries = record.filter(|r| r.keys == mark).map_or(0, |r| r.tries);
+    /// The record after a look with the bond `bond`; None: unchanged
+    pub fn after(record: Option<&Record>, bond: u32, outcome: Outcome) -> Option<Record> {
+        let tries = record.filter(|r| r.bond == bond).map_or(0, |r| r.tries);
         match outcome {
-            Outcome::LeAudio | Outcome::NoLeAudio => Some(Record { done: true, tries, keys: mark }),
+            Outcome::LeAudio | Outcome::NoLeAudio => Some(Record { done: true, tries, bond }),
             Outcome::Failed => {
                 let tries = tries.saturating_add(1);
-                Some(Record { done: tries >= MAX_TRIES, tries, keys: mark })
+                Some(Record { done: tries >= MAX_TRIES, tries, bond })
             }
             Outcome::Skipped => None,
         }
     }
 }
 
-/// A short mark of the keys, not the keys: another pairing gives another
-/// one (FNV-1a over the identity address and the LTK)
-pub fn keys_mark(keys: &LeKeys) -> u32 {
-    let ltk = keys.ltk.unwrap_or_default();
-    let bytes = [keys.identity_addr_type].into_iter().chain(keys.identity_addr).chain(ltk);
-    bytes.fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
-}
-
-/// Whether the device is due a look with keys `mark`: never looked at, or
-/// with other keys, or fewer than [`MAX_TRIES`] failed connections
-pub fn due(record: Option<&Record>, mark: u32) -> bool {
-    record.is_none_or(|r| r.keys != mark || !r.done)
+/// Whether the device is due a look with the bond `bond`: never looked
+/// at, or with another bond, or fewer than [`MAX_TRIES`] failed tries
+pub fn due(record: Option<&Record>, bond: u32) -> bool {
+    record.is_none_or(|r| r.bond != bond || !r.done)
 }
 
 /// What decides whether a look runs
@@ -155,26 +148,25 @@ pub fn outcome_of(services: &[u16]) -> Outcome {
 
 /// Connects to the device over LE with the stored keys and reads its
 /// services. `seen`: the address it advertises with, when a scan just saw it;
-/// else it is looked for first. At most [`TOTAL`].
+/// else it is looked for first, and not connected to when it does not
+/// advertise (a failed try).
 pub fn look(host: &BtHost, keys: &LeKeys, seen: Option<LeAddr>, stopped: &dyn Fn() -> bool) -> Outcome {
     let start = Instant::now();
-    let identity = LeAddr { addr: keys.identity_addr, addr_type: keys.identity_addr_type };
     let at = match seen {
         Some(a) => a,
         None => match host.le_find_any_quietly(&[keys.identity_addr], FIND_TIMEOUT) {
             Some((_, r)) => r.addr,
             None if stopped() => return Outcome::Skipped,
             None => {
-                tracing::info!("LE Audio check: the device was not seen over LE, trying its identity address");
-                identity
+                tracing::info!("LE Audio check: the device does not advertise over LE");
+                return Outcome::Failed;
             }
         },
     };
     if stopped() {
         return Outcome::Skipped;
     }
-    let timeout = CONNECT_TIMEOUT.min(TOTAL.saturating_sub(start.elapsed()));
-    let device = match host.le_connect_with_keys(at, timeout) {
+    let device = match host.le_connect_with_keys(at, CONNECT_TIMEOUT) {
         Ok(d) => d,
         Err(e) if stopped() || e == bt_host::LE_CONNECT_BUSY => {
             tracing::info!("LE Audio check: not done ({e})");
@@ -199,16 +191,6 @@ pub fn look(host: &BtHost, keys: &LeKeys, seen: Option<LeAddr>, stopped: &dyn Fn
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn keys(ltk: u8) -> LeKeys {
-        LeKeys {
-            identity_addr_type: 0,
-            identity_addr: [1, 2, 3, 4, 5, 6],
-            irk: None,
-            ltk: Some([ltk; 16]),
-            key_size: 16,
-        }
-    }
 
     fn open() -> Gates {
         Gates { le_ready: true, iso: true, keys: true, due: true, ..Gates::default() }
@@ -241,22 +223,15 @@ mod tests {
 
     #[test]
     fn a_skipped_look_changes_nothing() {
-        let r = Record { tries: 1, keys: 7, ..Record::default() };
+        let r = Record { tries: 1, bond: 7, ..Record::default() };
         assert_eq!(Record::after(Some(&r), 7, Outcome::Skipped), None);
     }
 
     #[test]
-    fn new_keys_look_again_from_the_start() {
-        let done = Record { done: true, tries: 2, keys: keys_mark(&keys(1)) };
-        let now = keys_mark(&keys(2));
-        assert_ne!(done.keys, now);
-        assert!(due(Some(&done), now));
-        assert_eq!(Record::after(Some(&done), now, Outcome::Failed).unwrap().tries, 1);
-    }
-
-    #[test]
-    fn the_mark_stays_for_the_same_keys() {
-        assert_eq!(keys_mark(&keys(1)), keys_mark(&keys(1)));
+    fn a_new_bond_looks_again_from_the_start() {
+        let done = Record { done: true, tries: 2, bond: 1 };
+        assert!(due(Some(&done), 2));
+        assert_eq!(Record::after(Some(&done), 2, Outcome::Failed).unwrap().tries, 1);
     }
 
     #[test]
@@ -291,9 +266,12 @@ mod tests {
 
     #[test]
     fn the_record_reads_back_and_old_files_have_none() {
-        let r = Record { done: true, tries: 0, keys: 5 };
+        let r = Record { done: true, tries: 0, bond: 5 };
         let text = serde_json::to_string(&r).unwrap();
-        assert_eq!(text, r#"{"done":true,"keys":5}"#);
+        assert_eq!(text, r#"{"done":true,"bond":5}"#);
         assert_eq!(serde_json::from_str::<Record>(&text).unwrap(), r);
+        // A test build's mark of the keys is not read
+        let old: Record = serde_json::from_str(r#"{"done":true,"keys":12345}"#).unwrap();
+        assert_eq!(old, Record { done: true, tries: 0, bond: 0 });
     }
 }

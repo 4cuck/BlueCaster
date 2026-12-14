@@ -1555,8 +1555,9 @@ fn ask_records(host: &BtHost, device: [u8; 6]) -> Option<Vec<SdpRecord>> {
     None
 }
 
-/// The device's LE keys and their mark ([`crate::le_gatt_check::keys_mark`])
-/// when its LE side is due a look for LE Audio; None, with why at debug,
+/// The device's LE keys and their bond's generation
+/// ([`bt_host::LeKeys::generation`]) when its LE side is due a look for LE
+/// Audio; None, with why at debug,
 /// when not. `again`: whatever its record says (developer mode).
 fn le_check_due(
     inner: &Inner,
@@ -1566,7 +1567,7 @@ fn le_check_due(
     again: bool,
     stopped: &dyn Fn() -> bool,
 ) -> Option<(bt_host::LeKeys, u32)> {
-    use crate::le_gatt_check::{Gates, due, keys_mark};
+    use crate::le_gatt_check::{Gates, due};
     let addr = bt_host::addr_str(&req.device);
     let mut gates = Gates {
         le_ready: host.le_ready(),
@@ -1592,25 +1593,25 @@ fn le_check_due(
             }
             None => None,
         };
-        let mark = keys.as_ref().map(keys_mark);
+        let bond = keys.as_ref().map(|k| k.generation);
         gates.keys = keys.is_some();
         gates.other_identity = keys.as_ref().is_some_and(|k| k.identity_addr != req.device);
         gates.le_side_saved = inner.le_side_saved(&addr);
-        gates.due = again || mark.is_some_and(|m| due(inner.le_gatt_record(&addr).as_ref(), m));
+        gates.due = again || bond.is_some_and(|b| due(inner.le_gatt_record(&addr).as_ref(), b));
         gates.le_busy = host.le_devices().iter().any(|d| d.connected) || host.le_broadcast_streaming();
     }
     if let Some(why) = gates.blocked() {
         tracing::debug!("LE Audio check: not done: {why}");
         return None;
     }
-    keys.map(|k| (k, keys_mark(&k)))
+    keys.map(|k| (k, k.generation))
 }
 
 /// The record of a look at the device's LE side, and its LE Audio side saved
 /// when found ([`Inner::add_le_side`])
-fn le_gatt_checked(inner: &Inner, addr: &str, name: &str, mark: u32, outcome: crate::le_gatt_check::Outcome) {
+fn le_gatt_checked(inner: &Inner, addr: &str, name: &str, bond: u32, outcome: crate::le_gatt_check::Outcome) {
     use crate::le_gatt_check::{MAX_TRIES, Outcome, Record};
-    let Some(record) = Record::after(inner.le_gatt_record(addr).as_ref(), mark, outcome) else { return };
+    let Some(record) = Record::after(inner.le_gatt_record(addr).as_ref(), bond, outcome) else { return };
     if outcome == Outcome::Failed {
         tracing::info!("LE Audio check: {} of {MAX_TRIES} tries failed", record.tries);
     }
@@ -2560,9 +2561,9 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         if let Some(looked) =
             vendor::vivo::look_for_le_audio(&host, req.device, check.as_ref().map(|(k, _)| k), &stopped)
         {
-            if let (Some((_, mark)), Some(outcome)) = (check, looked.checked) {
+            if let (Some((_, bond)), Some(outcome)) = (check, looked.checked) {
                 le_checked = true;
-                le_gatt_checked(inner, &addr, &req.device_name, mark, outcome);
+                le_gatt_checked(inner, &addr, &req.device_name, bond, outcome);
             }
             // Game mode set back off on the new connection, when the earbuds
             // ended the link before that: one more connection when they end
@@ -2583,11 +2584,11 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     }
     // Any device whose classic pairing gave LE keys: its LE side looked at
     // for LE Audio it does not advertise, before the stream starts (issue
-    // #814). Once per device and keys, a few seconds.
-    if !le_checked && let Some((keys, mark)) = le_check_due(inner, &host, &req, &remote, false, &stopped) {
+    // #814). Once per device and bond, a few seconds.
+    if !le_checked && let Some((keys, bond)) = le_check_due(inner, &host, &req, &remote, false, &stopped) {
         inner.notify(StreamState::Connecting, Msg::new("status.le_audio_check"));
         let outcome = crate::le_gatt_check::look(&host, &keys, None, &stopped);
-        le_gatt_checked(inner, &addr, &req.device_name, mark, outcome);
+        le_gatt_checked(inner, &addr, &req.device_name, bond, outcome);
     }
     // A maker's setting that makes the headphones offer the codec asked for
     // (vendor::CodecSwitch), not for Auto: read, written when it is not as
