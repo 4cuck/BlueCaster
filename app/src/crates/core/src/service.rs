@@ -2205,14 +2205,20 @@ impl Inner {
         let Some((makers, host, _)) = self.lock_earbuds_control().target.clone().filter(|t| t.2 == device) else {
             return;
         };
-        // The maker the session tried last. May ask the device's SDP
-        // records: not under the lock.
-        let control = makers.control();
-        let places = (control.places)(&host, device);
-        let watcher = crate::vendor::control::Watcher::new(control, &places);
+        // The maker the session tried last; none while that maker was only
+        // probed and not found. May ask the device's SDP records: not under
+        // the lock.
+        let watcher = crate::vendor::control::Watcher::of(&makers, |control| (control.places)(&host, device));
         let mut c = self.lock_earbuds_control();
         if c.target.as_ref().is_some_and(|t| t.2 == device) && c.watcher.is_none() {
-            tracing::info!("{}: watching the other app's channel", watcher.name());
+            match watcher.name() {
+                Some(name) => tracing::info!("{name}: watching the other app's channel"),
+                None => tracing::info!(
+                    "earbuds control: the earbuds' maker is not known yet, the other app's channel is not read"
+                ),
+            }
+            // Kept even when it reads nothing: once the other app has gone,
+            // BlueCaster's own control starts again (external_client_gone)
             c.watcher = Some(watcher);
         }
     }

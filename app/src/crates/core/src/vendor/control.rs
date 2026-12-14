@@ -38,6 +38,11 @@ const EMPTY_TRIES: u32 = 3;
 /// From closing a channel where nothing of the protocol answers to opening
 /// the next place, or the next maker's
 const NEXT_PLACE_GAP: Duration = Duration::from_secs(1);
+/// While a maker is probed: opens tried again after one that found the
+/// place held, busy or silent (another app may hold the serial port for a
+/// moment), and the wait before each, before the maker is given up
+const PROBE_RETRIES: u32 = 3;
+const PROBE_RETRY_GAP: Duration = Duration::from_secs(3);
 /// A wait with nothing due
 const IDLE: Duration = Duration::from_secs(3600);
 
@@ -137,19 +142,34 @@ pub trait Protocol: Send {
 /// The earbuds' state as another app's traffic with them shows it
 /// ([`Protocol::observe`]), while that app controls them
 pub struct Watcher {
-    protocol: Box<dyn Protocol>,
+    /// None: whose earbuds these are is not known, nothing is read
+    protocol: Option<Box<dyn Protocol>>,
     out: Out,
 }
 
 impl Watcher {
     pub fn new(control: &'static Control, places: &[Place]) -> Watcher {
-        Watcher { protocol: (control.protocol)(places), out: Out::default() }
+        Watcher { protocol: Some((control.protocol)(places)), out: Out::default() }
+    }
+
+    /// The watch of the maker `makers` tries now (`places` finds its
+    /// places). While that maker is only probed and the earbuds have not
+    /// answered its probe ([`Pick::Probed`]), the earbuds may be another
+    /// maker's: the watch reads nothing (it still marks that another app
+    /// controls them).
+    pub fn of(makers: &Makers, places: impl FnOnce(&'static Control) -> Vec<Place>) -> Watcher {
+        if makers.pick() == Pick::Probed {
+            return Watcher { protocol: None, out: Out::default() };
+        }
+        let control = makers.control();
+        Watcher::new(control, &places(control))
     }
 
     /// Bytes of the other app's channel; the status to show (nothing
     /// offered, the mode read only) once it learnt something
     pub fn feed(&mut self, data: &[u8], from_earbuds: bool) -> Option<BudsStatus> {
-        self.protocol.observe(data, from_earbuds, &mut self.out);
+        let protocol = self.protocol.as_mut()?;
+        protocol.observe(data, from_earbuds, &mut self.out);
         self.out.frames.clear();
         let mut status = self.out.status.clone();
         status.noise_modes.clear();
@@ -157,9 +177,9 @@ impl Watcher {
         (status != BudsStatus::default()).then_some(status)
     }
 
-    /// For the log
-    pub fn name(&self) -> &'static str {
-        self.protocol.name()
+    /// For the log; None: nothing is read
+    pub fn name(&self) -> Option<&'static str> {
+        self.protocol.as_ref().map(|p| p.name())
     }
 }
 
@@ -458,9 +478,24 @@ struct Tries {
     /// The maker is tried by its probe only ([`Pick::Probed`]): one walk
     /// over the places, no waits for a channel that would not open
     probing: bool,
+    /// While probing: opens tried again after one that gave no channel
+    probe_retries: u32,
 }
 
 impl Tries {
+    /// While probing, an open that gave no channel with `error`: the wait
+    /// before trying again when the place was held, busy or silent, a few
+    /// times only ([`PROBE_RETRIES`]); None: the maker is given up. Never
+    /// the long waits of [`Tries::failed`].
+    fn probe_retry(&mut self, error: Option<RfcommError>) -> Option<Duration> {
+        let worth = matches!(error, Some(RfcommError::Busy | RfcommError::Refused(_) | RfcommError::NoAnswer));
+        if !worth || self.probe_retries >= PROBE_RETRIES {
+            return None;
+        }
+        self.probe_retries += 1;
+        Some(PROBE_RETRY_GAP)
+    }
+
     /// The maker's places were found: `count` of them
     fn found(&mut self, count: usize) {
         self.gone = vec![false; count];
@@ -652,8 +687,19 @@ fn run(
                         (false, false) => "no control service of theirs on the earbuds",
                     })
                 }
-                // Probed: no waiting for a channel someone else holds
-                None if probing => not_theirs = Some("no channel open for the probe"),
+                // Probed: a few short waits for a place held, busy or
+                // silent for a moment, never the long ones
+                None if probing => match tries.probe_retry(tried.error) {
+                    Some(gap) => {
+                        tracing::info!(
+                            "{name}: no channel open for the probe ({}), trying again in {} s",
+                            no_channel_text(tried.error),
+                            gap.as_secs()
+                        );
+                        next_open = Some(Instant::now() + gap);
+                    }
+                    None => not_theirs = Some("no channel open for the probe"),
+                },
                 None => {
                     let gap = tries.failed();
                     let n = tries.failures;
@@ -907,6 +953,68 @@ mod tests {
         t.opened(1);
         t.wrong_place();
         assert!(t.exhausted());
+    }
+
+    #[test]
+    fn a_probe_waits_a_little_for_a_place_held_busy_or_silent() {
+        for error in [RfcommError::Busy, RfcommError::Refused(0x0D), RfcommError::NoAnswer] {
+            let mut t = Tries { probing: true, ..Tries::default() };
+            t.found(1);
+            // A few short waits, then the maker is given up
+            for _ in 0..PROBE_RETRIES {
+                assert_eq!(t.probe_retry(Some(error)), Some(PROBE_RETRY_GAP), "{error:?}");
+            }
+            assert_eq!(t.probe_retry(Some(error)), None, "{error:?}");
+            // Never the long schedule of a maker that is not probed
+            assert_eq!(t.failures, 0);
+            assert!(!t.exhausted());
+        }
+        // No link, or no place found at all: given up at once
+        let mut t = Tries { probing: true, ..Tries::default() };
+        assert_eq!(t.probe_retry(Some(RfcommError::NotConnected)), None);
+        assert_eq!(t.probe_retry(None), None);
+        // The next maker starts with its own waits
+        let mut t = Tries { probing: true, probe_retries: PROBE_RETRIES, ..Tries::default() };
+        assert_eq!(t.probe_retry(Some(RfcommError::Busy)), None);
+        t = Tries::default();
+        assert!(t.probe_retry(Some(RfcommError::Busy)).is_some());
+    }
+
+    /// A protocol whose watch shows Off for any bytes
+    struct Reads;
+
+    impl Protocol for Reads {
+        fn name(&self) -> &'static str {
+            "reads"
+        }
+        fn start(&mut self, _: &mut Out) {}
+        fn received(&mut self, _: &[u8], _: &mut Out) {}
+        fn set_noise(&mut self, _: NoiseMode, _: &mut Out) {}
+        fn observe(&mut self, _: &[u8], _: bool, out: &mut Out) {
+            out.status.noise = Some(NoiseMode::Off);
+        }
+    }
+
+    static R: Control = Control { places: |_, _| Vec::new(), protocol: |_| Box::new(Reads) };
+
+    #[test]
+    fn another_apps_traffic_is_read_only_for_a_maker_the_earbuds_are_known_to_be() {
+        let off = Some(BudsStatus { noise: Some(NoiseMode::Off), read_only: true, ..Default::default() });
+        // Only probed, not answered: the earbuds may be another maker's
+        let m = Makers::new(vec![(Pick::Probed, "P", &R)]).unwrap();
+        let mut w = Watcher::of(&m, |_| unreachable!("no places asked for"));
+        assert_eq!(w.name(), None);
+        assert_eq!(w.feed(&[1, 2, 3], true), None);
+        // Its probe answered: read
+        m.found();
+        let mut w = Watcher::of(&m, |_| Vec::new());
+        assert_eq!(w.name(), Some("reads"));
+        assert_eq!(w.feed(&[1, 2, 3], true), off);
+        // Claimed, or Always: read
+        for pick in [Pick::Claimed, Pick::Always] {
+            let m = Makers::new(vec![(pick, "C", &R)]).unwrap();
+            assert_eq!(Watcher::of(&m, |_| Vec::new()).feed(&[1], true), off, "{pick:?}");
+        }
     }
 
     /// A probe of `control` at one place, answered with `answer` once its
