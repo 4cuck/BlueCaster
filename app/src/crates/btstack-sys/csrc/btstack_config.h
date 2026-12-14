@@ -19,7 +19,11 @@
 #define BTSTACK_CONFIG_H
 
 /* Platform features */
-#define HAVE_ASSERT
+/* A failed btstack_assert calls btstack_assert_failed (csrc/shim.c): the
+ * crash report then names BTstack's file and line. HAVE_ASSERT would map it
+ * to the C runtime's assert(), whose message goes to a stderr nobody sees
+ * (issue #899: only "abort() called"). */
+#define ENABLE_BTSTACK_ASSERT
 #define HAVE_MALLOC
 #define HAVE_POSIX_FILE_IO   /* chipset drivers read firmware files */
 #define HAVE_POSIX_TIME
