@@ -78,6 +78,14 @@ Auf der Registerkarte **Stream** unter **Codec-Einstellungen**:
   - Das Stocken selbst wird dadurch nicht kürzer: Nichts wird gesendet, bis der Funk wieder läuft. Nur das Aufholen danach braucht weniger Daten.
   - Audio, das länger als das Limit der Sendewarteschlange wartet, wird so oder so verworfen. Die Diagnose zählt das wartende Audio zur Wartezeit der Sendewarteschlange.
 
+Unter **Codecs** haben die Einstellungen von AAC, LHDC V5, Opus und Opus (PipeWire) auf dem Tab **Entwickler** das Feld **Encoder-Bitrate (kbit/s)**:
+
+- Der Encoder verwendet diese Bitrate statt der Bitrate der gewählten Qualität. Lassen Sie das Feld leer, um wieder die Bitrate der Qualität zu verwenden.
+- LHDC V5 akzeptiert jede Bitrate von 64 bis 1000 kbit/s, nicht nur die Stufen, die Android verwendet. Eine Bitrate zwischen zwei Stufen kann zwei Frames statt einem in jedes Paket bringen. Der Kopfhörer empfängt dann nur halb so viele Pakete.
+- Die Grenzen des Geräts und die Größe der Medienpakete gelten weiterhin. Das Protokoll zeigt die verwendete Bitrate. Bei LHDC V5 zeigt es auch die Frames pro Paket.
+- Eine eingestellte Bitrate schaltet ABR für LHDC V5 aus.
+- Manche Kopfhörer verstummen bei Bitraten, die Android nie verwendet.
+
 Alle diese Schalter sind standardmäßig aus und gelten ab dem nächsten Streamstart. Solange einer eingeschaltet ist, weist ein Banner darauf hin. **Alle ausschalten** setzt sie zurück.
 
 ### Hersteller {#developer-vendors}

@@ -1906,6 +1906,19 @@ pub struct DevOverrides {
     /// stream
     #[serde(default)]
     pub silence_behind: bool,
+    /// LHDC V5's encoder bit rate (kbps, 64..=1000, any rate); 0 = the
+    /// quality's. ABR is off while it is set
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub lhdcv5_bitrate_kbps: u32,
+    /// Opus' encoder bit rate (kbps, 6..=510); 0 = the quality's
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub opus_bitrate_kbps: u32,
+    /// Opus 05's, as Opus'
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub opus05_bitrate_kbps: u32,
 }
 
 /// le_mode "both": one device's choices (Settings.device_modes)
