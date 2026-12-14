@@ -76,10 +76,13 @@ pub fn spec_of(k: &Keystroke) -> Option<String> {
 fn spec_with(k: &Keystroke, is_down: impl Fn(u32) -> bool) -> Option<String> {
     let m = &k.modifiers;
     let typed = k.key.to_ascii_lowercase();
+    // With Shift held, the keyboard's numpad digits arrive as the navigation
+    // key without Shift (Shift + Num 1 is End), recorded as such. Shift with
+    // VK_NUMPAD1 itself comes only from software (a macro pad), and
+    // RegisterHotKey fires for it as recorded.
     let key = match win_sys::hotkey::numpad_key(&typed, is_down) {
-        // Windows never sends Shift with a numpad digit (Shift + Num 1 is
-        // End): such a shortcut could never fire
-        Some(num) if m.shift && win_sys::hotkey::is_numlock_key(num) => return None,
+        // Alt + a numpad digit types an Alt code (Alt+0233) in every app
+        Some(num) if alt_only(m) && win_sys::hotkey::is_numpad_digit(num) => return None,
         Some(num) => num.to_owned(),
         None => typed,
     };
@@ -90,6 +93,11 @@ fn spec_with(k: &Keystroke, is_down: impl Fn(u32) -> bool) -> Option<String> {
     let mut spec: Vec<&str> = parts.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
     spec.push(&key);
     win_sys::hotkey::normalize(&spec.join("+"))
+}
+
+/// Alt without Ctrl, Shift or Win
+fn alt_only(m: &gpui_kit::Modifiers) -> bool {
+    m.alt && !(m.control || m.shift || m.platform)
 }
 
 /// The action before `action` in [`HotkeyAction::ALL`] that has the same key
@@ -179,12 +187,30 @@ mod tests {
     }
 
     #[test]
-    fn shift_with_a_numpad_digit_is_not_recorded() {
-        // Windows turns Shift + Num 1 into End, so this never fires
-        assert_eq!(press_with("ctrl-shift-1", &[0x61]), None);
-        assert_eq!(press_with("ctrl-shift-.", &[0x6E]), None);
-        // What Windows does send: End without Shift
+    fn shift_with_a_numpad_digit() {
+        // The keyboard: Windows turns Shift + Num 1 into End without Shift
         assert_eq!(press_with("ctrl-end", &[0x23]).as_deref(), Some("ctrl+end"));
+        // Software that sends VK_NUMPAD1 with Shift: fires as recorded
+        assert_eq!(press_with("ctrl-shift-1", &[0x61]).as_deref(), Some("ctrl+shift+num1"));
+        assert_eq!(press_with("ctrl-shift-.", &[0x6E]).as_deref(), Some("ctrl+shift+numdecimal"));
+    }
+
+    #[test]
+    fn alt_alone_with_a_numpad_digit_is_not_recorded() {
+        // Alt codes (Alt+0233) stay with the apps
+        assert_eq!(press_with("alt-1", &[0x61]), None);
+        assert_eq!(press_with("alt-0", &[0x60]), None);
+        // Other modifiers with Alt, the top row, the operators: allowed
+        assert_eq!(press_with("ctrl-alt-1", &[0x61]).as_deref(), Some("ctrl+alt+num1"));
+        assert_eq!(press_with("win-alt-1", &[0x61]).as_deref(), Some("alt+win+num1"));
+        assert_eq!(press_with("alt-1", &[0x31]).as_deref(), Some("alt+1"));
+        assert_eq!(press_with("alt-+", &[0x6B]).as_deref(), Some("alt+numadd"));
+        assert_eq!(press_with("alt-.", &[0x6E]).as_deref(), Some("alt+numdecimal"));
+    }
+
+    #[test]
+    fn the_top_row_wins_over_a_numpad_key_held_down() {
+        assert_eq!(press_with("ctrl-alt-1", &[0x61, 0x31]).as_deref(), Some("ctrl+alt+1"));
     }
 
     #[test]

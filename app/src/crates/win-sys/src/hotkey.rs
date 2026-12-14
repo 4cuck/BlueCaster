@@ -17,7 +17,7 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    UnregisterHotKey,
+    UnregisterHotKey, VkKeyScanW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
@@ -111,33 +111,52 @@ pub fn is_key_name(key: &str) -> bool {
     virtual_key(&key.to_ascii_lowercase()).is_some()
 }
 
-/// The numpad keys that send a digit or the decimal key only while Num Lock
-/// is on. Windows turns Shift with one of them into the navigation key
-/// (Shift + Num 1 = End), so a shortcut with Shift and one of these keys
-/// never comes from the keyboard.
-pub fn is_numlock_key(key: &str) -> bool {
-    matches!(virtual_key(&key.to_ascii_lowercase()), Some(0x60..=0x69 | 0x6E))
+/// A numpad digit, num0..num9: with Alt alone it types an Alt code
+/// (Alt+0233), which such a shortcut would take from every app
+pub fn is_numpad_digit(key: &str) -> bool {
+    matches!(virtual_key(&key.to_ascii_lowercase()), Some(0x60..=0x69))
 }
 
 /// The numpad key a key press came from: `key` is the text a window got for
 /// the press ("1", "+", ".") and `is_down` tells whether a virtual key is
 /// held at that moment. "1" with VK_NUMPAD1 held -> "num1"; None for a key
-/// of the main keyboard.
+/// of the main keyboard. When a main-keyboard key that types the same text
+/// is held too, that key wins: a numpad key resting down does not turn the
+/// top-row 1 into Num 1.
 pub fn numpad_key(key: &str, is_down: impl Fn(u32) -> bool) -> Option<&'static str> {
-    let vk = match key.as_bytes() {
-        [c @ b'0'..=b'9'] => 0x60 + u32::from(c - b'0'),
-        b"*" => 0x6A,
-        b"+" => 0x6B,
-        b"-" => 0x6D,
+    // The numpad key, and the main-keyboard keys with the same text in
+    // common layouts (VK_OEM_PLUS, VK_OEM_MINUS, Shift+8, VK_OEM_1,
+    // VK_OEM_2, Shift+7, VK_OEM_PERIOD, VK_OEM_COMMA)
+    let (vk, main): (u32, &[u32]) = match key.as_bytes() {
+        [c @ b'0'..=b'9'] => (0x60 + u32::from(c - b'0'), &[]),
+        b"*" => (0x6A, &[0x38, 0xBA, 0xBB]),
+        b"+" => (0x6B, &[0xBB, 0xBA]),
+        b"-" => (0x6D, &[0xBD]),
         // A comma in the layouts that write decimals with one
-        b"." | b"," => 0x6E,
-        b"/" => 0x6F,
+        b"." | b"," => (0x6E, &[0xBE, 0xBC]),
+        b"/" => (0x6F, &[0xBF, 0x37]),
         _ => return None,
     };
-    if !is_down(vk) {
+    let top_row = match key.as_bytes() {
+        [c @ b'0'..=b'9'] => Some(u32::from(*c)),
+        _ => None,
+    };
+    if !is_down(vk) || top_row.into_iter().chain(main.iter().copied()).chain(layout_key(key)).any(&is_down) {
         return None;
     }
     NAMED_KEYS.iter().find(|(_, v)| *v == vk).map(|(name, _)| *name)
+}
+
+/// The main-keyboard key that types `key` in the current keyboard layout
+/// (VkKeyScanW), for layouts the list in [`numpad_key`] misses
+fn layout_key(key: &str) -> Option<u32> {
+    let mut chars = key.encode_utf16();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    // SAFETY: a plain lookup in the thread's keyboard layout
+    let scan = unsafe { VkKeyScanW(c) };
+    let vk = (scan as u16 & 0xFF) as u32;
+    // -1: no key; the numpad itself is not the main keyboard
+    (scan != -1 && !(0x60..=0x6F).contains(&vk)).then_some(vk)
 }
 
 /// Whether the virtual key `vk` is held, as the thread's messages so far
@@ -289,6 +308,8 @@ mod tests {
             assert_eq!(parse(&format!("ctrl+alt+{d}")).map(|k| k.vk), Some(0x30 + d));
         }
         assert_eq!(normalize("alt+win+1").as_deref(), Some("alt+win+1"));
+        // Not recorded any more (Alt codes), but a saved one still reads
+        assert_eq!(parse("alt+num1"), Some(KeySpec { modifiers: MOD_ALT.0, vk: 0x61 }));
     }
 
     #[test]
@@ -304,12 +325,12 @@ mod tests {
     }
 
     #[test]
-    fn numlock_keys_are_the_digits_and_the_decimal_key() {
+    fn numpad_digits_are_num0_to_num9() {
         for (name, vk) in NUMPAD {
-            assert_eq!(is_numlock_key(name), vk != 0x6A && vk != 0x6B && vk != 0x6D && vk != 0x6F, "{name}");
+            assert_eq!(is_numpad_digit(name), (0x60..=0x69).contains(&vk), "{name}");
         }
-        for other in ["1", "end", "r", "delete", "x"] {
-            assert!(!is_numlock_key(other), "{other}");
+        for other in ["1", "end", "r", "delete", "x", "numdecimal"] {
+            assert!(!is_numpad_digit(other), "{other}");
         }
     }
 
@@ -336,6 +357,17 @@ mod tests {
         assert_eq!(numpad_key("1", held(0x62)), None);
         // Num Lock off: the navigation key is what the window gets
         assert_eq!(numpad_key("end", held(0x61)), None);
+        // A numpad key resting down while the main-keyboard key is pressed:
+        // the main keyboard wins
+        let both = |a: u32, b: u32| move |vk: u32| vk == a || vk == b;
+        assert_eq!(numpad_key("1", both(0x61, 0x31)), None);
+        assert_eq!(numpad_key("+", both(0x6B, 0xBB)), None);
+        assert_eq!(numpad_key("-", both(0x6D, 0xBD)), None);
+        assert_eq!(numpad_key("*", both(0x6A, 0x38)), None);
+        assert_eq!(numpad_key("/", both(0x6F, 0xBF)), None);
+        assert_eq!(numpad_key(".", both(0x6E, 0xBE)), None);
+        // Another main-keyboard key held does not matter
+        assert_eq!(numpad_key("1", both(0x61, 0x32)), Some("num1"));
     }
 
     /// End to end on this desktop: registers a numpad shortcut and a top-row
