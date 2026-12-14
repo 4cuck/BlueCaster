@@ -62,7 +62,7 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn mixer_apps(&self) -> Vec<MixerApp>;
     fn set_mixer_app(&self, key: &str, volume: Option<u8>, muted: Option<bool>) -> bool;
     /// Shows Windows' volume indicator ([`win_sys::volume_indicator::show`])
-    fn show_indicator(&self, high: bool) -> bool;
+    fn show_indicator(&self, up: bool) -> bool;
     /// The indicator's keys may still unmute the default output
     fn indicator_keys_in_flight(&self) -> bool;
 }
@@ -105,8 +105,8 @@ impl Backend for Windows {
         audio_capture::set_mixer_app(key, volume, muted)
     }
 
-    fn show_indicator(&self, high: bool) -> bool {
-        win_sys::volume_indicator::show(high).is_ok()
+    fn show_indicator(&self, up: bool) -> bool {
+        win_sys::volume_indicator::show(up).is_ok()
     }
 
     fn indicator_keys_in_flight(&self) -> bool {
@@ -119,7 +119,7 @@ impl Backend for Windows {
 pub(crate) struct FakeOutputs {
     pub(crate) devices: Mutex<HashMap<String, (f32, bool)>>,
     pub(crate) default: Mutex<Option<String>>,
-    /// The volume indicator's key pairs sent (`high` of each)
+    /// The volume indicator's keys sent (`up` of each)
     pub(crate) indicators: Mutex<Vec<bool>>,
     /// The indicator's keys are taken as still in flight
     pub(crate) keys_in_flight: AtomicBool,
@@ -200,8 +200,8 @@ impl Backend for Arc<FakeOutputs> {
         key == "fake.exe"
     }
 
-    fn show_indicator(&self, high: bool) -> bool {
-        lock(&self.indicators).push(high);
+    fn show_indicator(&self, up: bool) -> bool {
+        lock(&self.indicators).push(up);
         true
     }
 
@@ -360,7 +360,7 @@ impl<B: Backend> Handler for Volumes<B> {
                 let unmuted = self.shared.backend.open(&device).is_ok_and(|v| v.set_muted(false));
                 reply(unmuted)
             }
-            Request::ShowIndicator { high } => reply(self.shared.backend.show_indicator(high)),
+            Request::ShowIndicator { up } => reply(self.shared.backend.show_indicator(up)),
             Request::MixerApps => reply(self.shared.backend.mixer_apps()),
             Request::SetMixerApp { key, volume, muted } => {
                 reply(self.shared.backend.set_mixer_app(&key, volume, muted))
@@ -524,7 +524,7 @@ mod tests {
     fn the_volume_indicators_keys_are_not_a_key_of_the_users() {
         let fake = FakeOutputs::with(&[("spk", 0.5, false)]);
         let (mut h, events) = handler(&fake);
-        assert!(ask::<bool>(&mut h, Request::ShowIndicator { high: true }).unwrap());
+        assert!(ask::<bool>(&mut h, Request::ShowIndicator { up: true }).unwrap());
         assert_eq!(*lock(&fake.indicators), [true]);
         assert!(ask::<bool>(&mut h, Request::HoldMute { device: "spk".into() }).unwrap());
         // The indicator's keys unmute the output: muted again, no key reported

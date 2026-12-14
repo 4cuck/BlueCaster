@@ -278,7 +278,7 @@ pub struct Settings {
     pub volume_sync: bool,
     /// A volume change made on the headphones shows Windows' volume
     /// indicator (issue #900; off by default): Volume Sync sends Windows a
-    /// pair of volume keys, see win_sys::volume_indicator
+    /// volume key, see win_sys::volume_indicator
     pub volume_indicator: bool,
     /// The default output device is muted while streaming, while debug_mode
     /// is on too (issues #86, #223). A key of its own: the `mute_output` of
