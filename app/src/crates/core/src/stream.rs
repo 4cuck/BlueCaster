@@ -1586,9 +1586,10 @@ fn vendor_told(
     // Earbuds whose Device ID names their chip's maker (vivo TWS 5 Pro:
     // Bestechnic, issue #814) are theirs by their own service, for the
     // vendors that say so (Vendor::service_over_device_id)
-    let claim = v.claim(d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id));
+    let claim = v.claim_at(req.device, d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id));
     match d {
         _ if !claim.theirs() && !log_others => {}
+        _ if claim == vendor::Claim::AddressBlock => tracing::info!("{}: address block theirs", v.name),
         None if claim == vendor::Claim::EarlierDeviceId => {
             tracing::info!("{}: no Device ID from the device this time, theirs by an earlier one", v.name)
         }
@@ -1626,7 +1627,7 @@ fn control_pick(
     }
     let listed = records.get(host, req.device);
     let d = listed.and_then(bt_host::device_id);
-    if v.claim(d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id)).theirs() {
+    if v.claim_at(req.device, d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id)).theirs() {
         vendor::control::Pick::Claimed
     } else {
         vendor::control::Pick::Always
