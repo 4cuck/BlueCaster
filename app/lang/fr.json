@@ -100,7 +100,7 @@
   "status.connecting_retry": "Échec de la connexion, nouvelle tentative (%d/%d)...",
   "status.asking_codec": "Demande au casque d'activer %s...",
   "status.oppo_hi_res": "Demande d'activation du Hi-Res aux écouteurs...",
-  "status.vivo_le_audio": "Vérification de LE Audio sur les écouteurs...",
+  "status.le_audio_check": "Vérification de LE Audio sur les écouteurs...",
   "error.connect_no_answer": "L'appareil n'a pas répondu. Vérifiez qu'il est allumé, à portée et connectable (en mode d'association s'il est nouveau).",
   "error.connect_link_lost": "La connexion s'est coupée aussitôt. Réessayez, ou rapprochez l'adaptateur de l'appareil.",
   "error.connect_refused": "L'appareil a mis fin à la connexion. Il s'éteint peut-être, se recharge ou est connecté à un autre appareil. Vérifiez-le et réessayez.",

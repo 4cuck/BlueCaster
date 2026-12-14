@@ -100,7 +100,7 @@
   "status.connecting_retry": "연결에 실패하여 다시 시도하는 중(%d/%d)...",
   "status.asking_codec": "헤드폰에 %s 사용을 요청하는 중...",
   "status.oppo_hi_res": "이어폰에 Hi-Res 사용을 요청하는 중...",
-  "status.vivo_le_audio": "이어폰의 LE Audio 지원을 확인하는 중...",
+  "status.le_audio_check": "이어폰의 LE Audio 지원을 확인하는 중...",
   "error.connect_no_answer": "장치가 응답하지 않았습니다. 장치가 켜져 있고 가까이 있으며 연결 가능한 상태인지 확인하세요(새 장치는 페어링 모드).",
   "error.connect_link_lost": "연결이 바로 끊겼습니다. 다시 시도하거나 어댑터를 장치에 더 가깝게 두세요.",
   "error.connect_refused": "장치가 연결을 종료했습니다. 전원이 꺼지는 중이거나 충전 중이거나 다른 장치에 연결되어 있을 수 있습니다. 장치를 확인한 후 다시 시도하세요.",

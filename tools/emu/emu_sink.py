@@ -293,6 +293,22 @@ class EmuController(Controller):
     # --new-address-after-scan)
     scan_stopped_hooks = ()
 
+    def on_hci_le_create_connection_cancel_command(self, _command):
+        # Bumble's keeps the attempt pending, and every later connection
+        # (classic too) is refused as busy: ended here, as a controller does
+        pending = self.pending_le_connection
+        self.pending_le_connection = None
+        if pending is not None:
+            # After the Command Complete: the attempt ended (0x02)
+            asyncio.get_running_loop().call_soon(self._le_connect_cancelled)
+        return hci.HCI_StatusReturnParameters(status=hci.HCI_ErrorCode.SUCCESS)
+
+    def _le_connect_cancelled(self):
+        self.send_hci_packet(hci.HCI_LE_Connection_Complete_Event(
+            status=hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+            connection_handle=0, role=hci.Role.CENTRAL, peer_address_type=0, peer_address=hci.Address.ANY,
+            connection_interval=0, peripheral_latency=0, supervision_timeout=0, central_clock_accuracy=0))
+
     def on_hci_le_set_scan_enable_command(self, command):
         result = super().on_hci_le_set_scan_enable_command(command)
         if not command.le_scan_enable:
@@ -1547,6 +1563,35 @@ class TozoEarbuds:
             self.gains = payload[:10]
 
 
+def add_le_audio_gatt(device, name, ascs):
+    """LE Audio in the GATT services only (issue #814: vivo TWS 5 Pro): PACS,
+    ASCS and CAS of le_audio/bap.py, or (ascs False) the Battery Service
+    alone. Reads of them need no encryption here; BlueCaster encrypts first."""
+    if not ascs:
+        from bumble.profiles.battery_service import BatteryService
+        device.add_service(BatteryService(lambda _: 80))
+        print('LE GATT: Battery Service only', flush=True)
+        return
+    from le_audio import bap
+    from le_audio.sink import SinkContext
+    sink = SinkContext(index=0, address=str(device.public_address), name=name, locations=0x3, sink_ases=2,
+                       channel_counts=[1, 2], device=device)
+    bap.configure_sink(sink, argparse.Namespace())
+    print('LE GATT: PACS, ASCS and CAS', flush=True)
+
+
+async def advertise_le_audio_gatt(device, name):
+    """vivo TWS 5 Pro over LE: connectable at the classic address, vivo's
+    company data and the name, no LE Audio UUID"""
+    name = name.encode()[:20]
+    data = bytes([2, 0x01, 0x06, 5, 0xFF, 0x37, 0x08, 0x01, 0x02, len(name) + 1, 0x09]) + name
+    await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC, auto_restart=True,
+                                   advertising_data=data)
+    device.on('connection', lambda c: c.transport != BT_BR_EDR_TRANSPORT and print(
+        'LE GATT: LE connection', flush=True))
+    print('LE GATT: advertising without LE Audio', flush=True)
+
+
 async def advertise_tozo(device):
     """TOZO earbuds advertise connectable at their classic address, with
     their manufacturer data: that address, a model mark and "WR" """
@@ -1580,7 +1625,7 @@ def refuse_dual_channel(sink):
 
 async def main(args):
     link = LocalLink()
-    if args.le_link_key or args.asha or args.tozo:
+    if args.le_link_key or args.asha or args.tozo or args.le_audio_gatt:
         # LE data from the address the connection uses (BTstack connects with
         # its public one), as for the LE Audio sinks
         from le_audio.controller import LeLocalLink
@@ -1770,6 +1815,8 @@ async def main(args):
                 protocol.on_get_all_capabilities_command = first_caps
             asyncio.ensure_future(open_a2dp(channel.connection, delay=0, on_open=on_open))
         sdp_server.on_pdu = on_sdp_pdu
+    if args.le_audio_gatt:
+        add_le_audio_gatt(device, args.name, args.le_audio_gatt == 'on')
     await device.power_on()
     # SMP over BR/EDR (Bumble serves it by default): with --ctkd as from
     # --ctkd-from's connection on (none before, as a device without it),
@@ -1797,6 +1844,8 @@ async def main(args):
         print('advertising LE Audio (CAS)', flush=True)
     if args.tozo:
         await advertise_tozo(device)
+    if args.le_audio_gatt:
+        await advertise_le_audio_gatt(device, args.name)
     await device.set_discoverable(True)
     await device.set_connectable(True)
 
@@ -2270,6 +2319,9 @@ if __name__ == '__main__':
                         help='the sink\'s public address (default %(default)s)')
     parser.add_argument('--dual-mode', action='store_true',
                         help="report BR/EDR support on BlueCaster's controller (BTstack inquires only then)")
+    parser.add_argument('--le-audio-gatt', choices=['on', 'no-ascs'],
+                        help='LE Audio in the GATT services only (on; no-ascs: the Battery Service alone), '
+                             'advertised connectable without LE Audio UUIDs (issue #814)')
     parser.add_argument('--le-audio-adv', action='store_true',
                         help='also advertise over LE as an LE Audio device (CAS announcement, the classic address)')
     parser.add_argument('--in-use', nargs='*', default=[], choices=CODEC_NAMES, metavar='CODEC',

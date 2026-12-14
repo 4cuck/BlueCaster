@@ -353,6 +353,9 @@ AIRPODS_UP = [('sink.log', 'AirPods: connect 01000200', 1), ('sink.log', 'AirPod
               ('bluecaster.log', 'ear InEar/InEar', True)]
 CTKD_SINK = ['--codecs', 'sbc', '--ctkd', '--log-level', 'INFO']
 CTKD_ON = {'debug_mode': True, 'le_audio_experimental': True}
+# CTKD keys with the classic address as identity, LE Audio in GATT only
+LE_GATT_SINK = ['--codecs', 'sbc', '--ctkd', '--ctkd-public-identity', '--dual-mode', '--log-level', 'INFO',
+                '--le-audio-gatt']
 # Further cases: name -> (BlueCaster -c, emu_sink.py arguments, the codec expected,
 # more BlueCaster arguments)
 NEGOTIATION = {
@@ -670,6 +673,17 @@ NEGOTIATION = {
     'ctkd-refused': ('sbc', CTKD_SINK + ['--ctkd-refuse'], 'sbc', []),
     'ctkd-silent': ('sbc', CTKD_SINK + ['--ctkd-silent'], 'sbc', []),
     'ctkd-developer-off': ('sbc', CTKD_SINK, 'sbc', []),
+    # A classic device whose LE side has LE Audio in its GATT services only,
+    # advertised without it (issue #814): with LE keys from its pairing, its
+    # services are read over LE with those keys (never a pairing), once; PACS
+    # and ASCS found save its LE Audio side, classic first; none found ends
+    # the looks; no keys, no look. vivo earbuds get the same look after game
+    # mode, not a second one (LE_GATT_FILES).
+    'le-gatt-found': ('sbc', LE_GATT_SINK + ['on'], 'sbc', ['--sessions', '2']),
+    'le-gatt-no-ascs': ('sbc', LE_GATT_SINK + ['no-ascs'], 'sbc', ['--sessions', '2']),
+    'le-gatt-no-keys': ('sbc', LE_GATT_SINK + ['on', '--ctkd-from', '99'], 'sbc', []),
+    'le-gatt-vivo': ('sbc', VIVO_SINK + ['--vivo', 'off'] + LE_GATT_SINK[2:] + ['on'], 'sbc',
+                     VIVO_NAME + ['--sessions', '2']),
     # The capture in the session agent (--session-agent, or its first name
     # --capture-agent: the test tone made there, its PCM through shared
     # memory, requests over the agent pipe): the decoded tone shows it
@@ -730,6 +744,8 @@ DEV_SETTINGS = {
     'ctkd-refused': CTKD_ON,
     'ctkd-silent': CTKD_ON,
     'ctkd-developer-off': {'debug_mode': False, 'le_audio_experimental': True},
+    **{case: {'le_audio_experimental': True} for case in ('le-gatt-found', 'le-gatt-no-ascs', 'le-gatt-no-keys',
+                                                          'le-gatt-vivo')},
     # Sony's protocol is developer mode only until tried with real headphones
     **{case: {'debug_mode': True} for case in ('sony-ldac', 'sony-ldac-v1', 'sony-ldac-mode-on', 'sony-restart',
                                                 'sony-no-mode', 'sony-no-ldac', 'sony-already-set',
@@ -776,6 +792,10 @@ LOW_LATENCY_ON = 'Huawei control: 2B6C 010101'
 HI_RES_ON, HI_RES_OFF, HI_RES_CODEC = 'OPPO control: 0403 1801', 'OPPO control: 0403 1800', 'OPPO control: 041A 080100'
 LL_ASKED = 'LHDC V5: asking for low latency'
 GAME_ON, GAME_OFF = 'vivo control: 001B/0151 01', 'vivo control: 001B/0151 00'
+LE_GATT_LINK = 'LE GATT: LE connection'
+LE_SIDE_SAVED = 'LE Audio check: its LE Audio side saved with it, classic first'
+# An LE pairing (never by the look at the services)
+LE_PAIRED = 'paired and bonded'
 ENCODED_1000, ENCODED_400 = 'encoder ready: LHDC V5 1000 kbps', 'encoder ready: LHDC V5 400 kbps'
 CTKD_GIVEN, CTKD_ASKING = f'CTKD: {SINK_ADDRESS} gave its LE keys', f'CTKD: asking {SINK_ADDRESS} for its LE keys'
 PAIRED = f'new link key from pairing with {SINK_ADDRESS}'
@@ -1016,11 +1036,30 @@ LOG_CHECKS = {
                     # NoAnswer after SM's 30 s (--duration 35), else the link ends
                     # first and the next connection asks again (NotAsked)
                     ('bluecaster.log', f'CTKD: no LE keys from {SINK_ADDRESS} (', 1)],
+    'le-gatt-found': [('bluecaster.log', CTKD_GIVEN, 1), ('sink.log', LE_GATT_LINK, 1),
+                      ('bluecaster.log', 'ms: LeAudio', 1), ('bluecaster.log', LE_SIDE_SAVED, 1),
+                      ('bluecaster.log', LE_PAIRED, False), ('bluecaster.log', 'wanted to pair', False)],
+    'le-gatt-no-ascs': [('bluecaster.log', CTKD_GIVEN, 1), ('sink.log', LE_GATT_LINK, 1),
+                        ('bluecaster.log', 'ms: NoLeAudio', 1), ('bluecaster.log', LE_SIDE_SAVED, False),
+                        ('bluecaster.log', LE_PAIRED, False)],
+    'le-gatt-no-keys': [('sink.log', LE_GATT_LINK, False), ('bluecaster.log', 'Checking the earbuds for LE Audio', False),
+                        ('bluecaster.log', LE_PAIRED, False)],
+    'le-gatt-vivo': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, False), ('sink.log', LE_GATT_LINK, 1),
+                     ('bluecaster.log', 'vivo: LE Audio found with game mode on (Services)', 1),
+                     ('bluecaster.log', LE_SIDE_SAVED, 1), ('bluecaster.log', LE_PAIRED, False)],
     'ctkd-developer-off': [('bluecaster.log', CTKD_GIVEN, 1), ('sink.log', 'CTKD: keys LTK', 1),
                            ('bluecaster.log', 'LE Audio: initializing', True)],
 }
 # Cases whose LE keys BlueCaster keeps must equal the sink's (ctkd_check)
 CTKD_CASES = {'ctkd', 'ctkd-next-connection', 'ctkd-developer-off'}
+# The look at a classic device's LE side (issue #814): what is saved after it
+# (le_gatt_files): its LE Audio side, and the record ('done', or None)
+LE_GATT_FILES = {
+    'le-gatt-found': (True, 'done'),
+    'le-gatt-no-ascs': (False, 'done'),
+    'le-gatt-no-keys': (False, None),
+    'le-gatt-vivo': (True, 'done'),
+}
 TONES = ((1000.0, 0.5), (1500.0, 0.5))  # (frequency, amplitude) per channel, as --test-tone
 # The EQ points (Hz, dB, Q; peaking) of the NEGOTIATION cases that turn it on
 EQ_POINTS = {'sbc-eq': [(1500.0, -6.0, 2.0)], 'aac-eq': [(1000.0, 6.0, 4.0)], 'aptxhd-eq': [(1000.0, 6.0, 4.0)]}
@@ -1388,6 +1427,35 @@ def read_tlv(path):
     return tags
 
 
+def le_gatt_files(out, le_side, record):
+    """After the look at the sink's LE side (issue #814): its LE Audio side
+    saved under the classic address or not, connecting over classic first
+    (settings' device_modes), and the record in device_codecs.json"""
+    failures = []
+    devices = os.path.join(out, 'config', 'devices')
+    le_lines = read_text(os.path.join(devices, 'le_audio_devices.txt')).splitlines()
+    saved = any(line.upper().startswith(SINK_ADDRESS + '|') for line in le_lines)
+    if saved != le_side:
+        failures.append(f'le_audio_devices.txt: the LE Audio side {"missing" if le_side else "saved"}')
+    try:
+        with open(os.path.join(out, 'config', 'settings.json'), encoding='utf-8') as f:
+            modes = json.load(f).get('device_modes', {}).get(SINK_ADDRESS, {})
+    except (OSError, ValueError):
+        modes = {}
+    if le_side and modes.get('default') != 'classic':
+        failures.append(f'settings.json: device_modes of the sink {modes}, expected classic first')
+    try:
+        with open(os.path.join(devices, 'device_codecs.json'), encoding='utf-8') as f:
+            got = json.load(f).get(SINK_ADDRESS, {}).get('le_gatt_checked')
+    except (OSError, ValueError):
+        got = None
+    if record == 'done' and not (got or {}).get('done'):
+        failures.append(f'device_codecs.json: le_gatt_checked {got}, expected done')
+    elif record is None and got is not None:
+        failures.append(f'device_codecs.json: le_gatt_checked {got}, expected none')
+    return failures
+
+
 def ctkd_check(out):
     """The LE keys BlueCaster keeps of the sink (its bond file: le_device_db's
     'BTD' entry beside the 'AWK' note of the classic address) are the ones the
@@ -1527,6 +1595,8 @@ def run_codec(args, codec, port):
             failures.append(f'{name}: "{text}" {found} times, not {present}')
     if codec in CTKD_CASES:
         failures.extend(ctkd_check(out))
+    if codec in LE_GATT_FILES:
+        failures.extend(le_gatt_files(out, *LE_GATT_FILES[codec]))
 
     reports = {}
     for side, capture, extra in (('sent', src_capture, []), ('received', sink_capture, ['--received'])):

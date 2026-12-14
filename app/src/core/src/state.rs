@@ -3831,6 +3831,15 @@ impl CoreState {
                 self.move_to_identity(&moved);
                 return;
             }
+            // A device's LE Audio side found and saved, classic first
+            ServiceEvent::LeSideAdded => {
+                let now = to_ipc_settings(&self.service.settings());
+                if now != s.settings {
+                    self.publish(Event::Settings(now));
+                }
+                self.refresh_devices();
+                return;
+            }
             // The adapter a stack opened, or none any more
             ServiceEvent::Adapter(ids, instance) => {
                 let active = ids.map(|(vid, pid)| active_adapter(vid, pid, instance.as_deref(), &s.adapter.adapters));
@@ -9393,6 +9402,7 @@ mod tests {
                 }],
                 hi_res_asked: false,
                 le_audio_asked: false,
+                le_gatt: None,
                 vendor: None,
                 probed: None,
                 assumed: Vec::new(),

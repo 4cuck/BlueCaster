@@ -594,6 +594,10 @@ pub enum ServiceEvent {
     /// PC audio link (developer mode): turned on or off, its state changed,
     /// or a second passed while it is on ([`Service::pc_link_status`])
     PcLink,
+    /// A classic device's LE Audio side was found and saved with it, and the
+    /// device set to connect over classic first ([`Inner::add_le_side`]):
+    /// the settings and the device list changed
+    LeSideAdded,
 }
 
 /// Headset mode switched for the running classic stream
@@ -1943,6 +1947,9 @@ impl Inner {
         // Kept with what it offers until the record is cleared
         codecs.hi_res_asked |= known.get(&addr.to_uppercase()).is_some_and(|k| k.hi_res_asked);
         codecs.le_audio_asked |= known.get(&addr.to_uppercase()).is_some_and(|k| k.le_audio_asked);
+        if codecs.le_gatt.is_none() {
+            codecs.le_gatt = known.get(&addr.to_uppercase()).and_then(|k| k.le_gatt);
+        }
         if codecs.switch_asked.is_empty() {
             codecs.switch_asked = known.get(&addr.to_uppercase()).map(|k| k.switch_asked.clone()).unwrap_or_default();
         }
@@ -2117,6 +2124,56 @@ impl Inner {
         let mut known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
         known.entry(addr.to_uppercase()).or_default().le_audio_asked = true;
         self.save_codecs(&known);
+    }
+
+    /// How the look at the device's LE side for LE Audio came out
+    /// ([`stream::KnownCodecs::le_gatt`])
+    pub fn le_gatt_record(&self, addr: &str) -> Option<crate::le_gatt_check::Record> {
+        let known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
+        known.get(&addr.to_uppercase()).and_then(|k| k.le_gatt)
+    }
+
+    pub fn set_le_gatt_record(&self, addr: &str, record: crate::le_gatt_check::Record) {
+        let mut known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = known.entry(addr.to_uppercase()).or_default();
+        if entry.le_gatt == Some(record) {
+            return;
+        }
+        entry.le_gatt = Some(record);
+        self.save_codecs(&known);
+    }
+
+    /// The device has an LE Audio side saved
+    pub fn le_side_saved(&self, addr: &str) -> bool {
+        crate::devices::load_le(&self.opts.config_dir).iter().any(|d| d.address.eq_ignore_ascii_case(addr))
+    }
+
+    /// Saves the LE Audio side of the classic device `addr` (the same
+    /// address, under its classic name), found by a look at its services
+    /// (issue #814). The device connects over classic first, as before,
+    /// unless its first mode was chosen already.
+    pub fn add_le_side(&self, addr: &str, name: &str) {
+        let dir = &self.opts.config_dir;
+        let name = crate::devices::load(dir)
+            .into_iter()
+            .find(|d| d.address.eq_ignore_ascii_case(addr) && !d.name.is_empty())
+            .map_or_else(|| name.to_string(), |d| d.name);
+        {
+            let _tx = self.settings_tx.enter();
+            let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            let modes = s.device_modes.entry(addr.to_uppercase()).or_default();
+            if modes.default.is_empty() {
+                modes.default = crate::settings::LE_MODE_CLASSIC.to_string();
+                if let Err(e) = s.save(dir) {
+                    tracing::warn!("cannot save the settings: {e}");
+                }
+            }
+        }
+        match crate::devices::save_le(dir, addr, &name) {
+            Ok(()) => tracing::info!("LE Audio check: its LE Audio side saved with it, classic first"),
+            Err(e) => tracing::warn!("LE Audio check: saving its LE Audio side: {e}"),
+        }
+        self.send_event(ServiceEvent::LeSideAdded);
     }
 
     /// A maker's setting was asked for this codec already and did not bring

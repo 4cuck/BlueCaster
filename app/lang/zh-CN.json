@@ -100,7 +100,7 @@
   "status.connecting_retry": "连接失败，正在重试（%d/%d）...",
   "status.asking_codec": "正在请求耳机启用 %s...",
   "status.oppo_hi_res": "正在请求耳机启用 Hi-Res...",
-  "status.vivo_le_audio": "正在检查耳机的 LE Audio...",
+  "status.le_audio_check": "正在检查耳机的 LE Audio...",
   "error.connect_no_answer": "设备无应答。请确认设备已开机、在范围内且可连接（新设备需处于配对模式）。",
   "error.connect_link_lost": "连接立即断开。请重试，或将适配器移近设备。",
   "error.connect_refused": "设备断开了连接。设备可能正在关机、充电或已连接到其他设备。请检查后重试。",
