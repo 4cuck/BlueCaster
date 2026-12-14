@@ -49,9 +49,12 @@
 //! answers alone. The app's requests carry nothing needed, and a write is
 //! not taken as done.
 //!
-//! No Device ID record or service of 1MORE's own is known: only developer
-//! mode's "Always" uses the protocol. Not tried with real headphones yet
-//! ([`super::Vendor::untested`]).
+//! No Device ID record or service of 1MORE's own is known: developer mode's
+//! "Always" uses the protocol, and headphones that name no maker and list a
+//! firmware update service beside the serial port get a probe
+//! ([`super::probe`]): the info read (0x4E) alone, once, taken only as an
+//! answer starting `01` with the header's XOR and 10 or 12 bytes of payload.
+//! Not tried with real headphones yet ([`super::Vendor::untested`]).
 
 use std::time::{Duration, Instant};
 
@@ -374,6 +377,34 @@ struct SonoFlow {
     rounds: usize,
     /// Nothing answered the noise control read at this place
     wrong_place: bool,
+    /// Only the earbuds' answer to the info read tells whether they are
+    /// 1MORE's ([`Protocol::probe`]): until when it is waited for
+    probe_until: Option<Instant>,
+    /// The info read was answered in 1MORE's shape ([`probe_answer`])
+    identified: bool,
+}
+
+/// The read of the earbuds' info (firmware and batteries of both), as
+/// sequence 1: read only, the probe
+const INFO_READ: u16 = 0x004E;
+/// The info answer's payload lengths seen (SonoFlow 10, PistonBuds Pro Q30
+/// 12)
+const INFO_LENGTHS: [usize; 2] = [10, 12];
+
+/// Whether `buf` holds an answer to [`INFO_READ`] in 1MORE's shape: `01`
+/// first (the second byte varies), the command, the header's XOR, a payload
+/// length of [`INFO_LENGTHS`] and that many bytes
+fn probe_answer(buf: &[u8]) -> bool {
+    (0..buf.len()).any(|i| {
+        let b = &buf[i..];
+        let Some(h) = b.get(..HEADER_LEN) else { return false };
+        let len = usize::from(u16::from_be_bytes([h[4], h[5]]));
+        h[0] == 0x01
+            && u16::from_be_bytes([h[2], h[3]]) == INFO_READ
+            && h[..HEADER_LEN - 1].iter().fold(0, |x, b| x ^ b) == h[HEADER_LEN - 1]
+            && INFO_LENGTHS.contains(&len)
+            && b.len() >= HEADER_LEN + len
+    })
 }
 
 /// The pause before the read-back after `checks` that gave another value;
@@ -598,12 +629,29 @@ impl Protocol for SonoFlow {
     }
 
     fn start(&mut self, out: &mut Out) {
+        if self.probe_until.is_some() {
+            out.send(frame(INFO_READ, 1, &[]));
+            self.probe_until = Some(Instant::now() + ANSWER_WAIT);
+            return;
+        }
         self.read(Read::Noise, Instant::now(), out);
     }
 
     fn received(&mut self, data: &[u8], out: &mut Out) {
         self.buf.extend_from_slice(data);
         let now = Instant::now();
+        if self.probe_until.is_some() {
+            if probe_answer(&self.buf) {
+                tracing::info!("1MORE: the info read answered in 1MORE's shape");
+                self.identified = true;
+                self.probe_until = None;
+                self.buf.clear();
+                self.read(Read::Noise, now, out);
+            } else if self.buf.len() > MAX_HELD {
+                self.buf.clear();
+            }
+            return;
+        }
         for (command, value) in answers(&mut self.buf) {
             self.take(command, value, now, out);
         }
@@ -638,10 +686,21 @@ impl Protocol for SonoFlow {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        [self.due.map(|(_, at)| at), self.in_flight_write.map(|(_, until)| until)].into_iter().flatten().min()
+        [self.due.map(|(_, at)| at), self.in_flight_write.map(|(_, until)| until), self.probe_until]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
+        if let Some(until) = self.probe_until {
+            if until <= now {
+                tracing::info!("1MORE: no answer in 1MORE's shape to the info read, no noise control here");
+                self.probe_until = None;
+                self.wrong_place = true;
+            }
+            return;
+        }
         // A write never answered: the next frame may go
         if let Some((command, until)) = self.in_flight_write
             && until <= now
@@ -729,6 +788,16 @@ impl Protocol for SonoFlow {
     /// No answer to the noise control read, even after the pauses
     fn wrong_place(&self) -> bool {
         self.wrong_place
+    }
+
+    /// The info read alone, once (2 s): the noise control is read only once
+    /// it is answered in 1MORE's shape
+    fn probe(&mut self) {
+        self.probe_until = Some(Instant::now() + ANSWER_WAIT);
+    }
+
+    fn identified(&self) -> bool {
+        self.identified
     }
 }
 
@@ -1403,5 +1472,64 @@ mod tests {
         let r = [record(&[SERIAL_PORT], Some("ota"), 13), record(&[SERIAL_PORT], None, 4)];
         assert_eq!(channels(safe_places(&r)), vec![4]);
         assert!(safe_places(&r[..1]).is_empty());
+    }
+
+    fn probing() -> (SonoFlow, Out) {
+        let mut p = SonoFlow::default();
+        p.probe();
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [vec![0x11, 0x01, 0x00, 0x4E, 0x00, 0x00, 0x00, 0x01, 0x5F]]);
+        (p, out)
+    }
+
+    /// An info answer: header (XOR computed) and `payload`
+    fn info(first: [u8; 2], seq: u16, payload: &[u8]) -> Vec<u8> {
+        let mut f = vec![first[0], first[1], 0x00, 0x4E];
+        f.extend((payload.len() as u16).to_be_bytes());
+        f.extend(seq.to_be_bytes());
+        f.push(f.iter().fold(0, |x, b| x ^ b));
+        f.extend(payload);
+        f
+    }
+
+    #[test]
+    fn a_probe_takes_only_1mores_info_answer() {
+        // SonoFlow fw 1.3.0, as captured; the PistonBuds Pro Q30's 12 bytes
+        let sonoflow = [0x01, 0x01, 0x00, 0x4E, 0x00, 0x0A, 0x00, 0x02, 0x46, 0, 1, 3, 0, 0x3C, 0, 0, 0, 0, 0];
+        assert_eq!(info([1, 1], 2, &sonoflow[9..]), sonoflow);
+        let q30 = info([1, 1], 1, &[0, 1, 0, 2, 0x64, 1, 0, 2, 0x64, 0x5A, 0, 0]);
+        for answer in [sonoflow.to_vec(), q30] {
+            let (mut p, mut out) = probing();
+            // In two pieces
+            let (a, b) = answer.split_at(5);
+            p.received(a, &mut out);
+            assert!(!p.identified());
+            p.received(b, &mut out);
+            assert!(p.identified() && !p.wrong_place());
+            assert_eq!(out.take_sent(), [NOISE_READ.to_vec()]);
+        }
+        // A wrong XOR, a length not seen, another command, the request's
+        // own first byte, another maker's frame: not taken, and given up
+        // once the wait ends
+        let mut wrong_xor = sonoflow.to_vec();
+        wrong_xor[8] ^= 1;
+        for answer in [
+            wrong_xor,
+            info([1, 1], 1, &[0; 4]),
+            info([0x11, 0x01], 1, &[0; 10]),
+            vec![0x01, 0x01, 0x00, 0x5F, 0x00, 0x01, 0x00, 0x01, 0x4E, 0x01],
+            vec![0xFF, 0x03, 0x00, 0x01, 0x00, 0x0A, 0x83, 0x09, 0x01],
+        ] {
+            let (mut p, mut out) = probing();
+            p.received(&answer, &mut out);
+            assert!(!p.identified(), "{answer:02X?}");
+            let t = p.deadline().unwrap();
+            p.timer(t, &mut out);
+            assert!(p.wrong_place(), "{answer:02X?}");
+            assert!(out.take_sent().is_empty());
+            assert!(out.status.noise_modes.is_empty());
+            assert_eq!(p.deadline(), None);
+        }
     }
 }

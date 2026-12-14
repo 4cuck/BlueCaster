@@ -105,7 +105,7 @@ nav_order: 2.3
 - Technics, Edifier, Audio-Technica, UGREEN, Cambridge Audio: LDAC을 고르면 BlueCaster가 헤드폰의 LDAC 설정을 켭니다. Audio-Technica는 일부 모델만 지원합니다. 아직 실제 헤드폰으로 시험하지 않아 개발자 모드에서만 작동합니다.
 - FiiO 리시버(BTR 시리즈): LDAC, aptX, aptX HD, AAC 중 하나를 골랐는데 리시버가 그 코덱을 제공하지 않으면 BlueCaster가 리시버에서 그 코덱을 켭니다. FiiO Control은 선택하지 않은 코덱을 모두 끄기 때문입니다. BlueCaster는 코덱을 끄지 않습니다. 그래도 코덱이 나타나지 않으면 BlueCaster가 이전 코덱 목록으로 되돌립니다. BlueCaster가 아는 모델만 변경합니다. 아직 실제 리시버로 시험하지 않아 개발자 모드에서만 작동합니다.
 - SoundPEATS, QCY, Moondrop: LDAC을 고르면 BlueCaster가 이어폰의 LDAC 설정을 켭니다. BlueCaster는 이 이어폰들을 제조사로 식별할 수 없어 **자동**에서는 사용하지 않습니다. 대신 해당 제조사에서 **항상**을 선택하세요. 이때 BlueCaster는 그 제조사 이어폰처럼 응답하는 이어폰만 변경하고 다른 장치는 그대로 둡니다. SoundPEATS 이어폰은 멀티포인트가 켜져 있는 동안 변경하지 않습니다. QCY를 쓰려면 LE Audio나 보청기 기능을 켜 두어야 합니다. BlueCaster가 QCY 이어폰을 Bluetooth LE로 찾기 때문입니다. 아직 실제 이어폰으로 시험하지 않아 개발자 모드에서만 작동합니다.
-- SoundPEATS, Moondrop, 1MORE, TOZO: 소음 제어를 사용하려면 해당 제조사에서 **항상**을 선택한 다음 이어폰을 다시 연결하세요. BlueCaster는 이 이어폰들을 제조사로 식별할 수 없습니다.
+- SoundPEATS, EarFun, UGREEN, 1MORE, Moondrop: **자동**에서도 BlueCaster가 응답 방식으로 이 이어폰들을 인식해 소음 제어를 사용할 수 있습니다. 소음 제어가 나타나지 않으면 해당 제조사에서 **항상**을 선택한 다음 이어폰을 다시 연결하세요.
 - 여러 제조사에서 **항상**을 선택하면 BlueCaster는 소음 제어에 쓸 제조사를 하나씩 차례로 시도합니다. 이어폰이 직접 알려 주는 제조사를 가장 먼저 시도합니다.
 - 변경 사항은 다음 스트림을 시작할 때 적용됩니다. 하나라도 바뀌어 있으면 배너가 표시되며, **모두 끄기**로 모두 되돌릴 수 있습니다.
 - 개발자 모드가 꺼져 있으면 이 설정은 사용되지 않습니다.

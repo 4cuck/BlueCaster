@@ -1,8 +1,20 @@
-//! TOZO headphones: noise control and the custom equalizer over their
-//! control channel, a serial port service's RFCOMM channel
-//! ([`super::control`]). Channel 1, where headphones were seen to answer, is
-//! tried first, but only when SDP lists a serial port there: nothing is sent
-//! to a channel that may be the hands-free service.
+//! TOZO earbuds and headphones: noise control and the custom equalizer
+//! ([`super::control`]). Earbuds take TOZO's frames over Bluetooth LE, in
+//! TOZO's GATT service (0xB610: commands written without response to
+//! 0xB611, answers notified by 0xB612), at their classic address; that place
+//! is tried first. Headphones take them over a serial port service's RFCOMM
+//! channel: channel 1, where headphones were seen to answer, is tried first,
+//! but only when SDP lists a serial port there: nothing is sent to a channel
+//! that may be the hands-free service.
+//!
+//! Over LE, the earbuds send a burst of their state once the answers are
+//! subscribed to: what comes in the first 1.2 s is passed over. Then only
+//! the noise mode read goes out, and nothing else is sent until it is
+//! answered as TOZO's earbuds answer it (a mode from 0 to 4 or 6, or FF);
+//! with no such answer in 2.5 s the place is given up. Each notification is
+//! whole: what is left of one is no frame and goes. Two settings whose write
+//! makes some earbuds drop their LE link (multipoint and LDAC) are never
+//! written, here nor over RFCOMM.
 //!
 //! A frame is `op | id | length | payload | check`, the same both ways:
 //! op 00 reads the parameter `id`, op 10 writes it, and the check byte is
@@ -61,9 +73,10 @@
 //! the mode and the curve shown come from the headphones' answers to the
 //! app's reads. A write's answer is a status, not the value: not used.
 //!
-//! No Device ID record or service of TOZO's own is known: only developer
-//! mode's "Always" uses the protocol. Not tried with real headphones yet
-//! ([`super::Vendor::untested`]).
+//! No Device ID record or service of TOZO's own is known: earbuds and
+//! headphones are TOZO's by the address blocks registered to TOZO
+//! ([`super::Vendor::owns_address`]), or by developer mode's "Always". Not
+//! tried with real headphones yet ([`super::Vendor::untested`]).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -73,6 +86,7 @@ use ipc::{EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
+use super::gatt::GattPlace;
 
 /// What the generic noise control uses ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places, protocol: |_| Box::new(Tozo::new()) };
@@ -89,21 +103,43 @@ const KNOWN_CHANNEL: u8 = 1;
 const RECORDS_TRIES: usize = 5;
 const RECORDS_RETRY: Duration = Duration::from_millis(500);
 
-/// The serial port channels the SDP records list (none when the records
-/// are not known)
+/// TOZO's GATT service over LE, where earbuds answer
+const LE_PLACE: GattPlace = GattPlace { service: 0xB610, command: 0xB611, answers: 0xB612 };
+/// From the subscription to the answers over LE to the first read: the
+/// earbuds' burst of state frames is passed over meanwhile
+const LE_SETTLE: Duration = Duration::from_millis(1200);
+/// How long the first mode read over LE is waited for
+const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
+
+/// TOZO's GATT service over LE while LE runs, then the serial port channels
+/// the SDP records list. None when the records are not known and LE does
+/// not run: asked again later.
 fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+    let le = host.le_ready() || host.asha_ready();
+    let serial = serial_channels(host, addr);
+    if serial.is_none() && !le {
+        return Vec::new();
+    }
+    let mut places = if le { vec![Place::Gatt(LE_PLACE)] } else { Vec::new() };
+    places.extend(serial.unwrap_or_default());
+    places
+}
+
+/// The serial port channels the SDP records list; None when the records
+/// are not known
+fn serial_channels(host: &BtHost, addr: [u8; 6]) -> Option<Vec<Place>> {
     for _ in 0..RECORDS_TRIES {
         match host.device_services(addr) {
-            Ok(records) => return serial_places(&records),
+            Ok(records) => return Some(serial_places(&records)),
             Err(bt_host::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
             Err(e) => {
-                tracing::info!("{NAME}: SDP records not known ({e:?}), no control channel");
-                return Vec::new();
+                tracing::info!("{NAME}: SDP records not known ({e:?}), no serial port channel");
+                return None;
             }
         }
     }
-    tracing::info!("{NAME}: SDP records not known, no control channel");
-    Vec::new()
+    tracing::info!("{NAME}: SDP records not known, no serial port channel");
+    None
 }
 
 /// The channels of serial port records, channel 1 first, then in the
@@ -123,7 +159,7 @@ fn serial_places(records: &[bt_host::SdpRecord]) -> Vec<Place> {
     // Stable: the others keep the records' order
     channels.sort_by_key(|&ch| ch != KNOWN_CHANNEL);
     if channels.is_empty() {
-        tracing::info!("{NAME}: no serial port channel in {} SDP records, no control channel", records.len());
+        tracing::info!("{NAME}: no serial port channel in {} SDP records", records.len());
     }
     channels.into_iter().map(Place::Channel).collect()
 }
@@ -150,6 +186,9 @@ const ON: u8 = 0x01;
 const TAKEN: u8 = 0x00;
 /// A read's value or a write's status: the headphones lack the parameter
 const UNSUPPORTED: u8 = 0xFF;
+/// The mode read's values that make an answer over LE TOZO's: the modes 0
+/// to 4 and 6, or none (earbuds without noise control)
+const PROBE_VALUES: [u8; 7] = [0, 1, 2, 3, 4, 6, UNSUPPORTED];
 
 /// The chip maker's own frames on the same channel: this start, a flag and
 /// an opcode byte, a 16-bit big-endian length, the body, and this end
@@ -383,6 +422,13 @@ struct Tozo {
     /// through `frames`), and the parameters it read, not yet answered
     app_frames: Frames,
     app_reads: Vec<u8>,
+    /// Over LE ([`LE_PLACE`]): whole notifications, and the first mode read
+    /// alone decides the place
+    le: bool,
+    /// Over LE, until when the earbuds' burst of state is passed over
+    settle: Option<Instant>,
+    /// Over LE, until when the first mode read's answer is waited for
+    probe: Option<Instant>,
 }
 
 impl Tozo {
@@ -408,6 +454,9 @@ impl Tozo {
             eq_asked: None,
             app_frames: Frames::default(),
             app_reads: Vec::new(),
+            le: false,
+            settle: None,
+            probe: None,
         }
     }
 
@@ -438,7 +487,14 @@ impl Tozo {
     /// A round of reads ended with no answer: the next after a pause, or
     /// none
     fn round_end(&mut self, now: Instant) {
-        if self.answered || self.gave_up || self.wake.is_some() || self.waiting.is_some() || !self.queue.is_empty() {
+        // Over LE the first mode read decides alone
+        if self.le
+            || self.answered
+            || self.gave_up
+            || self.wake.is_some()
+            || self.waiting.is_some()
+            || !self.queue.is_empty()
+        {
             return;
         }
         match SETTLE_AGAIN.get(self.rounds) {
@@ -549,6 +605,25 @@ impl Tozo {
     }
 
     fn reply(&mut self, r: Reply, now: Instant, out: &mut Out) {
+        // Over LE, until the first mode read is answered: nothing but its
+        // answer counts, and only as TOZO's earbuds give it
+        if self.probe.is_some() {
+            if r.op != READ || r.id != NOISE_MODE {
+                return;
+            }
+            self.probe = None;
+            match r.payload[..] {
+                [value] if PROBE_VALUES.contains(&value) => {
+                    tracing::info!("{NAME}: the earbuds answer over LE");
+                    self.queue.extend([NOISE_CANCELLING, TRANSPARENCY, ADAPTIVE, EQ]);
+                }
+                _ => {
+                    tracing::info!("{NAME}: an answer to the mode read over LE not known, giving up here");
+                    self.gave_up = true;
+                    return;
+                }
+            }
+        }
         if r.op == NOTICE {
             // About the noise mode: read once it settled, unless a read is due
             if NOISE_NOTICES.contains(&r.id) && self.mode_known && self.notice_read.is_none() {
@@ -641,15 +716,31 @@ impl Protocol for Tozo {
         NAME
     }
 
+    fn opened(&mut self, place: &Place) {
+        self.le = matches!(place, Place::Gatt(_));
+    }
+
     fn start(&mut self, out: &mut Out) {
+        if self.le {
+            // Nothing is sent before the burst of state is over
+            self.settle = Some(Instant::now() + LE_SETTLE);
+            return;
+        }
         self.queue_reads();
         self.pump(Instant::now(), out);
     }
 
     fn received(&mut self, data: &[u8], out: &mut Out) {
+        if self.settle.is_some() {
+            return;
+        }
         let now = Instant::now();
         for r in self.frames.feed(data) {
             self.reply(r, now, out);
+        }
+        if self.le {
+            // A whole notification: what is left of it is no frame
+            self.frames.buf.clear();
         }
     }
 
@@ -677,6 +768,8 @@ impl Protocol for Tozo {
             self.asked.and_then(|a| a.at),
             self.eq_asked.as_ref().and_then(|a| a.at),
             self.notice_read,
+            self.settle,
+            self.probe,
         ]
         .into_iter()
         .flatten()
@@ -688,6 +781,18 @@ impl Protocol for Tozo {
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
+        if self.settle.is_some_and(|t| t <= now) {
+            // The burst is over: the mode read alone, a read that changes
+            // nothing
+            self.settle = None;
+            self.probe = Some(now + PROBE_TIMEOUT);
+            out.send(read(NOISE_MODE));
+        }
+        if self.probe.is_some_and(|t| t <= now) {
+            tracing::info!("{NAME}: no answer to the mode read over LE, giving up here");
+            self.probe = None;
+            self.gave_up = true;
+        }
         if let Some((id, _)) = self.waiting.filter(|w| w.1 <= now) {
             self.waiting = None;
             if id == EQ && self.eq_asked.as_ref().is_some_and(|a| a.at.is_none()) {
@@ -1472,5 +1577,149 @@ mod tests {
         t.observe(&hex("10 0B 01 00 00"), true, &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().gains[0], -5);
         assert!(sent(&mut out).is_empty());
+    }
+
+    /// A run over LE up to the probe's mode read: the burst after the
+    /// subscription passed over
+    fn le_probe() -> (Tozo, Out, Instant) {
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        t.opened(&Place::Gatt(LE_PLACE));
+        let begin = Instant::now();
+        t.start(&mut out);
+        // Nothing sent while the earbuds send their state
+        assert!(sent(&mut out).is_empty());
+        for burst in ["00 30 01 01 01", "00 02 02 64 64 C8", "20 0D 02 01 03 04", "00 30 01 01 01"] {
+            t.received(&hex(burst), &mut out);
+        }
+        assert_eq!(out.status, ipc::BudsStatus::default());
+        let due = t.deadline().unwrap();
+        assert!(due >= begin + LE_SETTLE);
+        t.timer(due, &mut out);
+        assert_eq!(sent(&mut out), [read(NOISE_MODE)]);
+        (t, out, due)
+    }
+
+    #[test]
+    fn over_le_the_mode_read_alone_first() {
+        use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
+        let (mut t, mut out, at) = le_probe();
+        assert_eq!(t.deadline(), Some(at + PROBE_TIMEOUT));
+        // Other frames do not count, and nothing else is sent meanwhile
+        t.received(&hex("20 0D 02 01 01 02"), &mut out);
+        t.received(&hex("00 02 02 64 64 C8"), &mut out);
+        assert!(sent(&mut out).is_empty());
+        // The answer, then the other reads one after the other, each a
+        // notification of its own
+        t.received(&hex("00 30 01 06 06"), &mut out);
+        assert_eq!(out.status.noise, Some(Adaptive));
+        assert_eq!(sent(&mut out), [read(NOISE_CANCELLING)]);
+        for (answer, next) in [
+            ("00 04 01 00 00", Some(TRANSPARENCY)),
+            ("00 05 01 00 00", Some(ADAPTIVE)),
+            ("00 11 01 01 01", Some(EQ)),
+            ("00 0B 01 FF FF", None),
+        ] {
+            t.received(&hex(answer), &mut out);
+            assert_eq!(sent(&mut out), next.map(read).into_iter().collect::<Vec<_>>());
+        }
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
+        assert!(!t.wrong_place());
+        // A mode written and read back, as over RFCOMM
+        t.set_noise(Anc, &mut out);
+        assert_eq!(sent(&mut out), [hex("10 04 01 01 01")]);
+        t.received(&hex("10 04 01 00 00"), &mut out);
+        t.timer(t.deadline().unwrap(), &mut out);
+        assert_eq!(sent(&mut out), [read(NOISE_MODE)]);
+        t.received(&hex("00 30 01 01 01"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert!(t.asked.is_none());
+    }
+
+    #[test]
+    fn over_le_earbuds_without_noise_control_are_tozo_s() {
+        let (mut t, mut out, _) = le_probe();
+        t.received(&hex("00 30 01 FF FF"), &mut out);
+        assert!(!t.wrong_place());
+        assert_eq!(sent(&mut out), [read(NOISE_CANCELLING)]);
+        assert_eq!(out.status.noise, None);
+    }
+
+    #[test]
+    fn over_le_no_answer_or_another_gives_the_place_up() {
+        // No answer in time: nothing more sent
+        let (mut t, mut out, at) = le_probe();
+        t.timer(at + PROBE_TIMEOUT, &mut out);
+        assert!(t.wrong_place());
+        assert!(sent(&mut out).is_empty());
+        let (reads, _) = run_out(&mut t, &mut out, at + PROBE_TIMEOUT);
+        assert!(reads.is_empty());
+        // A mode value not known, a longer answer
+        for answer in ["00 30 01 05 05", "00 30 02 01 01 02"] {
+            let (mut t, mut out, _) = le_probe();
+            t.received(&hex(answer), &mut out);
+            assert!(t.wrong_place(), "{answer}");
+            assert!(sent(&mut out).is_empty());
+            assert_eq!(out.status.noise, None);
+        }
+    }
+
+    #[test]
+    fn over_le_a_notification_is_whole() {
+        let (mut t, mut out, _) = le_probe();
+        // Cut short (a small MTU): its rest is dropped, the next is read
+        t.received(&hex("00 30 01"), &mut out);
+        t.received(&hex("00 30 01 02 02"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        // Two frames in one notification
+        sent(&mut out);
+        t.received(&hex("20 0D 02 01 03 04 00 04 01 00 00"), &mut out);
+        assert_eq!(sent(&mut out), [read(TRANSPARENCY)]);
+    }
+
+    #[test]
+    fn frames_fit_the_le_link() {
+        // Reads and mode writes fit the smallest ATT MTU (23); the
+        // equalizer's write needs the larger one BTstack exchanges first
+        let (mut t, mut out) = eq_run(&[0; 10]);
+        for mode in [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency, NoiseMode::Adaptive] {
+            assert!(write(mode).unwrap().len() <= 20);
+        }
+        assert!([NOISE_MODE, NOISE_CANCELLING, TRANSPARENCY, ADAPTIVE, EQ].iter().all(|&id| read(id).len() <= 20));
+        t.set_eq_gains(&[0; 10], &mut out);
+        assert_eq!(sent(&mut out)[0].len(), 25);
+    }
+
+    #[test]
+    fn never_writes_what_drops_the_link_or_changes_more_than_asked() {
+        // Multipoint and LDAC (some earbuds drop their LE link after them),
+        // power off, the equalizer's reset, the mode kept across power off,
+        // the setting nobody knows
+        const NEVER: [u8; 6] = [0x25, 0x29, 0x10, 0x0C, 0x12, 0x22];
+        let mut frames = Vec::new();
+        for le in [false, true] {
+            let (mut t, mut out) = eq_run(&[0; 10]);
+            if le {
+                t.opened(&Place::Gatt(LE_PLACE));
+            }
+            for mode in [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency, NoiseMode::Adaptive] {
+                t.set_noise(mode, &mut out);
+                frames.extend(sent(&mut out));
+            }
+            t.set_eq_gains(&[10; 10], &mut out);
+            t.set_eq_preset(0, &mut out);
+            t.set_multipoint(true, &mut out);
+            t.set_multipoint(false, &mut out);
+            frames.extend(sent(&mut out));
+            frames.extend(run_out(&mut t, &mut out, Instant::now()).0);
+        }
+        assert!(!frames.is_empty());
+        for f in &frames {
+            assert!(!NEVER.contains(&f[1]), "{f:02X?}");
+            // The equalizer is written live only, never saved
+            if f[..2] == [WRITE, EQ] {
+                assert_eq!(f[f.len() - 2], EQ_LIVE);
+            }
+        }
     }
 }

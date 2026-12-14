@@ -75,9 +75,12 @@
 //! While another app controls the headphones, the settings show from their
 //! state answers and events ([`Protocol::observe`]).
 //!
-//! UGREEN's company id in a Device ID record is assumed, not seen. Not tried
-//! with real headphones yet: used only in developer mode
-//! ([`super::Vendor::untested`]).
+//! UGREEN's company id in a Device ID record is assumed, not seen; the
+//! headphones seen give their chip maker's (Jieli's). Headphones that name no
+//! maker and look like Jieli's get a probe ([`super::probe`]): the state read
+//! alone, once, taken only as an answer with a status of 01, at least 19
+//! bytes and the answers' checksum. Not tried with real headphones yet: used
+//! only in developer mode ([`super::Vendor::untested`]).
 
 use std::time::{Duration, Instant};
 
@@ -845,7 +848,17 @@ struct Noise {
     own: Vec<[u8; 6]>,
     /// The device dual device connection off names, for the write pending
     drop: Option<Device>,
+    /// Only the state read tells whether the headphones are UGREEN's
+    /// ([`Protocol::probe`]): sent once, and nothing else is taken or sent
+    /// unless its answer has UGREEN's shape ([`PROBE_STATE_MIN`])
+    probing: bool,
+    /// While probing: the state answer had it
+    identified: bool,
 }
+
+/// The shortest state answer taken by a probe: the models seen send 19, 22
+/// or 30 bytes
+const PROBE_STATE_MIN: usize = 19;
 
 impl Noise {
     fn request(&mut self, pending: Pending, out: &mut Out) {
@@ -1024,7 +1037,7 @@ impl Noise {
         self.pending = None;
         self.until = None;
         self.tries = 0;
-        match SETTLE_AGAIN.get(self.rounds) {
+        match SETTLE_AGAIN.get(self.rounds).filter(|_| !self.probing) {
             // A read only, never a write
             Some(&pause) => {
                 self.rounds += 1;
@@ -1112,6 +1125,25 @@ impl Noise {
         }
     }
 
+    /// A frame while probing: only an answer to the state read in UGREEN's
+    /// shape (a status of 01, at least [`PROBE_STATE_MIN`] bytes, the
+    /// answers' checksum) makes the headphones UGREEN's; any other answer to
+    /// it gives up on this place, and nothing else is taken
+    fn probed(&mut self, f: Frame, out: &mut Out) {
+        let Frame::Answer { command: STATE_READ, status, data } = f else { return };
+        if status == 0x01 && data.len() >= PROBE_STATE_MIN {
+            tracing::info!("UGREEN: state answer of {} bytes", data.len());
+            self.identified = true;
+            self.answered = true;
+            self.frame_in(Frame::Answer { command: STATE_READ, status, data }, out);
+        } else {
+            tracing::info!("UGREEN: the state read answered with status {status} and {} bytes", data.len());
+            self.pending = None;
+            self.until = None;
+            self.wrong_place = true;
+        }
+    }
+
     fn frame_in(&mut self, f: Frame, out: &mut Out) {
         match f {
             Frame::Answer { command: DEVICES, status, data } => self.device(status, &data, out),
@@ -1173,11 +1205,24 @@ impl Protocol for Noise {
 
     fn received(&mut self, data: &[u8], out: &mut Out) {
         for f in self.frames.feed(data) {
+            if self.probing && !self.identified {
+                self.probed(f, out);
+                continue;
+            }
             if matches!(f, Frame::Answer { .. }) {
                 self.answered = true;
             }
             self.frame_in(f, out);
         }
+    }
+
+    /// The state read alone, once (2 s)
+    fn probe(&mut self) {
+        self.probing = true;
+    }
+
+    fn identified(&self) -> bool {
+        self.identified
     }
 
     fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
@@ -1210,8 +1255,11 @@ impl Protocol for Noise {
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
         if self.until.is_some_and(|t| t <= now) {
+            let probe_only = self.probing && !self.identified;
             match self.pending {
-                Some(Pending::State) if self.tries < READ_TRIES => self.request_at(Pending::State, now, out),
+                Some(Pending::State) if self.tries < READ_TRIES && !probe_only => {
+                    self.request_at(Pending::State, now, out)
+                }
                 Some(Pending::State) if !self.ready => self.not_read(now, out),
                 Some(Pending::State) => {
                     tracing::info!("UGREEN: no answer to the state read");
@@ -2290,5 +2338,63 @@ mod tests {
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(6));
         assert_eq!(out.status.multipoint, Some(true));
         assert!(out.take_sent().is_empty());
+    }
+
+    /// An answer with the answers' checksum
+    fn answer_frame(command: u8, status: u8, data: &[u8]) -> Vec<u8> {
+        let mut f = vec![0xDD, 0xEE, 0xFF, command, status, data.len() as u8];
+        f.extend(data);
+        let crc = answer_crc(&f[3..]);
+        f.extend(crc.to_le_bytes());
+        f
+    }
+
+    fn probing() -> (Noise, Out) {
+        let mut n = Noise::default();
+        n.probe();
+        let mut out = Out::default();
+        n.start(&mut out);
+        assert_eq!(out.take_sent(), [hex("AA BB CC 04 01 00 31 91")]);
+        (n, out)
+    }
+
+    #[test]
+    fn a_probe_takes_only_a_whole_state_answer() {
+        // The T6s' state answer (22 bytes, captured)
+        let (mut n, mut out) = probing();
+        n.received(
+            &hex("DD EE FF 04 01 16 64 0A 1E A0 00 00 00 00 01 05 06 08 01 04 07 08 01 00 00 06 00 00 60 FE"),
+            &mut out,
+        );
+        assert!(n.identified() && !n.wrong_place());
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert!(!out.status.noise_modes.is_empty());
+        // Too short, refused, busy, another command: given up
+        for answer in [
+            answer_frame(STATE_READ, 0x01, &[0x64, 0x64, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00]),
+            answer_frame(STATE_READ, 0x00, &[0; 22]),
+            answer_frame(STATE_READ, 0x02, &[0; 22]),
+        ] {
+            let (mut n, mut out) = probing();
+            n.received(&answer, &mut out);
+            assert!(n.wrong_place() && !n.identified(), "{answer:02X?}");
+            assert!(out.take_sent().is_empty());
+            assert!(out.status.noise_modes.is_empty());
+        }
+        // An event, a wrong checksum, another maker's frame: nothing taken
+        let (mut n, mut out) = probing();
+        n.received(&hex("85 86 87 02 02 A1"), &mut out);
+        let mut bad = answer_frame(STATE_READ, 0x01, &[0; 22]);
+        *bad.last_mut().unwrap() ^= 0xFF;
+        n.received(&bad, &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 09 00 53"), &mut out);
+        assert!(!n.identified() && !n.wrong_place());
+        assert_eq!(out.status, BudsStatus::default());
+        // No answer: once only, then given up
+        let t = n.deadline().unwrap();
+        n.timer(t, &mut out);
+        assert!(out.take_sent().is_empty());
+        assert!(n.wrong_place());
+        assert_eq!(n.deadline(), None);
     }
 }

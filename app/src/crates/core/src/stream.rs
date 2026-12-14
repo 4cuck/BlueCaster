@@ -517,6 +517,11 @@ pub struct KnownCodecs {
     /// one of [`vendor::VENDORS`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
+    /// The vendor ([`vendor::Vendor::id`]) whose probe these earbuds
+    /// answered as theirs ([`vendor::probe`]): tried first, as claimed, on
+    /// the next connections
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probed: Option<String>,
     /// Codec keys it does not list but streams with: one asked for anyway
     /// that played for a while ([`ASSUMED_AFTER`]), or one the user marked
     /// on its card. Each connection takes those it does not list then as
@@ -582,6 +587,7 @@ impl KnownCodecs {
             hi_res_asked: false,
             le_audio_asked: false,
             vendor: None,
+            probed: None,
             assumed: Vec::new(),
             switch_asked: Vec::new(),
         }
@@ -1580,9 +1586,10 @@ fn vendor_told(
     // Earbuds whose Device ID names their chip's maker (vivo TWS 5 Pro:
     // Bestechnic, issue #814) are theirs by their own service, for the
     // vendors that say so (Vendor::service_over_device_id)
-    let claim = v.claim(d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id));
+    let claim = v.claim_at(req.device, d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id));
     match d {
         _ if !claim.theirs() && !log_others => {}
+        _ if claim == vendor::Claim::AddressBlock => tracing::info!("{}: address block theirs", v.name),
         None if claim == vendor::Claim::EarlierDeviceId => {
             tracing::info!("{}: no Device ID from the device this time, theirs by an earlier one", v.name)
         }
@@ -1620,11 +1627,47 @@ fn control_pick(
     }
     let listed = records.get(host, req.device);
     let d = listed.and_then(bt_host::device_id);
-    if v.claim(d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id)).theirs() {
+    if v.claim_at(req.device, d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id)).theirs() {
         vendor::control::Pick::Claimed
     } else {
         vendor::control::Pick::Always
     }
+}
+
+/// Earbuds no maker's Device ID or own service claims: the makers of
+/// [`vendor::probe::PROBES`] whose earbuds these may be, added to `list` to
+/// be probed in turn ([`vendor::control::Pick::Probed`]), unless their
+/// protocol is used only in developer mode and that is off. The one an
+/// earlier connection's probe found goes first, as claimed. How many were
+/// added.
+fn probe_makers(
+    inner: &Inner,
+    host: &BtHost,
+    req: &StreamRequest,
+    records: &mut Records,
+    kept: Option<&str>,
+    list: &mut Vec<(vendor::control::Pick, &'static str, &'static vendor::control::Control)>,
+) -> usize {
+    use vendor::control::Pick;
+    if list.iter().any(|&(pick, ..)| pick == Pick::Claimed) {
+        return 0;
+    }
+    let Some(records) = records.get(host, req.device) else { return 0 };
+    let found_before = inner.kept_probed(&bt_host::addr_str(&req.device));
+    let mut added = 0;
+    for id in vendor::probe::candidates(req.device, records, kept) {
+        let Some(v) = vendor::vendor(id).filter(|v| inner.developer() || !v.untested) else { continue };
+        let Some(control) = v.control.as_ref() else { continue };
+        let pick = if found_before.as_deref() == Some(id) {
+            tracing::info!("{}: an earlier connection's probe found the earbuds theirs", v.name);
+            Pick::Claimed
+        } else {
+            Pick::Probed
+        };
+        list.push((pick, v.name, control));
+        added += 1;
+    }
+    added
 }
 
 /// Whether the device lists a codec AirPods never offer (they list SBC and AAC)
@@ -2983,9 +3026,10 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     }
     // Other makers' earbuds: noise control over their own control service
     // ([`vendor::control`]), of every maker whose earbuds these may be: those
-    // their Device ID or own service tells first, then those developer
-    // mode's Always names, each tried until one answers. Makers not tried
-    // with real earbuds: developer mode only.
+    // their Device ID or own service tells first, then, when none does, those
+    // a probe may tell (vendor::probe), then those developer mode's Always
+    // names, each tried until one answers. Makers not tried with real
+    // earbuds: developer mode only.
     let makers = if airpods || stopped() {
         None
     } else {
@@ -3005,10 +3049,14 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 list.push((control_pick(&host, &req, &mut records, kept.as_deref(), v), v.name, control));
             }
         }
-        let makers = vendor::control::Makers::new(list);
+        let probed = probe_makers(inner, &host, &req, &mut records, kept.as_deref(), &mut list);
+        let found_by = inner.clone();
+        let device = addr.clone();
+        let makers =
+            vendor::control::Makers::new(list).map(|m| m.on_found(move |name| found_by.record_probed(&device, name)));
         match &makers {
-            Some(m) if m.names().len() > 1 => {
-                tracing::info!("earbuds control: makers tried in turn: {}", m.names().join(", "))
+            Some(m) if m.names().len() > 1 || probed > 0 => {
+                tracing::info!("earbuds control: makers tried in turn: {} ({probed} by a probe)", m.names().join(", "))
             }
             None if asked > 0 => {
                 tracing::info!("earbuds control: not the earbuds of any of {asked} makers with noise control")
@@ -4110,6 +4158,18 @@ mod tests {
         assert!(asks(&request(false), ad, &remote).aptxad_source_timed);
         // Its own: not another codec's
         assert!(!asks(&request(true), CodecKind::Aac, &remote).aptxad_source_timed);
+    }
+
+    #[test]
+    fn the_maker_a_probe_found_is_kept_with_the_codecs() {
+        let found = KnownCodecs { probed: Some(vendor::SOUNDPEATS.into()), ..KnownCodecs::default() };
+        let json = serde_json::to_string(&found).unwrap();
+        assert!(json.contains(r#""probed":"soundpeats""#), "{json}");
+        assert_eq!(serde_json::from_str::<KnownCodecs>(&json).unwrap(), found);
+        // Not written when none was found; older records read as none
+        assert!(!serde_json::to_string(&KnownCodecs::default()).unwrap().contains("probed"));
+        let old: KnownCodecs = serde_json::from_str(r#"{"keys":["sbc"],"vendor":"huawei"}"#).unwrap();
+        assert_eq!(old.probed, None);
     }
 
     #[test]

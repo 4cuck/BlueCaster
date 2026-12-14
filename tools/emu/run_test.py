@@ -327,6 +327,8 @@ OPPO_SINK = ['--codecs', 'sbc', 'aac', 'lhdcv5', '--log-level', 'INFO', '--name'
 OTHER_NAME = ['--name', 'Other Buds']
 # Another maker's Device ID (Qualcomm's company id): the vendor's name alone never counts
 OTHER_VENDOR = ['--device-id', '1:000A:0001']
+# Earbuds in one of TOZO's registered address blocks (94:4B:F8)
+TOZO_ADDRESS = '94:4B:F8:00:00:02'
 VIVO_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'vivo TWS 5 Pro']
 VIVO_NAME = ['--device-name', 'vivo TWS 5 Pro']
 SONY_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'WH-1000XM5']
@@ -884,7 +886,7 @@ LOG_CHECKS = {
                                          ('bluecaster.log', 'Soundcore: LDAC set on', 1),
                                          ('bluecaster.log', SOUNDCORE_HINT, False)],
     'soundcore-ldac-state': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', 'Soundcore control: 017f', False),
-                                               ('bluecaster.log', 'Soundcore: LDAC is off (state of 82 bytes)', 1)],
+                                               ('bluecaster.log', 'Soundcore: LDAC is off (state of 83 bytes)', 1)],
     'soundcore-ldac-unread': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
                                                 ('bluecaster.log', 'Soundcore: LDAC taken as off', 1)],
     'soundcore-ldac-no-device-id': SOUNDCORE_CLEAN + [
@@ -925,7 +927,11 @@ LOG_CHECKS = {
     'earfun-no-ldac': [('sink.log', EARFUN_LDAC, 1), ('sink.log', EARFUN_APTX, 1), ('bluecaster.log', EARFUN_HINT, True)],
     'earfun-already-set': [('sink.log', 'EarFun control: 000A/032F', 1), ('sink.log', 'EarFun control: 000A/032E', False),
                            ('bluecaster.log', EARFUN_HINT, True)],
-    'earfun-other-vendor': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, False)],
+    # The codec switch leaves them alone; noise control's probe (Qualcomm's
+    # Device ID names no maker) sends the firmware read and nothing else
+    'earfun-other-vendor': [('sink.log', 'EarFun control: 000A/032', False),
+                            ('sink.log', 'EarFun control: 000A/031', False),
+                            ('sink.log', 'EarFun control: 000A/0309', True), ('bluecaster.log', EARFUN_HINT, False)],
     'earfun-developer-off': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, True),
                              ('bluecaster.log', 'EarFun: its protocol is used only in developer mode', 1)],
     'earfun-always-not-earfun': [('sink.log', 'Huawei control: ', True),
@@ -2113,6 +2119,22 @@ LINK_CASES = {
                            r'Sony: control channel open for noise control', True),
         ('sink.log', r'Sony control: noise control 0101000000', True),
     ]),
+    # EarFun earbuds with Qualcomm's Device ID (no maker named), developer
+    # mode on, every maker on Auto: probed, SoundPEATS first, whose firmware
+    # read alone gets EarFun's model code and hands over; EarFun takes it
+    # and its noise control works. Nothing of SoundPEATS' but that read.
+    'earfun-probe': (EARFUN_SINK + ['--earfun', 'aptx', '--earfun-nc', '--device-id', '1:000A:FFFF'],
+                     ['--duration', '20', '--ipc'], [
+        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop \(3 by a probe\)', True),
+        ('bluecaster.log', r'SoundPEATS: model code TW600-3091 is EarFun.s, nothing written.*'
+                           r'SoundPEATS: no answer of theirs to the probe, trying EarFun instead', True),
+        ('bluecaster.log', r'EarFun: the earbuds answered its probe as theirs', True),
+        ('bluecaster.log', r'EarFun: kept as the earbuds. maker', True),
+        ('bluecaster.log', r'Moondrop: control channel open', False),
+        ('sink.log', r'EarFun control: 000A/0309', True),
+        ('sink.log', r'EarFun control: 000A/031[01]', False),
+        ('sink.log', r'EarFun control: ambient setting 01', True),
+    ]),
     # Two makers on developer mode's Always, earbuds of neither: the first
     # finds no service of its own and hands over to the next, which ends
     # the same way; each tried once, and control ends with its reason
@@ -2122,7 +2144,37 @@ LINK_CASES = {
                            r'Pixel Buds: noise control ended \(no control service of theirs on the earbuds\)', True),
         ('bluecaster.log', r'trying Sony instead|Pixel Buds: [^\n]*trying', False),
     ]),
+    # TOZO earbuds (issue #867, developer mode): found on Auto by TOZO's
+    # address block; noise control over LE (GATT service B610) beside the
+    # A2DP stream, the earbuds' burst after the subscription passed over and
+    # the mode read alone first; a mode asked for over the IPC is confirmed
+    # by a read-back; the LE link closes at the stream's end. No address in
+    # the vendor's lines; never a multipoint or LDAC write.
+    'tozo-le': (['--tozo', '--dual-mode', '--sink-address', TOZO_ADDRESS, '--codecs', 'sbc', '--log-level', 'INFO'],
+                ['--duration', '18', '--ipc'], [
+        ('bluecaster.log', r'TOZO: address block theirs', True),
+        ('bluecaster.log', r'TOZO: control channel open for noise control \(Gatt\(LE service B610\)\).*'
+                           r'TOZO: the earbuds answer over LE', True),
+        ('bluecaster.log', r'earbuds control: LE link closed.*'
+                           r'TOZO: noise control ended \(the stream ended', True),
+        ('bluecaster.log', r'(TOZO|earbuds control)[^\n]*' + TOZO_ADDRESS, False),
+        ('sink.log', r'TOZO LE: answers subscribed(?:(?!TOZO control:).)*TOZO control: read 30', True),
+        ('sink.log', r'TOZO control: write 04 01.*TOZO control: noise mode 1.*TOZO control: read 30', True),
+        ('sink.log', r'TOZO LE: disconnected', True),
+        ('sink.log', r'TOZO control: (write 25|write 29|broken frame|op )', False),
+    ]),
+    # TOZO on developer mode's Always, earbuds of another maker that offer
+    # nothing of TOZO's over LE: the LE place is given up, the LE link
+    # closed, and TOZO hands over with nothing written
+    'tozo-le-absent': (['--dual-mode', '--codecs', 'sbc', '--log-level', 'INFO'] + OTHER_VENDOR, ['--duration', '14'], [
+        ('bluecaster.log', r'TOZO: its protocol whatever the Device ID', True),
+        ('bluecaster.log', r'earbuds control: (no LE service B610 over LE|no LE link to the earbuds \()', True),
+        ('bluecaster.log', r'TOZO: noise control ended \(no control service of theirs on the earbuds\)', True),
+        ('bluecaster.log', r'TOZO: control channel open', False),
+    ]),
 }
+# Link cases whose sink has another address than SINK_ADDRESS
+LINK_ADDRESSES = {'tozo-le': TOZO_ADDRESS}
 # Dual-mode pairing cases (issue #86): sink options, BlueCaster runs ('le' or
 # 'classic'), whether the last LE pairing leaves a link key, and patterns
 # counted in bluecaster-<n>-<run>.log (n from 1) / sink.log
@@ -2595,8 +2647,8 @@ def logged(instance_log, pattern, timeout):
 
 
 def noise_client(instance, log):
-    """The 'sony-noise' case's client: BlueCaster's own noise control of
-    Sony headphones, asked for noise cancelling"""
+    """The 'sony-noise' and 'earfun-probe' cases' client: BlueCaster's own
+    noise control of the headphones, asked for noise cancelling"""
     failures = []
     bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
     c = IpcClient(instance, 'emu-noise/1', log)
@@ -2649,6 +2701,25 @@ def other_app_client(instance, log):
     return failures
 
 
+def tozo_client(instance, log):
+    """The 'tozo-le' case's client: TOZO earbuds' noise control over LE,
+    asked for noise cancelling, shown once read back"""
+    failures = []
+    bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
+    c = IpcClient(instance, 'emu-tozo/1', log)
+    try:
+        if not logged(bc_log, r'Buds: .*noise control Off of Off/NoiseCancellation/Transparency/Adaptive', 40):
+            return ['no noise control offered']
+        _, error = c.request('stream.set_noise_control', {'mode': 'noise_cancellation'})
+        if error:
+            failures.append(f'stream.set_noise_control: {error}')
+        if not logged(bc_log, r'Buds: .*noise control NoiseCancellation of ', 10):
+            failures.append('noise cancelling never shown')
+    finally:
+        c.close()
+    return failures
+
+
 def eq_client(instance, log):
     """The 'sony-eq' case's client: the equalizer's preset and custom bands,
     and multipoint, set over the IPC and confirmed by the headphones"""
@@ -2676,9 +2747,13 @@ def eq_client(instance, log):
 
 
 LINK_CLIENTS = {'rfcomm': rfcomm_client, 'avrcp-keys': buttons_client, 'sony-noise': noise_client,
-                'sony-noise-other-app': other_app_client, 'sony-eq': eq_client}
+                'sony-noise-other-app': other_app_client, 'sony-eq': eq_client, 'earfun-probe': noise_client}
+LINK_CLIENTS['tozo-le'] = tozo_client
 # The settings.json a link case starts with
-LINK_SETTINGS = {case: {'debug_mode': True} for case in ('sony-noise', 'sony-noise-other-app', 'sony-eq')}
+LINK_SETTINGS = {case: {'debug_mode': True}
+                 for case in ('sony-noise', 'sony-noise-other-app', 'sony-eq', 'earfun-probe')}
+LINK_SETTINGS['tozo-le'] = {'debug_mode': True}
+LINK_SETTINGS['tozo-le-absent'] = {'debug_mode': True, 'dev_vendors': {'tozo': {'mode': 'always'}}}
 LINK_SETTINGS['noise-always-falls-through'] = {
     'debug_mode': True, 'dev_vendors': {'sony': {'mode': 'always'}, 'google': {'mode': 'always'}}}
 
@@ -2707,7 +2782,7 @@ def run_link_case(args, case, port):
                 json.dump(LINK_SETTINGS[case], f)
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             proc = subprocess.Popen(
-                [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS]
+                [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', LINK_ADDRESSES.get(case, SINK_ADDRESS)]
                 + ([] if '-c' in bluecaster_args else ['-c', 'sbc'])
                 + ['--test-tone', '--hci-capture-keep', 'audio', '--hci-capture', os.path.join(out, 'bluecaster.pklg')] + bluecaster_args,
                 stdout=log, stderr=subprocess.STDOUT, env=env)

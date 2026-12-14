@@ -9394,6 +9394,7 @@ mod tests {
                 hi_res_asked: false,
                 le_audio_asked: false,
                 vendor: None,
+                probed: None,
                 assumed: Vec::new(),
                 switch_asked: Vec::new(),
             },

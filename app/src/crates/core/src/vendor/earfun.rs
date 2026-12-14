@@ -30,11 +30,19 @@
 //! write (below). The LE Audio switch is never written.
 //!
 //! EarFun's company id in a Device ID record is assumed, not seen: their
-//! record may name the chip's maker instead, and then only developer mode's
-//! "Always" uses the protocol. As the serial port service is common, nothing
-//! is written to a device that does not answer the read in EarFun's format.
+//! record may name the chip's maker instead. Then developer mode's "Always"
+//! uses the protocol, and earbuds that name no maker get a probe
+//! ([`super::probe`]): the firmware read (0x0309) alone, once, taken only
+//! when its model code is one of EarFun's Qualcomm models (TW600, TW700,
+//! TW800 and others); EarFun's own frame is never tried then. As the serial
+//! port service is common, nothing is written to a device that does not
+//! answer the read in EarFun's format.
 //!
-//! Noise control ([`CONTROL`]) uses two settings on the same service. The
+//! Noise control ([`CONTROL`]) reads the firmware string first: SoundPEATS'
+//! earbuds answer that read in the same shape, and EarFun's other reads are
+//! other settings of theirs, so a string with another maker's model code
+//! (SoundPEATS' `S<n>`, or any code not of EarFun's form) ends it there. It
+//! uses two settings on the same service. The
 //! ambient sound setting (read 0x0315, written 0x0314): 00 off, 01 noise
 //! cancelling, 02 transparency. The noise cancelling mode (read 0x033B,
 //! written 0x033A): 02 strong, 03 balanced, 01 wind, and two adaptive ones,
@@ -662,6 +670,52 @@ fn firmware_model(p: &Packet) -> Option<String> {
     if refused { None } else { model_code(&p.payload) }
 }
 
+/// The model codes of EarFun's earbuds on Qualcomm's chip, as their firmware
+/// string starts (followed by `-`, `_` or nothing)
+const QUALCOMM_CODES: [&str; 12] = [
+    "TW600",
+    "TW700AI",
+    "TW700",
+    "TW800",
+    "TW500_3072",
+    "TW500",
+    "TW400",
+    "TWA01",
+    "TW201",
+    "ATVEL_TW201",
+    "TW101S",
+    "HP1000",
+];
+
+/// What an answer to the firmware read says of the earbuds' maker
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Firmware {
+    /// A string of the shape `<model>_<yyyymmdd>_v<x.y.z>` with one of
+    /// [`QUALCOMM_CODES`]
+    Known,
+    /// That shape, with another code of EarFun's form (`TW...`)
+    EarFunsForm,
+    /// That shape, with a code that is not EarFun's (SoundPEATS' earbuds
+    /// answer the same read in the same shape)
+    Another,
+    /// Refused, or a string not of that shape
+    NoCode,
+}
+
+fn firmware_of(p: &Packet) -> Firmware {
+    let refused = p.command & ANSWER != 0 && p.payload.first().is_some_and(|&s| s != 0x00);
+    let text = p.payload.strip_prefix(&[0x00]).unwrap_or(&p.payload);
+    let Some(code) = super::soundpeats::model_code(text).filter(|_| !refused) else { return Firmware::NoCode };
+    let known = QUALCOMM_CODES
+        .iter()
+        .any(|k| code.strip_prefix(k).is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '_'])));
+    match super::soundpeats::maker_of(code) {
+        _ if known => Firmware::Known,
+        super::soundpeats::Maker::EarFun => Firmware::EarFunsForm,
+        _ => Firmware::Another,
+    }
+}
+
 /// A band write waiting for its acknowledgements
 struct EqWrite {
     gains: Gains,
@@ -735,6 +789,12 @@ struct Noise {
     own_frame: bool,
     /// Reads of the settings made, for multipoint's ([`MULTIPOINT_EVERY`])
     refreshes: u8,
+    /// Only the firmware read tells whether the earbuds are EarFun's
+    /// ([`Protocol::probe`]): sent alone and once, and nothing else is
+    /// sent unless it names a model of [`QUALCOMM_CODES`]
+    probing: bool,
+    /// While probing: the firmware string named one
+    identified: bool,
 }
 
 impl Noise {
@@ -750,6 +810,7 @@ impl Noise {
     /// on to the next place.
     fn settle(&mut self, now: Instant) {
         if self.ambient_answered
+            || (self.probing && !self.identified)
             || self.wrong_place
             || self.watching
             || self.wake.is_some()
@@ -782,17 +843,30 @@ impl Noise {
         }
     }
 
+    /// Not EarFun's earbuds, or no answer to the probe: nothing more is sent
+    /// on this channel, and the session moves on to the next place
+    fn give_up(&mut self, why: &str) {
+        tracing::info!("EarFun: {why}, no noise control here");
+        self.wrong_place = true;
+        self.reads.clear();
+        self.pending = None;
+        self.wake = None;
+        self.read_back = None;
+        self.backs = None;
+        self.refresh = None;
+    }
+
     /// The reads of what is not known yet, after a pause
     fn read_again(&mut self) {
+        if !self.own_frame && !self.firmware {
+            self.queue(FIRMWARE_READ);
+        }
         self.read_all();
         if self.own_frame {
             return;
         }
         if self.multipoint.is_none() {
             self.queue(MULTIPOINT_READ);
-        }
-        if !self.firmware {
-            self.queue(FIRMWARE_READ);
         }
     }
 
@@ -1044,6 +1118,18 @@ impl Noise {
         }
         if command == FIRMWARE_READ {
             self.firmware = true;
+            match firmware_of(p) {
+                Firmware::Known => {}
+                Firmware::Another => return self.give_up("the firmware string names another maker's earbuds"),
+                _ if self.probing => return self.give_up("the firmware string names no model of EarFun's"),
+                _ => {}
+            }
+            if self.probing && !self.identified {
+                self.identified = true;
+                self.read_all();
+                self.queue(MULTIPOINT_READ);
+                self.refresh = Some(now + REFRESH);
+            }
             let model = firmware_model(p);
             tracing::info!("EarFun: model {}", model.as_deref().unwrap_or("not known"));
             self.take_model(model.as_deref());
@@ -1114,11 +1200,16 @@ impl Protocol for Noise {
 
     fn start(&mut self, out: &mut Out) {
         let now = Instant::now();
-        self.read_all();
-        self.queue(MULTIPOINT_READ);
-        // Tells the model, and with it whether the equalizer is known
+        // The firmware string first: it tells the model (and with it whether
+        // the equalizer is known), and whose earbuds these are: SoundPEATS'
+        // answer the same read in the same shape, and EarFun's other reads
+        // are other settings of theirs
         self.queue(FIRMWARE_READ);
-        self.refresh = Some(now + REFRESH);
+        if !self.probing {
+            self.read_all();
+            self.queue(MULTIPOINT_READ);
+            self.refresh = Some(now + REFRESH);
+        }
         self.pump(now, out);
         self.show(out);
     }
@@ -1225,9 +1316,20 @@ impl Protocol for Noise {
         out.status.multipoint = self.multipoint;
     }
 
-    /// Nothing answered in EarFun's format through every pause
+    /// Nothing answered in EarFun's format through every pause, or the
+    /// firmware string named another maker's earbuds
     fn wrong_place(&self) -> bool {
         self.wrong_place && !self.watching
+    }
+
+    /// The firmware read alone, once (1.5 s); never EarFun's own frame
+    fn probe(&mut self) {
+        self.probing = true;
+        self.own_frame_allowed = false;
+    }
+
+    fn identified(&self) -> bool {
+        self.identified
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -1248,9 +1350,12 @@ impl Protocol for Noise {
         if let Some((command, at, tries)) = self.pending
             && at + READ_WAIT <= now
         {
-            if tries < READ_TRIES {
+            let probe_only = self.probing && !self.identified;
+            if tries < READ_TRIES && !probe_only {
                 out.send(read_frame(command));
                 self.pending = Some((command, now, tries + 1));
+            } else if probe_only {
+                self.give_up("no answer to the firmware read");
             } else {
                 tracing::info!("EarFun: no answer to {command:#06X}");
                 self.pending = None;
@@ -1382,6 +1487,10 @@ mod tests {
         let mut n = Noise::default();
         let mut out = Out::default();
         n.start(&mut out);
+        // The firmware string first: whose earbuds these are
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        // The Air Pro 4+'s firmware string: adaptive, no equalizer
+        n.received(&firmware("TW700_20260805_v1.3.7"), &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
         assert!(out.status.noise_modes.is_empty());
         n.received(&hex(ambient), &mut out);
@@ -1389,9 +1498,6 @@ mod tests {
         n.received(&hex(anc), &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 26")]);
         n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
-        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
-        // The Air Pro 4+'s firmware string: adaptive, no equalizer
-        n.received(&firmware("TW700_20260805_v1.3.7"), &mut out);
         assert!(out.take_sent().is_empty());
         assert_eq!(out.status.eq, None);
         (n, out)
@@ -1528,10 +1634,10 @@ mod tests {
         let mut n = Noise::default();
         let mut out = Out::default();
         n.start(&mut out);
+        n.received(&firmware("TW400_20240101_v1.0.0"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 15 00 01"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 3B 00 00"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
-        n.received(&firmware("TW400_20240101_v1.0.0"), &mut out);
         out.take_sent();
         assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
         assert_eq!(out.status.noise, Some(Anc));
@@ -1597,7 +1703,7 @@ mod tests {
         }
         let sent: Vec<_> = sent.into_iter().flat_map(|(t, s)| s.into_iter().map(move |p| (t, p))).collect();
         let round =
-            [0x15, 0x15, 0x3B, 0x3B, 0x26, 0x26, 0x09, 0x09].map(|c| hex(&format!("FF 04 00 00 00 0A 03 {c:02X}")));
+            [0x09, 0x09, 0x15, 0x15, 0x3B, 0x3B, 0x26, 0x26].map(|c| hex(&format!("FF 04 00 00 00 0A 03 {c:02X}")));
         assert_eq!(sent.len(), round.len() * (SETTLE_AGAIN.len() + 1));
         for (i, (_, p)) in sent.iter().enumerate() {
             assert_eq!(*p, round[i % round.len()], "{i}");
@@ -1633,12 +1739,12 @@ mod tests {
         out.take_sent();
         let t = n.deadline().unwrap();
         n.timer(t, &mut out);
-        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")]);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
         // Settled: answered after the pause
+        n.received(&firmware("TW800_20260101_v1.0.0"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 15 00 01"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 3B 00 02"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
-        n.received(&firmware("TW800_20260101_v1.0.0"), &mut out);
         assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
         assert_eq!(out.status.noise, Some(Anc));
         assert_eq!(out.status.multipoint, Some(false));
@@ -1651,6 +1757,9 @@ mod tests {
         let mut n = Noise::default();
         let mut out = Out::default();
         n.start(&mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        // A model code of EarFun's form, not one known
+        n.received(&firmware("TW999_20240101_v1.0.0"), &mut out);
         // The ambient and mode reads go unanswered, multipoint answers
         for _ in 0..4 {
             let t = n.deadline().unwrap();
@@ -1658,8 +1767,7 @@ mod tests {
         }
         out.take_sent();
         n.received(&hex("FF 04 00 02 00 0A 83 26 00 01"), &mut out);
-        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
-        n.received(&firmware("F3-3071_20240101_v1.0.0"), &mut out);
+        assert!(out.take_sent().is_empty());
         // After a pause: only what was not read
         let t = n.deadline().unwrap();
         n.timer(t, &mut out);
@@ -1768,10 +1876,10 @@ mod tests {
         let mut n = Noise::default();
         let mut out = Out::default();
         n.start(&mut out);
+        n.received(&firmware("TW600-3091_20250919_v0.4.1"), &mut out);
         n.received(&hex("FF 04 00 01 00 0A 83 15 01"), &mut out);
         n.received(&hex("FF 04 00 01 00 0A 83 3B 01"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 26 00 01"), &mut out);
-        n.received(&firmware("TW600-3091_20250919_v0.4.1"), &mut out);
         out.take_sent();
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.multipoint, Some(true));
@@ -1942,11 +2050,11 @@ mod tests {
         let mut n = Noise::default();
         let mut out = Out::default();
         n.start(&mut out);
+        assert_eq!(out.status.eq, None);
+        n.received(&firmware("TW600-3091_20250919_v0.4.1"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 15 00 00"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 3B 00 02"), &mut out);
         n.received(&hex("FF 04 00 02 00 0A 83 26 00 00"), &mut out);
-        assert_eq!(out.status.eq, None);
-        n.received(&firmware("TW600-3091_20250919_v0.4.1"), &mut out);
         out.take_sent();
         (n, out)
     }
@@ -2154,7 +2262,7 @@ mod tests {
         let mut other = protocol(&PLACES);
         own.start(&mut out);
         other.start(&mut out);
-        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15"), hex("FF 04 00 00 00 0A 03 15")]);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09"), hex("FF 04 00 00 00 0A 03 09")]);
     }
 
     /// Up to the first pause without any answer; the frames sent
@@ -2237,5 +2345,71 @@ mod tests {
         }
         assert!(!out.take_sent().iter().any(|s| s[0] == OWN_START));
         assert!(!n.own_probe);
+    }
+
+    #[test]
+    fn soundpeats_firmware_string_is_not_earfuns() {
+        // SoundPEATS' earbuds answer the firmware read in the same shape: no
+        // other read of EarFun's goes to them (0x0315 is a write of theirs)
+        for text in ["S27_20260811_v0.2.5", "S5_20250605_V0.4.9", "F3-3071_20240101_v1.0.0"] {
+            let mut n = Noise::default();
+            let mut out = Out::default();
+            n.start(&mut out);
+            assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+            n.received(&firmware(text), &mut out);
+            assert!(n.wrong_place(), "{text}");
+            assert!(out.take_sent().is_empty(), "{text}");
+            assert_eq!(n.deadline(), None);
+        }
+    }
+
+    /// A protocol probing: its firmware read sent, and nothing else
+    fn probing() -> (Noise, Out) {
+        let mut n = Noise { own_frame_allowed: true, ..Noise::default() };
+        n.probe();
+        let mut out = Out::default();
+        n.start(&mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        (n, out)
+    }
+
+    #[test]
+    fn a_probe_takes_only_earfuns_model_codes() {
+        for text in
+            ["TW600-3091_20250919_v0.4.1", "TW700_20260805_v1.3.7", "TW500_3072_20250101_v1.0", "HP1000_20250101_v1.0"]
+        {
+            let (mut n, mut out) = probing();
+            n.received(&firmware(text), &mut out);
+            assert!(n.identified() && !n.wrong_place(), "{text}");
+            assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 15")], "{text}");
+        }
+        // SoundPEATS', another maker's, EarFun's form but not known, no
+        // code, a refusal: given up, nothing more sent
+        for answer in [
+            firmware("S27_20260811_v0.2.5"),
+            firmware("F3-3071_20240101_v1.0.0"),
+            firmware("TW999_20240101_v1.0.0"),
+            firmware("1.2.3"),
+            hex("FF 03 00 01 00 0A 83 09 01"),
+        ] {
+            let (mut n, mut out) = probing();
+            n.received(&answer, &mut out);
+            assert!(n.wrong_place() && !n.identified(), "{answer:02X?}");
+            assert!(out.take_sent().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_probe_without_answer_sends_one_frame() {
+        let (mut n, mut out) = probing();
+        let first = n.deadline().unwrap();
+        assert_eq!(first, n.pending.unwrap().1 + READ_WAIT);
+        while let Some(t) = n.deadline() {
+            n.timer(t, &mut out);
+            assert!(t <= first);
+        }
+        // Once, and never EarFun's own frame (the address is not known then)
+        assert!(out.take_sent().is_empty());
+        assert!(n.wrong_place() && !n.identified());
     }
 }

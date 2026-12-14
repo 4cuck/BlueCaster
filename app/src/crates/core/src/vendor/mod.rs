@@ -27,6 +27,7 @@ pub mod control;
 pub mod earfun;
 pub mod edifier;
 pub mod fiio;
+pub mod gatt;
 pub mod huawei;
 pub mod jabra;
 pub mod moondrop;
@@ -34,6 +35,7 @@ pub mod nothing;
 pub mod onemore;
 pub mod oppo;
 pub mod pixelbuds;
+pub mod probe;
 pub mod qcy;
 pub mod realme;
 pub mod samsung;
@@ -387,9 +389,9 @@ pub const VENDORS: &[Vendor] = &[
         control: Some(pixelbuds::CONTROL),
         untested: true,
     },
-    // No Device ID and no service of their own known for these: only
-    // developer mode's "Always" uses them, and what the device answers
-    // decides whether it is theirs.
+    // No Device ID and no service of their own known for these: developer
+    // mode's "Always" uses them, and some are probed ([`probe`]); what the
+    // device answers decides whether it is theirs.
     // SoundPEATS: LDAC with the app's LDAC setting, over the serial port
     // service; the firmware string the earbuds report must have their shape
     Vendor {
@@ -459,7 +461,8 @@ pub const VENDORS: &[Vendor] = &[
         control: Some(onemore::CONTROL),
         untested: true,
     },
-    // TOZO: noise control over their control channel, RFCOMM channel 1
+    // TOZO: noise control over their GATT service (earbuds) or a serial
+    // port channel (headphones); found by their address blocks
     Vendor {
         id: TOZO,
         name: "TOZO",
@@ -648,10 +651,19 @@ pub enum Claim {
     /// Huawei FreeClip 2 leave their Device ID record out now and then
     /// (issue #842)
     EarlierDeviceId,
+    /// Its classic address is in a block the IEEE registered to the vendor
+    /// ([`ADDRESS_BLOCKS`]), and nothing else tells
+    AddressBlock,
     /// Neither: another maker's Device ID, or no Device ID and no service of
     /// the vendor's
     Neither,
 }
+
+/// Address blocks (the first three bytes of a public address) the IEEE
+/// registered to a vendor, by vendor id: an id the maker was given, as a
+/// Device ID, and never a name. Only for makers whose earbuds give no
+/// Device ID and list no service of their own.
+const ADDRESS_BLOCKS: &[(&str, [u8; 3])] = &[(TOZO, [0x94, 0x4B, 0xF8]), (TOZO, [0x58, 0xFC, 0xC6])];
 
 impl Claim {
     /// Whether the device is the vendor's
@@ -681,6 +693,24 @@ impl Vendor {
         }
     }
 
+    /// Whether the classic address `addr` is in one of the vendor's
+    /// registered address blocks ([`ADDRESS_BLOCKS`])
+    pub fn owns_address(&self, addr: [u8; 6]) -> bool {
+        ADDRESS_BLOCKS.iter().any(|&(id, block)| id == self.id && addr[..3] == block)
+    }
+
+    /// [`Vendor::claim`] for the device at the classic address `addr`; when
+    /// nothing of that tells (no Device ID, or a chip maker's:
+    /// [`probe::no_maker`]), [`Claim::AddressBlock`] for an address in one of
+    /// the vendor's blocks. A Device ID that names another maker wins over
+    /// the address.
+    pub fn claim_at(&self, addr: [u8; 6], d: Option<DeviceId>, lists_own_service: bool, gave_before: bool) -> Claim {
+        match self.claim(d, lists_own_service, gave_before) {
+            Claim::Neither if probe::no_maker(d) && self.owns_address(addr) => Claim::AddressBlock,
+            claim => claim,
+        }
+    }
+
     /// Whether the Device ID names another vendor that lists one of this
     /// vendor's services as its own (OPPO's service, realme's too): the
     /// device is that vendor's
@@ -694,7 +724,8 @@ impl Vendor {
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// For the earbuds whose Device ID or own service tells them
-    /// ([`Vendor::claim`])
+    /// ([`Vendor::claim`]), or, for a maker of [`probe::PROBES`], whose
+    /// answer to its probe does
     #[default]
     Auto,
     /// For any earbuds, whatever their Device ID
@@ -1074,5 +1105,38 @@ mod tests {
             assert_eq!(v.claim(Some(id(1, 0x000A)), false, false), Claim::Neither, "{}", v.id);
             assert_eq!(v.claim(None, false, false), Claim::Neither, "{}", v.id);
         }
+    }
+
+    #[test]
+    fn tozo_by_its_address_blocks() {
+        let tozo = vendor(TOZO).unwrap();
+        let chip = Some(DeviceId { source: ID_SOURCE_BLUETOOTH, vendor: 0x05D6, product: 1 });
+        // Both blocks, with or without a chip maker's Device ID
+        for addr in [[0x94, 0x4B, 0xF8, 0xC1, 0x5F, 0x98], [0x58, 0xFC, 0xC6, 0x00, 0x00, 0x01]] {
+            assert!(tozo.owns_address(addr));
+            assert_eq!(tozo.claim_at(addr, None, false, false), Claim::AddressBlock);
+            assert_eq!(tozo.claim_at(addr, chip, false, false), Claim::AddressBlock);
+        }
+        // Another block, the same bytes elsewhere in the address, the bytes
+        // read as a company id in the advert
+        for addr in [
+            [0x00, 0xA2, 0xD0, 0x00, 0x00, 0x02],
+            [0x00, 0x00, 0x00, 0x94, 0x4B, 0xF8],
+            [0x06, 0x5C, 0x94, 0x4B, 0xF8, 0x01],
+        ] {
+            assert!(!tozo.owns_address(addr));
+            assert_eq!(tozo.claim_at(addr, None, false, false), Claim::Neither);
+        }
+        // No other vendor owns them
+        for v in VENDORS.iter().filter(|v| v.id != TOZO) {
+            assert!(!v.owns_address([0x94, 0x4B, 0xF8, 1, 2, 3]), "{}", v.id);
+            assert_eq!(v.claim_at([0x94, 0x4B, 0xF8, 1, 2, 3], None, false, false), Claim::Neither, "{}", v.id);
+        }
+        // What else tells comes first
+        let sony = vendor(SONY).unwrap();
+        let own = Some(DeviceId { source: sony.ids[0].0, vendor: sony.ids[0].1, product: 1 });
+        assert_eq!(sony.claim_at([0x94, 0x4B, 0xF8, 1, 2, 3], own, false, false), Claim::DeviceId);
+        // Another maker's Device ID on an address in TOZO's block: not TOZO's
+        assert_eq!(tozo.claim_at([0x94, 0x4B, 0xF8, 1, 2, 3], own, false, false), Claim::Neither);
     }
 }
