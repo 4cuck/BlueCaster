@@ -102,10 +102,14 @@ fn assert_tone_arrives(got: &Mutex<Got>) {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(wait_for(Duration::from_secs(5), || got.lock().unwrap().blocks.len() >= start + 110));
-    let g = got.lock().unwrap();
-    let blocks = &g.blocks[start + 10..start + 110];
+    // A copy, so a failed check does not poison the lock the stream writes to
+    let (blocks, left) = {
+        let g = got.lock().unwrap();
+        (g.blocks.clone(), g.left.clone())
+    };
+    let blocks = &blocks[start + 10..start + 110];
     assert_eq!(blocks.iter().filter(|&&b| !b).count(), 0, "silent blocks after the start");
-    let left = &g.left[(start + 10) * 480..(start + 110) * 480];
+    let left = &left[(start + 10) * 480..(start + 110) * 480];
     let share = tone_share(left, 48_000.0, audio_capture::TEST_TONE_LEFT_HZ);
     assert!(share > 0.9, "1 kHz holds {share} of the power");
 }
@@ -393,7 +397,9 @@ fn a_scan_and_the_send_role_find_the_receiving_pc_by_its_id() {
     b.owner.update(&mut |s| s.host.clear());
     assert!(wait_for(Duration::from_secs(12), || b.state().connected), "{:?}", b.state());
     assert!(!b.state().target_address.is_empty());
-    assert_tone_arrives(&got);
+    // Its audio arrives (how well is the_test_tone_arrives_in_the_stream's check)
+    let arrived = wait_for(Duration::from_secs(5), || got.lock().unwrap().blocks.iter().any(|&b| b));
+    assert!(arrived, "no audio arrived");
     clean((a, b));
 }
 
