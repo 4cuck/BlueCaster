@@ -406,6 +406,7 @@
   "cables.licensing": "Licensing",
   "capture.mode": "Output Source",
   "capture.input_source": "Input Source",
+  "capture.hint_input_source": "Using the microphone may lower playback quality.",
   "capture.mic_monitoring": "Monitoring",
   "capture.mic_used_by_source": "%s (used as Output Source)",
   "capture.mic_loop_here": "This is the other end of the Output Source's cable, so the microphone would play in the headphones. Choose another device here, or another Output Source.",

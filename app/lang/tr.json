@@ -406,6 +406,7 @@
   "cables.licensing": "Lisans",
   "capture.mode": "Çıkış kaynağı",
   "capture.input_source": "Giriş kaynağı",
+  "capture.hint_input_source": "Mikrofon çalma kalitesini düşürebilir.",
   "capture.mic_monitoring": "Dinleme",
   "capture.mic_used_by_source": "%s (çıkış kaynağı olarak kullanılıyor)",
   "capture.mic_loop_here": "Bu cihaz, çıkış kaynağındaki kablonun öbür ucudur, bu nedenle mikrofon kulaklıkta duyulur. Burada başka bir cihaz veya başka bir çıkış kaynağı seçin.",

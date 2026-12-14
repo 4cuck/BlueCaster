@@ -406,6 +406,7 @@
   "cables.licensing": "ライセンス",
   "capture.mode": "出力ソース",
   "capture.input_source": "入力ソース",
+  "capture.hint_input_source": "マイク使用中は再生音質が下がることがあります。",
   "capture.mic_monitoring": "モニター用",
   "capture.mic_used_by_source": "%s (出力ソースで使用中)",
   "capture.mic_loop_here": "これは出力ソースのケーブルのもう一方の端なので、マイクの音がヘッドホンで聞こえてしまいます。ここで別のデバイスを選ぶか、別の出力ソースを選んでください。",

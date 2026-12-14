@@ -306,7 +306,7 @@ impl Render for InputSource {
             .flex()
             .flex_col()
             .gap(theme::S3)
-            .child(super::label_hint(t("capture.input_source"), t("ui.headset_mic_quality"), cx))
+            .child(super::label_hint(t("capture.input_source"), t("capture.hint_input_source"), cx))
             .child(pick)
             .when(v.no_output, |d| d.child(field_warn(t("ui.headset_mic_no_output"), false, cx)))
     }

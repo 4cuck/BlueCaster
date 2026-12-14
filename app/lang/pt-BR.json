@@ -406,6 +406,7 @@
   "cables.licensing": "Licenciamento",
   "capture.mode": "Fonte de saída",
   "capture.input_source": "Fonte de entrada",
+  "capture.hint_input_source": "O microfone pode reduzir a qualidade da reprodução.",
   "capture.mic_monitoring": "Monitoramento",
   "capture.mic_used_by_source": "%s (usado como fonte de saída)",
   "capture.mic_loop_here": "Esta é a outra extremidade do cabo da fonte de saída, portanto o microfone seria reproduzido nos fones. Escolha outro dispositivo aqui ou outra fonte de saída.",
