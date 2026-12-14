@@ -61,6 +61,51 @@ const NOTIFY_CHECK: Duration = Duration::from_millis(500);
 
 static NEXT_SESSION: AtomicU32 = AtomicU32::new(1);
 
+/// Who has which vendor service of which device: the core's own users
+/// ([`claim`]) and the IPC sessions, so the two never share one
+#[derive(Default)]
+struct Registry {
+    claimed: Vec<(LeDeviceId, [u8; 16])>,
+    opened: HashMap<u32, (LeDeviceId, [u8; 16])>,
+}
+
+static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
+
+fn registry<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
+    let mut g = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(Registry::default))
+}
+
+/// The core uses a vendor service of a device (Developer > Tools > GAIA)
+/// while this lives: gatt.open refuses the service meanwhile
+pub struct Claim {
+    device: LeDeviceId,
+    service: [u8; 16],
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let key = (self.device, self.service);
+        registry(|r| {
+            if let Some(i) = r.claimed.iter().position(|c| *c == key) {
+                r.claimed.remove(i);
+            }
+        });
+    }
+}
+
+/// Claims `service` of `device` for the core; None while an IPC session
+/// has it open
+pub fn claim(device: LeDeviceId, service: [u8; 16]) -> Option<Claim> {
+    registry(|r| {
+        if r.opened.values().any(|o| *o == (device, service)) {
+            return None;
+        }
+        r.claimed.push((device, service));
+        Some(Claim { device, service })
+    })
+}
+
 /// A message for the connection's writer; [`Sessions::written`] once out
 pub struct Queued {
     pub msg: ServerMessage,
@@ -94,6 +139,7 @@ struct Inner {
 }
 
 struct Session {
+    id: u32,
     device: LeDeviceId,
     host: Weak<BtHost>,
     /// The service's characteristics with their UUIDs as the client sees
@@ -104,6 +150,13 @@ struct Session {
     /// Cleared when the session ends: its threads stop
     alive: Arc<AtomicBool>,
     service: String,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let id = self.id;
+        registry(|r| r.opened.remove(&id));
+    }
 }
 
 impl Sessions {
@@ -271,14 +324,27 @@ impl Shared {
         let session_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         let alive = Arc::new(AtomicBool::new(true));
         let opened = GattOpened { session_id, characteristics: characteristics(found) };
+        let free = registry(|r| {
+            if r.claimed.contains(&(device, uuid)) {
+                return false;
+            }
+            r.opened.insert(session_id, (device, uuid));
+            true
+        });
+        if !free {
+            // BlueCaster's own tool talks to the service now
+            return Err(refused(err("gatt.service_reserved", "ipc.error.gatt_service_reserved")));
+        }
         {
             let mut g = shared.lock();
             if g.ended {
+                registry(|r| r.opened.remove(&session_id));
                 return Err(no_session());
             }
             g.sessions.insert(
                 session_id,
                 Session {
+                    id: session_id,
                     device,
                     host: Arc::downgrade(&host),
                     chars,
@@ -553,6 +619,18 @@ mod tests {
         assert_eq!(find_char(&chars, "00001101-D102-11E1-9B23-00025B00A5A5").unwrap().value_handle, 0x21);
         assert_eq!(find_char(&chars, "2a19").unwrap().value_handle, 0x31);
         assert_eq!(find_char(&chars, "1102").unwrap_err().code, "gatt.no_characteristic");
+    }
+
+    #[test]
+    fn the_core_and_a_session_never_share_a_service() {
+        let (device, service) = (LeDeviceId(7), [9; 16]);
+        let claim = claim(device, service).unwrap();
+        assert!(registry(|r| r.claimed.contains(&(device, service))));
+        drop(claim);
+        registry(|r| r.opened.insert(u32::MAX, (device, service)));
+        assert!(super::claim(device, service).is_none());
+        registry(|r| r.opened.remove(&u32::MAX));
+        assert!(super::claim(device, service).is_some());
     }
 
     #[test]

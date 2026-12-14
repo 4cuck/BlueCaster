@@ -192,6 +192,13 @@ pub fn access(m: &Method) -> Access {
         | Method::GattWrite { .. }
         | Method::GattSubscribe { .. }
         | Method::GattClose { .. } => Open,
+        // The headphones' own equalizer and noise control (developer mode)
+        Method::GaiaWatch
+        | Method::GaiaSetPreset { .. }
+        | Method::GaiaSetGains { .. }
+        | Method::GaiaSetUserPreset { .. }
+        | Method::GaiaSetAncMode { .. }
+        | Method::GaiaSetAnc { .. } => Open,
         // The code only proves that someone read the dialog: it turns
         // nothing on. hid.enable checks it, and that request needs an
         // administrator, so the user is asked once, when the feature is
