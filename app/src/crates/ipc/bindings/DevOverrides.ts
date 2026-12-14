@@ -48,4 +48,17 @@ controller_media_max: number,
  * Silence fill runs half a device period behind. Applies to the next
  * stream
  */
-silence_behind: boolean, };
+silence_behind: boolean, 
+/**
+ * LHDC V5's encoder bit rate (kbps, 64..=1000, any rate); 0 = the
+ * quality's. ABR is off while it is set
+ */
+lhdcv5_bitrate_kbps: number, 
+/**
+ * Opus' encoder bit rate (kbps, 6..=510); 0 = the quality's
+ */
+opus_bitrate_kbps: number, 
+/**
+ * Opus 05's, as Opus'
+ */
+opus05_bitrate_kbps: number, };

@@ -68,10 +68,11 @@ Solange BlueCaster einen eingebauten Adapter verwendet, hat Windows kein Bluetoo
 | Huawei FreeBuds Neo | RTL8761B (0BDA:A760) | ✅ LDAC 990 kbps · ✅ AAC 256 kbps · ✅ SBC | LDAC im Profil wählen (automatische Auswahl aus). In stark belegtem 2,4-GHz-WLAN AFH auf Manuell mit dem Kanal des Routers stellen | 2.0.2-beta.13 | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208), [#30](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/30) |
 | EDIFIER W820NB (Dual Gold Label) | CSR8510 A10 | ✅ SBC · ❓ LDAC | LDAC-Korrektur noch nicht bestätigt | 1.0.16 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | ROSESELSA Ceramics Ultra | UGREEN Bluetooth 5.4 / 6.0 | ✅ LDAC · ⚠️ LHDC V5 · ✅ AAC · ✅ SBC | LDAC lief am stabilsten. LHDC V5 kann sporadisch aussetzen | 2.0.1 | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
+| FiiO LC-BT2 | Nicht angegeben | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
 
 ## Noch nicht geprüft
 
-- **Codecs an echten Kopfhörern**: aptX HD, aptX Low Latency, Opus, Opus 05, FastStream
+- **Codecs an echten Kopfhörern**: Opus, Opus 05, FastStream
 - **LE Audio** (experimentell): auf echten Adaptern noch nicht zuverlässig
 - **Windows auf ARM64** und **Windows 10 mit v2 oder neuer**
 

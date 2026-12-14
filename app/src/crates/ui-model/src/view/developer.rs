@@ -204,6 +204,13 @@ pub fn tool_switches() -> Vec<FeatureSwitch> {
             |s| s.dev_features.pc_link,
             |s, v| s.dev_features.pc_link = v,
         ),
+        switch(
+            "dev-feature-gaia",
+            "gaia.title",
+            Some("gaia.feature_hint"),
+            |s| s.dev_features.gaia,
+            |s, v| s.dev_features.gaia = v,
+        ),
     ]
     .into_iter()
     .map(setting)
@@ -339,6 +346,8 @@ pub enum Tool {
     MoreHeadphones,
     /// PC audio link: another PC's audio over the local network
     PcLink,
+    /// The headphones' equalizer and noise control over GAIA
+    Gaia,
 }
 
 /// The tools Developer > Tools offers, in their order: those turned on in
@@ -357,6 +366,7 @@ pub fn tools(s: &Settings) -> Vec<Tool> {
         (Tool::Sink, f.a2dp_sink),
         (Tool::MoreHeadphones, f.multi_output),
         (Tool::PcLink, f.pc_link),
+        (Tool::Gaia, f.gaia),
     ]
     .into_iter()
     .filter_map(|(t, on)| on.then_some(t))
@@ -378,6 +388,42 @@ pub enum CodecOverrides {
     Abr,
     /// LE Audio: the media and microphone presets taken as they are
     Le,
+    /// Opus and Opus 05: the encoder's bit rate only
+    Opus,
+}
+
+/// The kbps a codec card's encoder bit rate field takes (developer mode),
+/// for the codecs whose encoders take any rate in it
+pub fn bitrate_range(card: &str) -> Option<(u32, u32)> {
+    match card {
+        "aac" => Some((32, 512)),
+        "lhdcv5" => Some((64, 1000)),
+        "opus" | "opus05" => Some((6, 510)),
+        _ => None,
+    }
+}
+
+/// The encoder bit rate set for `card` (0 = the quality's), for a card
+/// with a [`bitrate_range`]
+pub fn bitrate_kbps(card: &str, o: &DevOverrides) -> u32 {
+    match card {
+        "aac" => o.aac_bitrate_kbps,
+        "lhdcv5" => o.lhdcv5_bitrate_kbps,
+        "opus" => o.opus_bitrate_kbps,
+        "opus05" => o.opus05_bitrate_kbps,
+        _ => 0,
+    }
+}
+
+/// Sets [`bitrate_kbps`] of `card`
+pub fn set_bitrate_kbps(card: &str, o: &mut DevOverrides, kbps: u32) {
+    match card {
+        "aac" => o.aac_bitrate_kbps = kbps,
+        "lhdcv5" => o.lhdcv5_bitrate_kbps = kbps,
+        "opus" => o.opus_bitrate_kbps = kbps,
+        "opus05" => o.opus05_bitrate_kbps = kbps,
+        _ => {}
+    }
 }
 
 /// The overrides of the codec card `card`, if it has any
@@ -386,6 +432,7 @@ pub fn codec_overrides(card: &str) -> Option<CodecOverrides> {
         "aac" => Some(CodecOverrides::Aac),
         "ldac" | "lhdcv5" => Some(CodecOverrides::Abr),
         "lc3" | "lc3_ll" => Some(CodecOverrides::Le),
+        "opus" | "opus05" => Some(CodecOverrides::Opus),
         _ => None,
     }
 }
@@ -395,18 +442,15 @@ pub fn codec_overrides(card: &str) -> Option<CodecOverrides> {
 pub fn codec_overridden(card: &str, s: &Settings) -> bool {
     let (o, d) = (&s.dev_overrides, &s.dev_debug);
     s.developer_mode
-        && match codec_overrides(card) {
-            Some(CodecOverrides::Aac) => {
-                o.aac_latm_v0
-                    || o.aac_config_bitrate0
-                    || o.aac_bitrate_kbps != 0
-                    || o.aac_no_peak
-                    || o.aac_no_afterburner
-            }
-            Some(CodecOverrides::Abr) => o.abr_extended,
-            Some(CodecOverrides::Le) => !d.le_media_preset.trim().is_empty() || !d.le_mic_preset.trim().is_empty(),
-            None => false,
-        }
+        && (bitrate_kbps(card, o) != 0
+            || match codec_overrides(card) {
+                Some(CodecOverrides::Aac) => {
+                    o.aac_latm_v0 || o.aac_config_bitrate0 || o.aac_no_peak || o.aac_no_afterburner
+                }
+                Some(CodecOverrides::Abr) => o.abr_extended,
+                Some(CodecOverrides::Le) => !d.le_media_preset.trim().is_empty() || !d.le_mic_preset.trim().is_empty(),
+                Some(CodecOverrides::Opus) | None => false,
+            })
 }
 
 /// Developer > Debug: experiments for one adapter's transport (issue #86)
@@ -536,9 +580,10 @@ fn positive_clamped(text: &str, min: u32, max: u32) -> u32 {
     if n.is_finite() && n > 0.0 { (n.min(f64::from(max)) as u32).max(min) } else { 0 }
 }
 
-/// The AAC bit rate field when it is left: 32..=512 kbps, 0 = Auto
-pub fn commit_bitrate(text: &str) -> u32 {
-    positive_clamped(text, 32, 512)
+/// A codec's bit rate field when it is left: within its
+/// [`bitrate_range`], 0 = the quality's (empty, or a card without one)
+pub fn commit_bitrate(card: &str, text: &str) -> u32 {
+    bitrate_range(card).map_or(0, |(min, max)| positive_clamped(text, min, max))
 }
 
 /// The send queue limit too; empty = the default (50..=2000 ms)
@@ -659,6 +704,9 @@ mod tests {
         assert!(!codec_overridden("ldac", &s), "another codec's override");
         s.dev_overrides.abr_extended = true;
         assert!(codec_overridden("ldac", &s) && codec_overridden("lhdcv5", &s));
+        assert!(!codec_overridden("opus", &s));
+        set_bitrate_kbps("opus05", &mut s.dev_overrides, 300);
+        assert!(codec_overridden("opus05", &s) && !codec_overridden("opus", &s));
         s.developer_mode = false;
         assert!(!codec_overridden("aac", &s));
     }
@@ -687,7 +735,8 @@ mod tests {
                 Tool::Measure,
                 Tool::Sink,
                 Tool::MoreHeadphones,
-                Tool::PcLink
+                Tool::PcLink,
+                Tool::Gaia
             ]
         );
         s.dev_features.developer_codecs = false;
@@ -696,6 +745,7 @@ mod tests {
         s.dev_features.a2dp_sink = false;
         s.dev_features.multi_output = false;
         s.dev_features.pc_link = false;
+        s.dev_features.gaia = false;
         assert!(!developer_codecs(&s));
         assert_eq!(tools(&s), [Tool::Hid, Tool::Tws, Tool::Receiver, Tool::Chip]);
         // The PC audio link's tab comes with its switch alone
@@ -814,11 +864,16 @@ mod tests {
     #[test]
     fn overrides_fields() {
         // Developer.test: "saves the overrides and resets them from the app settings"
-        assert_eq!(commit_bitrate("9999"), 512);
-        assert_eq!(commit_bitrate("10"), 32);
-        assert_eq!(commit_bitrate(""), 0);
-        assert_eq!(commit_bitrate("-5"), 0);
-        assert_eq!(commit_bitrate("x"), 0);
+        assert_eq!(commit_bitrate("aac", "9999"), 512);
+        assert_eq!(commit_bitrate("aac", "10"), 32);
+        assert_eq!(commit_bitrate("aac", ""), 0);
+        assert_eq!(commit_bitrate("aac", "-5"), 0);
+        assert_eq!(commit_bitrate("aac", "x"), 0);
+        // Any rate LHDC V5's encoder takes, not only its table's (#897)
+        assert_eq!(commit_bitrate("lhdcv5", "530"), 530);
+        assert_eq!(commit_bitrate("lhdcv5", "1400"), 1000);
+        assert_eq!(commit_bitrate("opus", "1"), 6);
+        assert_eq!(commit_bitrate("ldac", "500"), 0, "no field");
         assert_eq!(commit_queue_wait("5"), 50);
         assert_eq!(commit_queue_wait(""), 0);
         assert_eq!(commit_queue_wait("3000"), 2000);

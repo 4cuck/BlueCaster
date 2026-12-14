@@ -78,6 +78,14 @@ Na guia **Transmissão**, em **Configurações de codecs**:
   - O travamento em si não fica mais curto: nada é enviado até o rádio voltar. Só a recuperação depois do travamento exige menos dados.
   - Nos dois casos, o áudio que espera mais do que o limite da fila de envio é descartado. O Diagnóstico conta o áudio em espera em **Espera na fila de envio**.
 
+Em **Codecs**, as configurações de AAC, LHDC V5, Opus e Opus (PipeWire) incluem **Taxa de bits do codificador (kbit/s)** na guia **Desenvolvedor**:
+
+- O codificador usa essa taxa de bits em vez da taxa da qualidade escolhida. Deixe o campo vazio para voltar a usar a taxa de bits da qualidade.
+- O LHDC V5 aceita qualquer taxa de bits de 64 a 1000 kbit/s, não só os degraus que o Android usa. Uma taxa entre dois degraus pode colocar dois quadros em cada pacote em vez de um, e os fones recebem metade dos pacotes.
+- Os limites do dispositivo e o tamanho do pacote de mídia continuam valendo. O log mostra a taxa de bits em uso. No LHDC V5, ele também mostra os quadros por pacote.
+- Definir uma taxa de bits desativa o ABR do LHDC V5.
+- Alguns fones ficam mudos em taxas de bits que o Android nunca usa.
+
 Todas essas opções vêm desativadas por padrão e entram em vigor quando a próxima transmissão começa. Enquanto alguma opção estiver ativada, a tela mostra um aviso. **Desativar tudo** redefine todas.
 
 ### Fabricantes {#developer-vendors}
@@ -97,6 +105,8 @@ Na guia **Transmissão**, em **Fabricantes**, você define se o BlueCaster usa o
 - Technics, Edifier, Audio-Technica, UGREEN e Cambridge Audio: ao escolher LDAC, o BlueCaster ativa a opção LDAC dos fones. Da Audio-Technica, só alguns modelos são compatíveis. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
 - Receptores FiiO (série BTR): ao escolher LDAC, aptX, aptX HD ou AAC, se o receptor não oferecer esse codec, o BlueCaster ativa o codec no receptor. O FiiO Control desativa todos os codecs que não estão marcados. O BlueCaster nunca desativa um codec. Se o codec continuar sem aparecer, o BlueCaster restaura a lista de codecs anterior. Só os modelos que o BlueCaster conhece são alterados. Isso ainda não foi testado com receptores reais, por isso só funciona no modo de desenvolvedor.
 - SoundPEATS, QCY e Moondrop: ao escolher LDAC, o BlueCaster ativa a opção LDAC dos fones. O BlueCaster não consegue reconhecer esses fones pelo fabricante, então o **Automático** nunca aplica essa opção. Em vez disso, escolha **Sempre** para esse fabricante. Assim, o BlueCaster só altera fones que respondem como os desse fabricante e não mexe nos outros dispositivos. Nos fones SoundPEATS, nada é alterado enquanto o multipoint estiver ativado. Para QCY, o LE Audio ou os aparelhos auditivos precisam estar ativados, porque o BlueCaster encontra os fones QCY pelo Bluetooth LE. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
+- SoundPEATS, EarFun, UGREEN, 1MORE e Moondrop: para o controle de ruído, o modo **Automático** consegue reconhecer esses fones pela forma como respondem. Se o controle de ruído não aparecer, escolha **Sempre** para o fabricante e reconecte os fones.
+- Se você escolher **Sempre** para vários fabricantes, o BlueCaster tenta um de cada vez para o controle de ruído, começando pelo fabricante que os próprios fones informam.
 - As alterações entram em vigor quando a próxima transmissão começa. Enquanto alguma configuração estiver alterada, a tela mostra um aviso, e **Desativar tudo** redefine todas.
 - Essas configurações não são usadas enquanto o modo de desenvolvedor estiver desativado.
 

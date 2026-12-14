@@ -82,7 +82,7 @@ BlueCaster 能以 **LDAC@96 kHz**、**LHDC V5@192 kHz** 和 **aptX Adaptive** �
 | SSC | 用于 Galaxy Buds。已用 Galaxy Buds 2 确认（48 kHz、24-bit、192 kbps）。“自动”从不选择它 |
 
 {: .warning }
-**aptX HD、aptX Low Latency、Opus、Opus 05 和 FastStream** 尚未在真实耳机上测试。
+**Opus、Opus 05 和 FastStream** 尚未在真实耳机上测试。
 
 ## 音频捕获模式
 

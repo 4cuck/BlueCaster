@@ -78,6 +78,14 @@ Sekmede ayrıca **Crossfeed** (bkz. [Crossfeed](#crossfeed)) ve **Bildirim alan�
   - Takılmanın kendisi kısalmaz: Radyo bağlantısı yeniden çalışana kadar hiçbir şey gönderilmez. Yalnızca sonrasında açığı kapatmak için daha az veri gerekir.
   - Gönderim kuyruğu sınırından uzun bekleyen ses her durumda atılır. Tanılama, bekleyen sesi gönderim kuyruğundaki bekleme süresine dahil eder.
 
+**Codec'ler** ekranında AAC, LHDC V5, Opus ve Opus (PipeWire) ayarlarının **Geliştirici** sekmesinde **Kodlayıcı bit hızı (kbit/s)** bulunur:
+
+- Kodlayıcı, seçilen kalitenin bit hızı yerine bu bit hızını kullanır. Kalitenin bit hızına dönmek için alanı boş bırakın.
+- LHDC V5, yalnızca Android'in kullandığı adımları değil, 64 ile 1000 kbit/s arasındaki her bit hızını kabul eder. İki adım arasındaki bir bit hızı her pakete bir yerine iki çerçeve sığdırabilir. Kulaklık böylece yarı yarıya daha az paket alır.
+- Cihazın sınırları ve medya paketi boyutu yine geçerlidir. Günlük, kullanılan bit hızını gösterir. LHDC V5 için paket başına çerçeve sayısını da gösterir.
+- Bir bit hızı ayarlamak LHDC V5'in ABR'sini kapatır.
+- Bazı kulaklıklar, Android'in hiç kullanmadığı bit hızlarında sessiz kalır.
+
 Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başladığında etkinleşir. Herhangi bir anahtar açıkken bunu bildiren bir başlık görünür. **Tümünü kapat** tüm anahtarları sıfırlar.
 
 ### Üreticiler {#developer-vendors}
@@ -97,6 +105,8 @@ Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başla
 - Technics, Edifier, Audio-Technica, UGREEN ve Cambridge Audio: LDAC'ı seçtiğinizde BlueCaster kulaklığın LDAC ayarını açar. Audio-Technica'da yalnızca bazı modeller desteklenir. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
 - FiiO alıcıları (BTR serisi): LDAC, aptX, aptX HD veya AAC'yi seçtiğinizde alıcı bu codec'i sunmuyorsa BlueCaster codec'i alıcıda açar. FiiO Control, işaretlenmemiş her codec'i kapatır. BlueCaster hiçbir codec'i kapatmaz. Codec yine de görünmezse BlueCaster önceki codec listesini geri yükler. Yalnızca BlueCaster'ın tanıdığı modeller değiştirilir. Bu henüz gerçek alıcılarla denenmediği için yalnızca geliştirici modunda çalışır.
 - SoundPEATS, QCY ve Moondrop: LDAC'ı seçtiğinizde BlueCaster kulak içi kulaklığın LDAC ayarını açar. BlueCaster bu kulak içi kulaklıkları üreticisine göre tanıyamaz, bu nedenle **Otomatik** bunu hiçbir zaman kullanmaz. Bunun yerine o üretici için **Her zaman**'ı seçin. BlueCaster bu durumda yalnızca o üreticinin kulaklıkları gibi yanıt veren kulak içi kulaklıkları değiştirir, diğer cihazlara dokunmaz. SoundPEATS kulak içi kulaklıklarda Multipoint açıkken hiçbir şey değiştirilmez. QCY için LE Audio veya işitme cihazları açık olmalıdır, çünkü BlueCaster QCY kulak içi kulaklıklarını Bluetooth LE üzerinden bulur. Bu henüz gerçek kulak içi kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
+- SoundPEATS, EarFun, UGREEN, 1MORE ve Moondrop: Gürültü denetimi için **Otomatik** ayarı bu kulak içi kulaklıkları verdikleri yanıttan tanıyabilir. Gürültü denetimi görünmezse üretici için **Her zaman**'ı seçin, ardından kulak içi kulaklığı yeniden bağlayın.
+- Birden fazla üretici için **Her zaman**'ı seçerseniz BlueCaster gürültü denetimi için bu üreticileri sırayla dener. Kulak içi kulaklığın kendi bildirdiği üretici önce denenir.
 - Değişiklikler bir sonraki akış başladığında etkinleşir. Değiştirilmiş bir ayar olduğu sürece bunu bildiren bir başlık görünür; **Tümünü kapat** ayarları sıfırlar.
 - Geliştirici modu kapalıyken bu ayarlar kullanılmaz.
 

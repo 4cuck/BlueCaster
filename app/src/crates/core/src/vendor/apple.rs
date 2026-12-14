@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use bt_host::{BtHost, L2capCloseReason, L2capError, L2capEvent};
 use ipc::{BudBattery, BudsStatus, EarState, NoiseMode};
 
-use super::control::{Earbuds, toggled_noise_mode};
+use super::control::{Earbuds, next_noise_mode, toggled_noise_mode};
 use crate::service::ServiceEvent;
 
 /// The control protocol's PSM
@@ -467,6 +467,16 @@ impl Earbuds for Session {
         self.tx.send(Msg::Noise(next)).ok()?;
         Some(next)
     }
+
+    fn cycle_noise(&self) -> Option<NoiseMode> {
+        let next = {
+            let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            let s = status.as_ref()?;
+            next_noise_mode(&s.noise_modes, s.noise)?
+        };
+        self.tx.send(Msg::Noise(next)).ok()?;
+        Some(next)
+    }
 }
 
 impl Drop for Session {
@@ -642,6 +652,16 @@ mod tests {
         assert_eq!(toggled_noise_mode(&modes, Some(Adaptive), Adaptive), Some(Off));
         // Off refused by these earbuds: the key keeps its mode
         assert_eq!(toggled_noise_mode(&[Anc, Transparency, Adaptive], Some(Adaptive), Adaptive), Some(Adaptive));
+    }
+
+    #[test]
+    fn the_next_mode_key_goes_round_the_modes_offered() {
+        use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
+        let modes = [Off, Anc, Transparency, Adaptive];
+        assert_eq!(next_noise_mode(&modes, Some(Anc)), Some(Transparency));
+        assert_eq!(next_noise_mode(&modes, Some(Adaptive)), Some(Off));
+        // Off refused by these earbuds: the first one offered
+        assert_eq!(next_noise_mode(&[Anc, Transparency], Some(Off)), Some(Anc));
     }
 
     fn hex(s: &str) -> Vec<u8> {

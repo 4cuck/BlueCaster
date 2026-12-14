@@ -25,8 +25,8 @@ use gpui_kit::{
     SharedString, Styled as _, WeakEntity, Window, div, px, relative,
 };
 use ipc::{
-    AudioDevice, HeadsetMicMode, MeasureAnalysis, MeasureMic, MeasureRecorder, MeasureSecondOutput, MeasureSpectrum,
-    Method, Profile, StreamState,
+    AudioDevice, MeasureAnalysis, MeasureMic, MeasureRecorder, MeasureSecondOutput, MeasureSpectrum, Method, Profile,
+    StreamState,
 };
 use test_signal::{Channels, Signal};
 use ui_model::i18n::t;
@@ -108,7 +108,7 @@ pub struct Measure {
     swap: bool,
     invert: bool,
     mono: bool,
-    /// profile.set_headset_mic is under way
+    /// measure.mic_open is under way
     mic_switching: bool,
     rate: u32,
     seconds: u32,
@@ -243,6 +243,9 @@ impl Measure {
             let level_db = this.mic_tools.monitor_db;
             app::request::<serde_json::Value>(Method::MeasureMicMonitor { on: false, level_db }, cx).detach();
             app::request::<serde_json::Value>(Method::MeasureMicRecord { on: false }, cx).detach();
+            // The profile's own microphone settings back, when the switch
+            // turned the microphone on
+            app::request::<serde_json::Value>(Method::MeasureMicPutBack, cx).detach();
         })
         .detach();
         // The spectrum while the tab shows (the task ends with it)
@@ -758,14 +761,13 @@ impl Measure {
             .into_any_element()
     }
 
-    /// The headset microphone of the stream's profile on (mode On) or
-    /// muted (its mode kept)
+    /// The headset microphone of the stream's profile on (mode On) for the
+    /// measurement, or off: the core puts the profile's own settings back
+    /// when it was turned on here, and mutes it otherwise
     fn set_mic(&mut self, on: bool, cx: &mut Context<Self>) {
         self.mic_switching = true;
         cx.notify();
-        let mode = if on { HeadsetMicMode::On } else { HeadsetMicMode::Off };
-        let task =
-            app::run(app::request::<serde_json::Value>(Method::ProfileSetHeadsetMic { name: None, mode }, cx), cx);
+        let task = app::run(app::request::<serde_json::Value>(Method::MeasureMicOpen { on }, cx), cx);
         cx.spawn(async move |this: WeakEntity<Measure>, cx: &mut gpui_kit::AsyncApp| {
             task.await;
             let _ = this.update(cx, |this, cx| {

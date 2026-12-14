@@ -1138,7 +1138,7 @@ class SoundcoreEarbuds:
     """The control service of Soundcore earbuds: LDAC is listed while its
     setting is on. The service UUID ends in the model's digits. model b3947
     answers the setting's own read and sends the change after a write;
-    b3035 reports the setting only in its state (byte 80); b3999 in neither.
+    b3035 reports the setting only in its state (byte 81); b3999 in neither.
     silent: nothing answered. no_ldac: the setting changes, LDAC is never
     listed. restart: the earbuds drop the link at a write, without an
     answer, and answer no page for RESTART_SECONDS."""
@@ -1171,7 +1171,8 @@ class SoundcoreEarbuds:
         serial = self.model[1:].upper().encode() + b'ABCDEF012345'
         if self.model == 'b3035':
             body = bytes([4, 0xFF]) + b'01.23' + serial
-            return body + bytes(80 - len(body)) + bytes([self.setting, 0])
+            # LDAC at 81, multipoint (off) at 82, as in a real body
+            return body + bytes(81 - len(body)) + bytes([self.setting, 0])
         return bytes([0, 1, 3, 4, 0, 0]) + b'01.2301.23' + serial + bytes(20)
 
     def on_data(self, dlc, data):
@@ -1225,14 +1226,18 @@ class EarfunEarbuds:
     and aptX Adaptive with 0x03. Answers carry the top bit and a status
     byte. silent: nothing answered. no_ldac: the setting changes, LDAC is
     never listed. restart: a write drops the link, and no page is
-    answered for RESTART_SECONDS."""
+    answered for RESTART_SECONDS. nc: the Air Pro 4's firmware string and
+    noise control too (ambient setting read 0x0315, written 0x0314 without
+    an answer; noise cancelling mode 0x033B strong; multipoint 0x0326 off)."""
 
     VALUES = {'stable': 0x00, 'aptx': 0x01, 'aptxad': 0x03, 'ldac': 0x08}
     CODECS = {'ldac', 'aptx', 'aptxhd', 'aptxad'}
+    FIRMWARE = b'TW600-3091_20250919_v0.4.1'
 
-    def __init__(self, device, setting, silent, no_ldac, restart):
+    def __init__(self, device, setting, silent, no_ldac, restart, nc=False):
         self.device, self.value = device, self.VALUES[setting]
-        self.silent, self.no_ldac, self.restart = silent, no_ldac, restart
+        self.silent, self.no_ldac, self.restart, self.nc = silent, no_ldac, restart, nc
+        self.ambient = 0
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -1269,7 +1274,18 @@ class EarfunEarbuds:
             log.info('EarFun control: %04X/%04X %s', vendor, command, payload.hex())
             if self.silent or vendor != 0x000A:
                 continue
-            if command == 0x032F:
+            if self.nc and command == 0x0309:
+                dlc.write(earfun_packet(0x8309, b'\0' + self.FIRMWARE))
+            elif self.nc and command == 0x0315:
+                dlc.write(earfun_packet(0x8315, bytes([0, self.ambient])))
+            elif self.nc and command == 0x0314 and payload:
+                self.ambient = payload[0]
+                log.info('EarFun control: ambient setting %02X', self.ambient)
+            elif self.nc and command == 0x033B:
+                dlc.write(earfun_packet(0x833B, b'\0\x02'))
+            elif self.nc and command == 0x0326:
+                dlc.write(earfun_packet(0x8326, b'\0\0'))
+            elif command == 0x032F:
                 dlc.write(earfun_packet(0x832F, bytes([0, self.value])))
             elif command == 0x032E and payload:
                 self.value = payload[0]
@@ -1440,6 +1456,107 @@ class AirPodsEarbuds:
         print('AirPods: reported', flush=True)
 
 
+class TozoEarbuds:
+    """TOZO earbuds' control over LE (issue #867): GATT service 0xB610,
+    frames written without response to 0xB611, answers notified by 0xB612,
+    at the classic (public) address. A frame is op, id, length, payload and
+    the sum of the payload bytes: op 00 reads, 10 writes (answered with a
+    status, 00), 20 is a notice. Once the answers are subscribed to, a burst
+    of state frames comes first, as from real earbuds. Six noise modes as the
+    NC9 Pro reports them in 0x30 (0 off, 1 noise cancelling, 2 transparency,
+    3 wind, 4 leisure, 6 adaptive), each by its own switch's write; a mode
+    write takes effect MODE_DELAY later, a read before that gives the old
+    one. A write of multipoint (0x25) or LDAC (0x29) drops the LE link, as
+    on some earbuds."""
+
+    MODE_DELAY = 0.3
+    MODE_SWITCHES = {0x04: 1, 0x05: 2, 0x07: 3, 0x08: 4, 0x11: 6}
+    DROPS_LINK = (0x25, 0x29)
+
+    def __init__(self, device):
+        from bumble.gatt import Characteristic, CharacteristicValue, Service
+        self.device = device
+        self.mode = 0
+        self.gains = bytes(10)
+        self.answers = Characteristic('B612', Characteristic.Properties.NOTIFY, Characteristic.READABLE, b'')
+        command = Characteristic('B611', Characteristic.Properties.WRITE_WITHOUT_RESPONSE, Characteristic.WRITEABLE,
+                                 CharacteristicValue(write=self.on_write))
+        device.add_service(Service('B610', [command, self.answers]))
+        self.answers.on('subscription', self.on_subscription)
+        device.on('connection', self.on_connection)
+
+    @staticmethod
+    def frame(op, ident, payload=b''):
+        return bytes([op, ident, len(payload)]) + payload + bytes([sum(payload) & 0xFF])
+
+    def on_connection(self, connection):
+        if connection.transport == BT_BR_EDR_TRANSPORT:
+            return
+        print('TOZO LE: connected', flush=True)
+        connection.on('disconnection', lambda reason: print(f'TOZO LE: disconnected (0x{reason:02X})', flush=True))
+
+    def notify(self, connection, data):
+        asyncio.get_running_loop().create_task(self.device.notify_subscriber(connection, self.answers, data))
+
+    def on_subscription(self, connection, notify, _indicate):
+        if not notify:
+            return
+        print('TOZO LE: answers subscribed', flush=True)
+        # The burst real earbuds send: the mode, the batteries, a notice
+        for data in (self.frame(0x00, 0x30, bytes([self.mode])), self.frame(0x00, 0x02, bytes([100, 100])),
+                     self.frame(0x20, 0x0D, bytes([1, 3])), self.frame(0x00, 0x30, bytes([self.mode]))):
+            self.notify(connection, data)
+
+    def value(self, ident):
+        if ident == 0x30:
+            return bytes([self.mode])
+        if ident in self.MODE_SWITCHES:
+            return bytes([int(self.mode == self.MODE_SWITCHES[ident])])
+        if ident == 0x0B:
+            return self.gains + bytes([0x05, 0x06, 0x07, 0x08, 0x0A, 0x0C, 0x0E, 0x10, 0x12, 0x14])
+        return b'\xFF'
+
+    def on_write(self, connection, value):
+        value = bytes(value)
+        if len(value) < 4 or value[2] + 4 != len(value) or sum(value[3:-1]) & 0xFF != value[-1]:
+            print(f'TOZO control: broken frame {value.hex(" ")}', flush=True)
+            return
+        op, ident, payload = value[0], value[1], value[3:-1]
+        if op == 0x00:
+            print(f'TOZO control: read {ident:02X}', flush=True)
+            self.notify(connection, self.frame(0x00, ident, self.value(ident)))
+            return
+        if op != 0x10:
+            print(f'TOZO control: op {op:02X} not known', flush=True)
+            return
+        print(f'TOZO control: write {ident:02X} {payload.hex(" ")}', flush=True)
+        if ident in self.DROPS_LINK:
+            print('TOZO control: a write that drops the LE link', flush=True)
+            asyncio.get_running_loop().create_task(
+                connection.disconnect(hci.HCI_REMOTE_USER_TERMINATED_CONNECTION_ERROR))
+            return
+        self.notify(connection, self.frame(0x10, ident, b'\x00'))
+        if ident in self.MODE_SWITCHES and payload in (b'\x00', b'\x01'):
+            mode = self.MODE_SWITCHES[ident] if payload == b'\x01' else 0
+
+            def take():
+                self.mode = mode
+                print(f'TOZO control: noise mode {mode}', flush=True)
+            asyncio.get_running_loop().call_later(self.MODE_DELAY, take)
+        elif ident == 0x0B and len(payload) == 21:
+            self.gains = payload[:10]
+
+
+async def advertise_tozo(device):
+    """TOZO earbuds advertise connectable at their classic address, with
+    their manufacturer data: that address, a model mark and "WR" """
+    address = bytes(reversed(bytes(device.public_address)))
+    data = bytes([2, 0x01, 0x06, 11, 0xFF]) + address + bytes([0x16]) + b'WR' + bytes([0x0E])
+    await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC, auto_restart=True,
+                                   advertising_data=data)
+    print('TOZO LE: advertising', flush=True)
+
+
 def refuse_dual_channel(sink):
     """The SBC endpoint lists dual channel but rejects a SET_CONFIGURATION
     with it, as some headsets do (SBC XQ then has to fall back to SBC)."""
@@ -1463,7 +1580,7 @@ def refuse_dual_channel(sink):
 
 async def main(args):
     link = LocalLink()
-    if args.le_link_key or args.asha:
+    if args.le_link_key or args.asha or args.tozo:
         # LE data from the address the connection uses (BTstack connects with
         # its public one), as for the LE Audio sinks
         from le_audio.controller import LeLocalLink
@@ -1487,7 +1604,7 @@ async def main(args):
     # controller that lists BR/EDR, as a real adapter
     if args.dual_mode or args.asha or args.phone:
         bluecaster_controller.lmp_features = DUAL_MODE_FEATURES
-    sink_controller = controller_class('SINK', link=link, public_address=SINK_ADDRESS)
+    sink_controller = controller_class('SINK', link=link, public_address=args.sink_address)
     if args.ssp_host:
         # Secure Simple Pairing in the controller's features and (page 1,
         # bit 0) the host's, as real headphones report it. BTstack's Security
@@ -1511,7 +1628,7 @@ async def main(args):
     host = Host(sink_controller, AsyncPipeSink(sink_controller))
     if args.capture:
         host.snooper = PacketLoggerSnooper(args.capture)
-    device = Device(name=args.name, address=SINK_ADDRESS, host=host)
+    device = Device(name=args.name, address=args.sink_address, host=host)
     device.emu_controller = sink_controller  # restart_headphones
     device.classic_enabled = True
     device.class_of_device = 0x240404  # Audio / Video, wearable headset
@@ -1549,7 +1666,10 @@ async def main(args):
                                      args.soundcore_no_ldac, args.soundcore_restart)
     earfun = None
     if args.earfun:
-        earfun = EarfunEarbuds(device, args.earfun, args.earfun_silent, args.earfun_no_ldac, args.earfun_restart)
+        earfun = EarfunEarbuds(device, args.earfun, args.earfun_silent, args.earfun_no_ldac, args.earfun_restart,
+                               args.earfun_nc)
+    if args.tozo:
+        TozoEarbuds(device)
     if args.airpods:
         AirPodsEarbuds(device, args.airpods, args.airpods_opens, args.airpods_silent_connect,
                        args.airpods_no_adaptive)
@@ -1675,6 +1795,8 @@ async def main(args):
         await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC, auto_restart=True,
                                        advertising_data=data)
         print('advertising LE Audio (CAS)', flush=True)
+    if args.tozo:
+        await advertise_tozo(device)
     await device.set_discoverable(True)
     await device.set_connectable(True)
 
@@ -2056,7 +2178,7 @@ async def main(args):
         await emu_headset2.start_headset2(
             link, controller_class, CODEC_NAMES, sink_codec_capabilities(), make_audio_sink_service_sdp_records,
             args.second_codecs, args.second_delay_report, args.second_capture, PacketLoggerSnooper)
-    print(f'READY 127.0.0.1:{args.port} sink={SINK_ADDRESS}', flush=True)
+    print(f'READY 127.0.0.1:{args.port} sink={args.sink_address}', flush=True)
     await asyncio.get_running_loop().create_future()
 
 
@@ -2142,6 +2264,10 @@ if __name__ == '__main__':
                         help='the Bluetooth name, as an inquiry or a name request gets it')
     parser.add_argument('--no-eir-name', action='store_true',
                         help='answer inquiries without the name in the EIR (BlueCaster asks for it)')
+    parser.add_argument('--tozo', action='store_true',
+                        help="TOZO earbuds' noise control over LE (GATT service B610) at the classic address")
+    parser.add_argument('--sink-address', default=SINK_ADDRESS,
+                        help='the sink\'s public address (default %(default)s)')
     parser.add_argument('--dual-mode', action='store_true',
                         help="report BR/EDR support on BlueCaster's controller (BTstack inquires only then)")
     parser.add_argument('--le-audio-adv', action='store_true',
@@ -2233,6 +2359,8 @@ if __name__ == '__main__':
     parser.add_argument('--earfun-no-ldac', action='store_true', help='with --earfun, never list LDAC')
     parser.add_argument('--earfun-restart', action='store_true',
                         help='with --earfun, drop the link at a codec write and answer no page for 8 s')
+    parser.add_argument('--earfun-nc', action='store_true',
+                        help='with --earfun, answer the firmware read as an Air Pro 4 and serve noise control')
     parser.add_argument('--airpods', choices=sorted(AirPodsEarbuds.MODELS),
                         help="serve AirPods' control channel (L2CAP PSM 0x1001) as this model")
     parser.add_argument('--airpods-opens', action='store_true',

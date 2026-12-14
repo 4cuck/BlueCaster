@@ -1,0 +1,323 @@
+//! Earbuds that name no maker: a Device ID record of their chip's maker (an
+//! SDK default shared by many brands), or none, and no service of a maker's
+//! own. Several makers' earbuds look like that. While noise control would
+//! otherwise start nothing, the makers whose earbuds may be these are tried
+//! in turn ([`super::control::Pick::Probed`]): each sends one read that
+//! changes nothing, and goes on only when the answer is one that only its
+//! maker's firmware gives ([`super::control::Protocol::probe`]).
+//!
+//! Which makers are tried, and in which order, is [`PROBES`]: a maker is a
+//! candidate only when the device's SDP records show what its earbuds list
+//! ([`Probe::fits`]). A probe opens only a serial port record that SDP lists
+//! and that is not a firmware update service ([`serial_places`]): never a
+//! fixed channel, never an update service.
+
+use std::time::Duration;
+
+use bt_host::{BtHost, DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB, SdpRecord};
+
+use super::Place;
+
+/// Chip makers whose company id is the Device ID of many brands' earbuds:
+/// such a record tells nothing of the brand
+pub const CHIP_MAKERS: &[(u16, u16)] = &[
+    // Qualcomm (CSR), Qualcomm
+    (ID_SOURCE_BLUETOOTH, 0x000A),
+    (ID_SOURCE_BLUETOOTH, 0x001D),
+    (ID_SOURCE_BLUETOOTH, 0x00D7),
+    // ISSC (Microchip)
+    (ID_SOURCE_BLUETOOTH, 0x0039),
+    // Realtek
+    (ID_SOURCE_BLUETOOTH, 0x005D),
+    // Airoha
+    (ID_SOURCE_BLUETOOTH, 0x0094),
+    (ID_SOURCE_BLUETOOTH, 0x07E3),
+    // Bestechnic
+    (ID_SOURCE_BLUETOOTH, 0x02B0),
+    // Actions
+    (ID_SOURCE_BLUETOOTH, 0x03E0),
+    // Zhuhai Jieli
+    (ID_SOURCE_BLUETOOTH, JIELI),
+    // Bluetrum
+    (ID_SOURCE_BLUETOOTH, 0x0642),
+    // WuQi
+    (ID_SOURCE_BLUETOOTH, 0x076E),
+    // Nordic, by its USB vendor id
+    (ID_SOURCE_USB, 0x1915),
+];
+
+const JIELI: u16 = 0x05D6;
+
+/// The serial port service
+const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
+/// A firmware update service's UUIDs start so (the SDK of Bestechnic's
+/// chips, and others)
+const UPDATE_SERVICE: &str = "66666666-";
+/// A firmware update service's name starts so
+const UPDATE_NAME: &str = "OTA";
+/// The serial port record of Jieli's SDK is named so
+const JIELI_SERIAL_NAME: &str = "JL_SPP";
+
+/// A maker whose earbuds may be told by a probe
+pub struct Probe {
+    /// [`super::Vendor::id`]
+    pub vendor: &'static str,
+    /// Whether the device's SDP records show what that maker's earbuds list
+    /// (beside a serial port record a probe may open, [`serial_places`])
+    pub fits: fn(&[SdpRecord]) -> bool,
+}
+
+/// The makers tried, in this order. SoundPEATS and EarFun first: their read
+/// is one Qualcomm's own protocol knows as a status read and leaves
+/// unassigned, and both answer it, each with a model code of its own.
+/// Moondrop's is a standard read of the same protocol (the model name).
+/// UGREEN's and 1MORE's frames are their own: no other protocol known
+/// takes them for a request, but nothing is known either of what other
+/// firmware does with them, so they come last, 1MORE's (the least known)
+/// after UGREEN's.
+pub const PROBES: &[Probe] = &[
+    Probe { vendor: super::SOUNDPEATS, fits: any_serial_port },
+    Probe { vendor: super::EARFUN, fits: any_serial_port },
+    Probe { vendor: super::MOONDROP, fits: any_serial_port },
+    // Jieli's Device ID, or its serial port record's name: the headphones
+    // seen are on Jieli's chips
+    Probe { vendor: super::UGREEN, fits: jieli },
+    // A firmware update service beside the serial port: the earbuds seen are
+    // on Bestechnic's chips
+    Probe { vendor: super::ONEMORE, fits: update_service_beside },
+];
+
+/// The probe of a maker, if it has one
+pub fn probe(vendor: &str) -> Option<&'static Probe> {
+    PROBES.iter().find(|p| p.vendor == vendor)
+}
+
+/// No Device ID record, or a chip maker's
+pub fn no_maker(d: Option<DeviceId>) -> bool {
+    d.is_none_or(|d| CHIP_MAKERS.contains(&(d.source, d.vendor)))
+}
+
+/// The makers to probe on a device with these records, in the order tried:
+/// none when its Device ID names a maker, or when a vendor claims the device
+/// at the classic address `addr` by its Device ID, own service or address
+/// block ([`super::Vendor::claim_at`]; `kept`: the vendor an earlier
+/// connection's Device ID gave), whatever that vendor's mode. Only makers
+/// whose mode is Auto: developer mode's Never leaves them alone, and Always
+/// tries them anyway.
+pub fn candidates(addr: [u8; 6], records: &[SdpRecord], kept: Option<&str>) -> Vec<&'static str> {
+    candidates_in(addr, records, kept, super::mode)
+}
+
+/// [`candidates`], each maker's mode as `mode` gives it
+fn candidates_in(
+    addr: [u8; 6],
+    records: &[SdpRecord],
+    kept: Option<&str>,
+    mode: impl Fn(&str) -> super::Mode,
+) -> Vec<&'static str> {
+    let d = bt_host::device_id(records);
+    if !no_maker(d) {
+        return Vec::new();
+    }
+    let claimed =
+        super::VENDORS.iter().any(|v| v.claim_at(addr, d, v.lists_own_service(records), kept == Some(v.id)).theirs());
+    if claimed {
+        return Vec::new();
+    }
+    PROBES.iter().filter(|p| mode(p.vendor) == super::Mode::Auto && (p.fits)(records)).map(|p| p.vendor).collect()
+}
+
+/// Starts with `prefix`, case aside
+fn starts(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+}
+
+fn is_serial_port(r: &SdpRecord) -> bool {
+    r.classes.iter().any(|c| c.eq_ignore_ascii_case(SERIAL_PORT))
+}
+
+fn is_update(r: &SdpRecord) -> bool {
+    r.classes.iter().any(|c| starts(c, UPDATE_SERVICE)) || r.name.as_deref().is_some_and(|n| starts(n, UPDATE_NAME))
+}
+
+/// Where a probe looks: the RFCOMM channels of the serial port records that
+/// are not a firmware update service, nor share the channel of one, in the
+/// order listed
+pub fn serial_places(records: &[SdpRecord]) -> Vec<Place> {
+    let update: Vec<u8> = records.iter().filter(|r| is_update(r)).filter_map(|r| r.rfcomm_channel).collect();
+    let mut channels: Vec<u8> = Vec::new();
+    for r in records.iter().filter(|r| is_serial_port(r) && !is_update(r)) {
+        if let Some(c) = r.rfcomm_channel.filter(|c| !update.contains(c) && !channels.contains(c)) {
+            channels.push(c);
+        }
+    }
+    channels.into_iter().map(Place::Channel).collect()
+}
+
+fn any_serial_port(records: &[SdpRecord]) -> bool {
+    !serial_places(records).is_empty()
+}
+
+fn jieli(records: &[SdpRecord]) -> bool {
+    let id = bt_host::device_id(records).is_some_and(|d| (d.source, d.vendor) == (ID_SOURCE_BLUETOOTH, JIELI));
+    let named = records.iter().any(|r| {
+        is_serial_port(r)
+            && !is_update(r)
+            && r.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(JIELI_SERIAL_NAME))
+    });
+    any_serial_port(records) && (id || named)
+}
+
+fn update_service_beside(records: &[SdpRecord]) -> bool {
+    any_serial_port(records) && records.iter().any(is_update)
+}
+
+/// The pauses before the SDP records are asked for again while another
+/// query runs
+const RECORDS_RETRY: [Duration; 4] =
+    [Duration::from_millis(250), Duration::from_millis(500), Duration::from_secs(1), Duration::from_secs(2)];
+
+/// [`serial_places`] of the device (none when its records are not known)
+pub fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+    let mut pauses = RECORDS_RETRY.iter();
+    loop {
+        match host.device_services(addr) {
+            Ok(records) => return serial_places(&records),
+            Err(bt_host::ServicesError::Busy) => match pauses.next() {
+                Some(&pause) => std::thread::sleep(pause),
+                None => return Vec::new(),
+            },
+            Err(_) => return Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An address in no maker's block
+    const A: [u8; 6] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+
+    fn serial(channel: u8, name: Option<&str>) -> SdpRecord {
+        SdpRecord {
+            classes: vec![SERIAL_PORT.into()],
+            name: name.map(str::to_owned),
+            rfcomm_channel: Some(channel),
+            ..Default::default()
+        }
+    }
+
+    fn device_id(source: u16, vendor: u16, product: u16) -> SdpRecord {
+        SdpRecord { device_id: Some(DeviceId { source, vendor, product }), ..Default::default() }
+    }
+
+    fn ota(channel: u8) -> SdpRecord {
+        SdpRecord {
+            classes: vec!["66666666-6666-6666-6666-666666666666".into()],
+            name: Some("OTA1".into()),
+            rfcomm_channel: Some(channel),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_chip_makers_device_id_and_a_serial_port_make_candidates() {
+        // Qualcomm's default record, as on many brands' earbuds: the makers
+        // whose earbuds list only a serial port, in the order tried
+        let qualcomm = [device_id(1, 0x000A, 0xFFFF), serial(11, None)];
+        assert_eq!(
+            candidates(A, &qualcomm, None),
+            [super::super::SOUNDPEATS, super::super::EARFUN, super::super::MOONDROP]
+        );
+        // No Device ID at all: the same
+        assert_eq!(candidates(A, &[serial(1, None)], None).len(), 3);
+        // Jieli's default record and its serial port's name: UGREEN too
+        let jieli = [device_id(1, 0x05D6, 0x000A), serial(1, Some("JL_SPP"))];
+        assert_eq!(candidates(A, &jieli, None).last(), Some(&super::super::UGREEN));
+        assert!(candidates(A, &[serial(1, Some("JL_SPP"))], None).contains(&super::super::UGREEN));
+        // Bestechnic's update service beside the serial port: 1MORE too
+        let bes = [device_id(1, 0x02B0, 0x0000), ota(13), serial(18, Some("Spp1"))];
+        assert_eq!(candidates(A, &bes, None).last(), Some(&super::super::ONEMORE));
+        assert!(!candidates(A, &bes, None).contains(&super::super::UGREEN));
+    }
+
+    #[test]
+    fn a_makers_device_id_or_own_service_means_no_probe() {
+        // EarFun's own company id: EarFun claims it, nothing is probed
+        assert!(candidates(A, &[device_id(1, 0x0D72, 1), serial(11, None)], None).is_empty());
+        // Another brand's id, even one without noise control here
+        assert!(candidates(A, &[device_id(1, 0x0ECB, 1), serial(11, None)], None).is_empty());
+        // Sony's own service over a chip maker's Device ID
+        let sony = SdpRecord { classes: vec![super::super::sony::SERVICE_V2.into()], ..Default::default() };
+        assert!(candidates(A, &[device_id(1, 0x0094, 1), sony, serial(1, None)], None).is_empty());
+        // No Device ID now, Huawei's before (issue #842)
+        assert!(candidates(A, &[serial(1, None)], Some(super::super::HUAWEI)).is_empty());
+        // No serial port record a probe may open: nothing
+        assert!(candidates(A, &[device_id(1, 0x02B0, 0)], None).is_empty());
+        assert!(candidates(A, &[ota(13)], None).is_empty());
+    }
+
+    #[test]
+    fn an_address_block_means_no_probe_whatever_its_makers_mode() {
+        use super::super::{Mode, TOZO};
+        // In TOZO's block, with a chip maker's Device ID or none: TOZO's, as a
+        // Device ID claim, even with TOZO left alone in developer mode
+        let tozo_addr = [0x94, 0x4B, 0xF8, 1, 2, 3];
+        let never_tozo = |id: &str| if id == TOZO { Mode::Never } else { Mode::Auto };
+        for records in [vec![device_id(1, 0x000A, 0xFFFF), serial(11, None)], vec![serial(11, None)]] {
+            assert!(candidates_in(tozo_addr, &records, None, never_tozo).is_empty());
+            assert!(candidates_in(tozo_addr, &records, None, |_| Mode::Auto).is_empty());
+            assert_eq!(candidates_in(A, &records, None, never_tozo).len(), 3);
+        }
+    }
+
+    #[test]
+    fn never_and_always_take_a_maker_out_of_the_probes() {
+        use super::super::{EARFUN, MOONDROP, Mode, SOUNDPEATS};
+        let qualcomm = [device_id(1, 0x000A, 0xFFFF), serial(11, None)];
+        let modes = |never: &'static str, always: &'static str| {
+            move |id: &str| match id {
+                _ if id == never => Mode::Never,
+                _ if id == always => Mode::Always,
+                _ => Mode::Auto,
+            }
+        };
+        assert_eq!(candidates_in(A, &qualcomm, None, modes(SOUNDPEATS, "")), [EARFUN, MOONDROP]);
+        // Always: tried as developer mode says, not probed
+        assert_eq!(candidates_in(A, &qualcomm, None, modes(EARFUN, MOONDROP)), [SOUNDPEATS]);
+    }
+
+    #[test]
+    fn a_probe_opens_only_serial_ports_that_are_no_update_service() {
+        // 1MORE SonoFlow's records: the update service on 13, the serial
+        // port on 18
+        let sonoflow = [ota(13), serial(18, Some("Spp1"))];
+        assert!(matches!(serial_places(&sonoflow)[..], [Place::Channel(18)]));
+        // A serial port record that is the update service, or on its channel
+        let mut update_serial = serial(5, Some("OTA"));
+        update_serial.classes.push("66666666-6666-6666-6666-666666666666".into());
+        assert!(serial_places(&[update_serial, serial(13, None), ota(13)]).is_empty());
+        // Each channel once, in the order listed; records without a channel
+        // or of another class are passed over
+        let other = SdpRecord { classes: vec!["0000110b-0000-1000-8000-00805f9b34fb".into()], ..Default::default() };
+        let no_channel = SdpRecord { classes: vec![SERIAL_PORT.into()], ..Default::default() };
+        let places = serial_places(&[serial(12, None), other, no_channel, serial(1, None), serial(12, None)]);
+        assert!(matches!(places[..], [Place::Channel(12), Place::Channel(1)]));
+    }
+
+    #[test]
+    fn chip_makers_name_no_vendor() {
+        for &(source, vendor) in CHIP_MAKERS {
+            assert!(super::super::of(DeviceId { source, vendor, product: 0 }).is_none(), "{vendor:#06X}");
+        }
+        assert!(no_maker(None));
+        assert!(!no_maker(Some(DeviceId { source: 1, vendor: 0x0D72, product: 0 })));
+        // Each maker probed has a noise control, and no Device ID or service
+        // that names it so far (EarFun's company id is assumed, not seen)
+        for p in PROBES {
+            let v = super::super::vendor(p.vendor).unwrap();
+            assert!(v.control.is_some() && v.untested && v.services.is_empty(), "{}", p.vendor);
+        }
+    }
+}

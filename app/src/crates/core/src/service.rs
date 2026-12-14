@@ -915,8 +915,9 @@ impl crate::pc_link::Owner for LinkOwner {
 /// The vendor control of the stream's earbuds, and who controls them
 #[derive(Default)]
 struct EarbudsControl {
-    /// The stream's earbuds and their maker's control, while it streams
-    target: Option<(&'static crate::vendor::control::Control, Arc<BtHost>, [u8; 6])>,
+    /// The stream's earbuds and the makers whose control they may have,
+    /// while it streams
+    target: Option<(crate::vendor::control::Makers, Arc<BtHost>, [u8; 6])>,
     /// The devices each connected IPC client opened an RFCOMM channel to
     claims: std::collections::HashMap<u64, std::collections::HashSet<[u8; 6]>>,
     /// While a client controls the target's earbuds: their state as its
@@ -1949,6 +1950,10 @@ impl Inner {
         if codecs.vendor.is_none() {
             codecs.vendor = known.get(&addr.to_uppercase()).and_then(|k| k.vendor.clone());
         }
+        // Learnt from a probe
+        if codecs.probed.is_none() {
+            codecs.probed = known.get(&addr.to_uppercase()).and_then(|k| k.probed.clone());
+        }
         // Not listed, so never in what it offers now
         codecs.assumed = known.get(&addr.to_uppercase()).map(|k| k.assumed.clone()).unwrap_or_default();
         if known.get(&addr.to_uppercase()) == Some(&codecs) {
@@ -2043,6 +2048,27 @@ impl Inner {
         known.get(&addr.to_uppercase()).and_then(|k| k.vendor.clone())
     }
 
+    /// The vendor whose probe a device answered as theirs
+    /// ([`stream::KnownCodecs::probed`])
+    pub fn kept_probed(&self, addr: &str) -> Option<String> {
+        let known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
+        known.get(&addr.to_uppercase()).and_then(|k| k.probed.clone())
+    }
+
+    /// A device answered the probe of the vendor named `name` as theirs:
+    /// kept for its next connections (the log names no device)
+    pub fn record_probed(&self, addr: &str, name: &str) {
+        let Some(v) = crate::vendor::VENDORS.iter().find(|v| v.name == name) else { return };
+        let mut known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = known.entry(addr.to_uppercase()).or_default();
+        if entry.probed.as_deref() == Some(v.id) {
+            return;
+        }
+        tracing::info!("{}: kept as the earbuds' maker for their next connections", v.name);
+        entry.probed = Some(v.id.to_string());
+        self.save_codecs(&known);
+    }
+
     /// OPPO earbuds took the Hi-Res request already (issue #237)
     pub fn hi_res_asked(&self, addr: &str) -> bool {
         let known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
@@ -2124,18 +2150,14 @@ impl Inner {
             session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>);
     }
 
-    /// Opens a vendor's control channel of the stream to `device` (a
-    /// running one ends first). While an IPC client controls the earbuds
-    /// ([`Inner::external_channel`]), only watches what it does instead.
-    pub fn start_earbuds_control(
-        &self,
-        control: &'static crate::vendor::control::Control,
-        host: Arc<BtHost>,
-        device: [u8; 6],
-    ) {
+    /// Opens a vendor's control channel of the stream to `device`, of the
+    /// maker `makers` tries now (a running one ends first). While an IPC
+    /// client controls the earbuds ([`Inner::external_channel`]), only
+    /// watches what it does instead.
+    pub fn start_earbuds_control(&self, makers: crate::vendor::control::Makers, host: Arc<BtHost>, device: [u8; 6]) {
         let claimed = {
             let mut c = self.lock_earbuds_control();
-            c.target = Some((control, host.clone(), device));
+            c.target = Some((makers.clone(), host.clone(), device));
             c.watcher = None;
             c.shown = None;
             c.claimed(device)
@@ -2146,7 +2168,7 @@ impl Inner {
             self.start_watch(device);
             return;
         }
-        let session = crate::vendor::control::Session::start(control, host, device, self.event_sender());
+        let session = crate::vendor::control::Session::start(makers, host, device, self.event_sender());
         let old = std::mem::replace(
             &mut *self.earbuds.lock().unwrap_or_else(|e| e.into_inner()),
             session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>),
@@ -2180,15 +2202,23 @@ impl Inner {
 
     /// Starts watching another app's traffic with the stream's earbuds
     fn start_watch(&self, device: [u8; 6]) {
-        let Some((control, host, _)) = self.lock_earbuds_control().target.clone().filter(|t| t.2 == device) else {
+        let Some((makers, host, _)) = self.lock_earbuds_control().target.clone().filter(|t| t.2 == device) else {
             return;
         };
-        // May ask the device's SDP records: not under the lock
-        let places = (control.places)(&host, device);
-        let watcher = crate::vendor::control::Watcher::new(control, &places);
+        // The maker the session tried last; none while that maker was only
+        // probed and not found. May ask the device's SDP records: not under
+        // the lock.
+        let watcher = crate::vendor::control::Watcher::of(&makers, |control| (control.places)(&host, device));
         let mut c = self.lock_earbuds_control();
         if c.target.as_ref().is_some_and(|t| t.2 == device) && c.watcher.is_none() {
-            tracing::info!("{}: watching the other app's channel", watcher.name());
+            match watcher.name() {
+                Some(name) => tracing::info!("{name}: watching the other app's channel"),
+                None => tracing::info!(
+                    "earbuds control: the earbuds' maker is not known yet, the other app's channel is not read"
+                ),
+            }
+            // Kept even when it reads nothing: once the other app has gone,
+            // BlueCaster's own control starts again (external_client_gone)
             c.watcher = Some(watcher);
         }
     }
@@ -2252,10 +2282,10 @@ impl Inner {
                 _ => None,
             }
         };
-        if let Some((control, host, device)) = again {
+        if let Some((makers, host, device)) = again {
             tracing::info!("earbuds control: the other app has gone, BlueCaster controls the earbuds again");
             self.send_event(ServiceEvent::Buds(None));
-            self.start_earbuds_control(control, host, device);
+            self.start_earbuds_control(makers, host, device);
         }
     }
 
@@ -2486,6 +2516,8 @@ const GAME_PRESET: &str = "game_48";
 /// (issue #86: one pairing for both, as Windows does; it runs only with LE
 /// Audio on, where SM is set up).
 fn apply_dev_overrides(settings: &Settings) {
+    // Not a developer option, but applied with them: at start and each change
+    crate::volume_sync::set_show_indicator(settings.volume_sync && settings.volume_indicator);
     bt_host::set_ctkd(true);
     codec::dev::set_overrides(if settings.debug_mode { settings.dev_overrides } else { Default::default() });
     crate::vendor::set_overrides(if settings.debug_mode { settings.dev_vendors.clone() } else { Default::default() });
@@ -2898,6 +2930,12 @@ impl Service {
     /// Off while `mode` is in force. None: no earbuds connected that offer it.
     pub fn toggle_noise_control(&self, mode: ipc::NoiseMode) -> Option<ipc::NoiseMode> {
         self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.toggle_noise(mode))
+    }
+
+    /// The Next mode key: asks the connected earbuds for the mode after the
+    /// one in force. None: no earbuds with noise control connected.
+    pub fn cycle_noise_control(&self) -> Option<ipc::NoiseMode> {
+        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.cycle_noise())
     }
 
     /// Sets the connected Huawei earbuds' low latency; Home shows what they

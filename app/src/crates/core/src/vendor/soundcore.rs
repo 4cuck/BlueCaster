@@ -30,14 +30,30 @@
 //! While a stream runs, the same channel carries noise control ([`CONTROL`])
 //! and, for the models whose state layout holds it, multipoint.
 //! The sound mode is a few bytes whose first is the ambient mode (noise
-//! cancelling, transparency, normal); the rest is laid out per model. So
-//! only models whose layout is known by their digits get it, and a write
-//! changes only the ambient mode and, where the model has one, the choice
-//! between manual and adaptive noise cancelling: every other byte goes back
-//! as the earbuds reported it. Nothing is offered until they report their
-//! sound mode. A sub-mode of noise cancelling changes only while noise
-//! cancelling is on, so that comes first. A write the earbuds never
-//! acknowledge is not offered again.
+//! cancelling, transparency, normal); the rest is laid out per model, and
+//! the state holds it at a place of the model's. It is read from there:
+//! a byte some way before it gives the length of the block in between, and
+//! unless that length leads to the place the model keeps it at (another
+//! firmware may lay the state out otherwise), nothing is written. The
+//! sound mode's own read is sent after the state; many models never answer
+//! it, which is no error. Only the models whose writes were seen taken
+//! get the mode offered; the others' is only logged. A write sends the
+//! whole sound mode back as the earbuds hold it, with only the ambient mode
+//! and, where the model has one, the choice between manual and adaptive
+//! noise cancelling changed (and a few bytes in the form their model takes
+//! them): never fewer bytes. A sub-mode of noise cancelling changes only
+//! while noise cancelling is on, so that comes first. A write is sent once
+//! and acknowledged with an empty body; the earbuds may change other bytes
+//! themselves and some report nothing, so the state is read back a moment
+//! after. A report of what it wrote counts as both. A mode the earbuds do
+//! not take, or whose write goes unacknowledged, stays offered; a second
+//! time, it is not offered again until reported. Other models' ambient
+//! mode (the first byte) is only logged.
+//!
+//! The first reads may go unanswered while the earbuds settle after
+//! connecting: they are sent again after longer and longer pauses. A
+//! channel where nothing answers them, or on a model with nothing known to
+//! control, is closed ([`Protocol::wrong_place`]).
 //!
 //! Multipoint is read from the state, so only models whose state layout is
 //! known offer it. A write is acknowledged without its value: the state is
@@ -57,8 +73,9 @@
 //!
 //! While another app controls the earbuds over a channel of its own, its
 //! traffic is only watched ([`Protocol::observe`]): the mode comes from the
-//! sound mode the earbuds report, multipoint from the state they answer,
-//! for the models whose layout is known. A write they acknowledge leaves
+//! sound mode the earbuds report (only its ambient mode where the layout is
+//! not known), multipoint from the state they answer, for the models whose
+//! layout is known. A write they acknowledge leaves
 //! that setting unknown until they report it.
 //!
 //! Not tried with real earbuds yet: used only in developer mode
@@ -98,13 +115,13 @@ const LDAC_WRITE: [u8; 2] = [0x01, 0xFF];
 /// model's number, which confirms the layout.
 const STATE_LAYOUTS: &[(u32, usize, usize)] = &[
     // Space One (A3035)
-    (0xB3035, 7, 80),
+    (0xB3035, 7, 81),
 ];
 
 /// Where the state of a model holds multipoint, as [`STATE_LAYOUTS`]
 const MULTIPOINT_LAYOUTS: &[(u32, usize, usize)] = &[
-    // Space One (A3035)
-    (0xB3035, 7, 81),
+    // Space One (A3035): right after its LDAC setting
+    (0xB3035, 7, 82),
     // Liberty 5 (A3957), Sport X20 (A3968): the serial number where the
     // Liberty 4 earbuds have it
     (0xB3957, 16, 130),
@@ -117,7 +134,14 @@ const STATE_WAITS: [Duration; 3] =
     [Duration::from_millis(500), Duration::from_millis(1000), Duration::from_millis(1500)];
 /// The setting's own read: one try (no answer is common)
 const LDAC_READ_WAITS: [Duration; 1] = [Duration::from_millis(1500)];
-const WRITE_WAITS: [Duration; 3] = STATE_WAITS;
+/// A write is sent once: its acknowledgement is waited for as long as a
+/// read's three tries
+const WRITE_WAIT: Duration = Duration::from_secs(3);
+const WRITE_WAITS: [Duration; 1] = [WRITE_WAIT];
+/// When the first reads of noise control went unanswered: the pauses before
+/// they are sent again, as the earbuds may take a while to settle once
+/// connected. Then the place counts as one where nothing answers.
+const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
 /// SDP records asked for while another query runs
 const RECORDS_TRIES: usize = 5;
 const RECORDS_RETRY: Duration = Duration::from_millis(500);
@@ -242,8 +266,9 @@ fn own_service(records: &[bt_host::SdpRecord]) -> Option<&str> {
 }
 
 /// Where the control channel is: the UUID of the earbuds' own service and
-/// its model's digits, else the Serial Port
-fn places(host: &BtHost, addr: [u8; 6]) -> (Vec<Place>, Option<u32>) {
+/// its model's digits, else the Serial Port; and whether the SDP records
+/// were read
+fn places(host: &BtHost, addr: [u8; 6]) -> (Vec<Place>, Option<u32>, bool) {
     let mut records = None;
     for _ in 0..RECORDS_TRIES {
         match host.device_services(addr) {
@@ -272,7 +297,7 @@ fn places(host: &BtHost, addr: [u8; 6]) -> (Vec<Place>, Option<u32>) {
             None => "no service of their own listed, trying the Serial Port".into(),
         }
     );
-    (places, model)
+    (places, model, records.is_some())
 }
 
 /// Why a wait ended
@@ -302,7 +327,7 @@ struct Link<'a> {
 
 impl<'a> Link<'a> {
     fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
-        let (places, model) = places(host, addr);
+        let (places, model, _) = places(host, addr);
         let channel = Channel::open(host, addr, "Soundcore", &places)?;
         Some(Link { channel, packets: Packets::default(), inbox: VecDeque::new(), model })
     }
@@ -530,6 +555,8 @@ const EQ_LAYOUTS: &[EqLayout] = &[
     // Life Q35 (A3027), Life Q30 (A3028), Life 2 Neo (A3033)
     EqLayout { model: 0xB3027, serial: None, at: 2, channels: 1, bands: 8, drc: false },
     EqLayout { model: 0xB3028, serial: None, at: 2, channels: 1, bands: 8, drc: false },
+    // Life Q30 again: its service ends in 302A
+    EqLayout { model: 0xB302A, serial: None, at: 2, channels: 1, bands: 8, drc: false },
     EqLayout { model: 0xB3033, serial: None, at: 2, channels: 1, bands: 8, drc: false },
     // Vortex (A3031)
     EqLayout { model: 0xB3031, serial: None, at: 6, channels: 2, bands: 8, drc: false },
@@ -660,12 +687,16 @@ fn model_of(places: &[Place]) -> Option<u32> {
 }
 
 /// Where the control channel is ([`Control::places`]); their own service
-/// first, which tells [`CONTROL`]'s protocol the model
+/// first, which tells [`CONTROL`]'s protocol the model. SDP records not
+/// read (another query busy, say): no place yet, so the next open looks
+/// again, rather than the Serial Port alone for the rest of the stream.
 fn control_places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
-    places(host, addr).0
+    let (places, _, read) = places(host, addr);
+    if read { places } else { Vec::new() }
 }
 
-/// The sound mode's read, and its report when it changes on the earbuds
+/// The sound mode's read, answered by some models only, and its report when
+/// it changes on the earbuds
 const NOISE_READ: [u8; 2] = [0x06, 0x01];
 const NOISE_WRITE: [u8; 2] = [0x06, 0x81];
 
@@ -673,31 +704,167 @@ const NOISE_WRITE: [u8; 2] = [0x06, 0x81];
 const AMBIENT_NC: u8 = 0x00;
 const AMBIENT_TRANSPARENCY: u8 = 0x01;
 const AMBIENT_NORMAL: u8 = 0x02;
+/// Noise cancelling for flights, on the models that have it
+const AMBIENT_NC_FLIGHT: u8 = 0x03;
 /// Noise cancelling chosen by hand or adapting itself
 const NC_MANUAL: u8 = 0x00;
 const NC_ADAPTIVE: u8 = 0x01;
 
-/// The sound mode of a model
+/// The sound mode's own read: one try, as many models never answer it
+const NOISE_READ_WAIT: Duration = Duration::from_secs(1);
+/// From a write's acknowledgement to its read-back: the earbuds may change
+/// other bytes of the sound mode themselves, and some report nothing
+const READ_BACK: Duration = Duration::from_millis(500);
+
+/// The ambient mode, the first byte of every model's sound mode
+fn ambient(bytes: &[u8]) -> Option<NoiseMode> {
+    match *bytes.first()? {
+        AMBIENT_NC => Some(NoiseMode::NoiseCancellation),
+        AMBIENT_TRANSPARENCY => Some(NoiseMode::Transparency),
+        AMBIENT_NORMAL => Some(NoiseMode::Off),
+        _ => None,
+    }
+}
+
+/// The writes: sent once, never again ([`WRITE_WAIT`])
+fn is_write(command: [u8; 2]) -> bool {
+    [NOISE_WRITE, MULTIPOINT_WRITE, EQ_WRITE, EQ_WRITE_DRC].contains(&command)
+}
+
+/// The sound mode of a model, and where its state holds it
 struct Layout {
-    /// The model's digits in the service UUID
+    /// The model's digits in the service UUID (a variant has digits of its
+    /// own)
     model: u32,
-    /// Its length in bytes
+    /// Where the state holds the sound mode
+    at: usize,
+    /// Where the state holds the length of the block before the sound mode,
+    /// counted from this byte: it must lead to `at`, else the state is laid
+    /// out otherwise (another firmware) and nothing is written. None: a
+    /// layout without it, whose bytes are checked instead.
+    length_at: Option<usize>,
+    /// Its length in bytes: a write is always this long
     len: usize,
     /// Where it holds manual or adaptive noise cancelling, if it has both
     nc_mode: Option<usize>,
+    /// Written; else the mode is only logged
+    writable: bool,
+    /// A byte written with its lowest bit only: the others report status
+    low_bit: Option<usize>,
+    /// A byte written as 1 where it reads 1, else as 0
+    flag: Option<usize>,
+    /// A byte written as FF
+    ff: Option<usize>,
+    /// A write starts from the sound mode the earbuds report, never from
+    /// the one in their state (a byte there may read otherwise)
+    from_report: bool,
+    /// The ambient mode 3 is a kind of noise cancelling
+    flight: bool,
 }
 
+const ROW: Layout = Layout {
+    model: 0,
+    at: 0,
+    length_at: None,
+    len: 0,
+    nc_mode: None,
+    writable: false,
+    low_bit: None,
+    flag: None,
+    ff: None,
+    from_report: false,
+    flight: false,
+};
+
+/// A model of the older 4-byte layout: noise cancelling's scene,
+/// transparency's kind, a level
+const fn four(model: u32, at: usize, writable: bool) -> Layout {
+    Layout { model, at, len: 4, writable, ..ROW }
+}
+
+/// Written only for the models whose writes were seen taken; the others'
+/// mode is only logged
 const LAYOUTS: &[Layout] = &[
     // Liberty 4 NC (A3947)
-    Layout { model: 0xB3947, len: 7, nc_mode: Some(3) },
+    Layout {
+        model: 0xB3947,
+        at: 126,
+        length_at: Some(108),
+        len: 7,
+        nc_mode: Some(3),
+        writable: true,
+        low_bit: Some(4),
+        ..ROW
+    },
+    // Liberty 4 (A3953)
+    Layout { model: 0xB3953, at: 121, length_at: Some(103), len: 6, ..ROW },
+    // Liberty 4 Pro (A3954): a noise slider instead of a sub-mode
+    Layout {
+        model: 0xB3954,
+        at: 125,
+        length_at: Some(115),
+        len: 5,
+        writable: true,
+        ff: Some(4),
+        from_report: true,
+        flight: true,
+        ..ROW
+    },
+    // Liberty 5 (A3957)
+    Layout { model: 0xB3957, at: 119, length_at: Some(109), len: 7, nc_mode: Some(3), writable: true, ..ROW },
+    // Space A40 (A3936)
+    Layout { model: 0xB3936, at: 117, length_at: Some(103), len: 6, nc_mode: Some(3), writable: true, ..ROW },
+    // P40i (A3955)
+    Layout { model: 0xB3955, at: 119, length_at: Some(109), len: 7, nc_mode: Some(3), ..ROW },
+    // P30i (A3959), and R50i NC, a variant of it
+    Layout {
+        model: 0xB3959,
+        at: 64,
+        length_at: Some(54),
+        len: 7,
+        nc_mode: Some(3),
+        writable: true,
+        low_bit: Some(4),
+        flag: Some(5),
+        ..ROW
+    },
+    Layout { model: 0xB395B, at: 64, length_at: Some(54), len: 7, nc_mode: Some(3), ..ROW },
+    // P31i (D1202), and R60i NC, a variant of it
+    Layout { model: 0xD1202, at: 119, length_at: Some(109), len: 8, nc_mode: Some(3), ..ROW },
+    Layout { model: 0x1202C, at: 119, length_at: Some(109), len: 8, nc_mode: Some(3), ..ROW },
+    // Sport X20 (A3968)
+    Layout { model: 0xB3968, at: 117, length_at: Some(109), len: 6, nc_mode: Some(3), ..ROW },
     // Liberty 3 Pro (A3952)
-    Layout { model: 0xB3952, len: 6, nc_mode: Some(3) },
-    // Space One (A3035)
-    Layout { model: 0xB3035, len: 6, nc_mode: Some(3) },
+    Layout { model: 0xB3952, at: 121, length_at: Some(103), len: 6, nc_mode: Some(3), writable: true, ..ROW },
+    // Space One (A3035), Space One Pro (A3062)
+    Layout { model: 0xB3035, at: 69, length_at: Some(65), len: 6, nc_mode: Some(3), writable: true, ..ROW },
+    Layout { model: 0xB3062, at: 69, length_at: Some(65), len: 6, nc_mode: Some(3), writable: true, ..ROW },
     // Space Q45 (A3040)
-    Layout { model: 0xB3040, len: 6, nc_mode: Some(3) },
-    // Space 2 (D1402)
-    Layout { model: 0xD1402, len: 6, nc_mode: None },
+    Layout { model: 0xB3040, at: 49, length_at: Some(45), len: 6, nc_mode: Some(3), writable: true, ..ROW },
+    // Space 2 (D1402): no sub-mode
+    Layout { model: 0xD1402, at: 71, length_at: Some(65), len: 6, writable: true, ..ROW },
+    // Life Q30 (A3028, its service ending in 302A); Life Q35 (A3027),
+    // Life Tune (A3029), Life Tune Pro (A3030), Life Q20+ (A3045)
+    four(0xB302A, 35, true),
+    four(0xB3027, 35, false),
+    four(0xB3029, 35, false),
+    four(0xB3030, 35, false),
+    four(0xB3045, 35, false),
+    // Life Note 3 (A3933), Life P3 (A3939), Sport X10 (A3961), Dot 3i
+    // (A3982), Note 3i (A3983), A3i (A3992), P3i (A3993)
+    four(0xB3933, 116, false),
+    four(0xB3939, 116, false),
+    four(0xB3961, 116, false),
+    four(0xB3982, 116, false),
+    four(0xB3983, 116, false),
+    four(0xB3992, 116, false),
+    four(0xB3993, 116, false),
+    // Life Dot 2 NC (A3931), Life A2 NC (A3935), Vortex (A3031)
+    four(0xB3931, 36, false),
+    four(0xB3935, 36, false),
+    four(0xB3031, 36, false),
+    // Liberty Air 2 Pro (A3951)
+    four(0xB3951, 77, false),
 ];
 
 impl Layout {
@@ -713,21 +880,40 @@ impl Layout {
         modes
     }
 
-    /// The mode a sound mode of this layout holds
+    /// The mode a sound mode of this layout holds. Only of its own length:
+    /// written back, a sound mode of another length would send bytes no
+    /// source has seen.
     fn mode(&self, bytes: &[u8]) -> Option<NoiseMode> {
         if bytes.len() != self.len {
             return None;
         }
-        match bytes[0] {
-            AMBIENT_NC if self.nc_mode.is_some_and(|i| bytes[i] == NC_ADAPTIVE) => Some(NoiseMode::Adaptive),
-            AMBIENT_NC => Some(NoiseMode::NoiseCancellation),
-            AMBIENT_TRANSPARENCY => Some(NoiseMode::Transparency),
-            AMBIENT_NORMAL => Some(NoiseMode::Off),
-            _ => None,
+        if self.flight && bytes[0] == AMBIENT_NC_FLIGHT {
+            return Some(NoiseMode::NoiseCancellation);
+        }
+        match ambient(bytes)? {
+            NoiseMode::NoiseCancellation if self.nc_mode.is_some_and(|i| bytes[i] == NC_ADAPTIVE) => {
+                Some(NoiseMode::Adaptive)
+            }
+            mode => Some(mode),
         }
     }
 
-    /// `current` with `mode` in force, every other byte as it is
+    /// The sound mode in a state of this layout, once its place checks out
+    fn in_state<'a>(&self, state: &'a [u8]) -> Option<&'a [u8]> {
+        if let Some(l) = self.length_at {
+            (usize::from(*state.get(l)?) + l == self.at).then_some(())?;
+        }
+        let bytes = state.get(self.at..self.at + self.len)?;
+        self.mode(bytes)?;
+        // The older layout: a scene, a kind of transparency and a level
+        if self.length_at.is_none() && !(bytes[1] <= 3 && bytes[2] <= 1 && (bytes[3] <= 10 || bytes[3] == 0xFF)) {
+            return None;
+        }
+        Some(bytes)
+    }
+
+    /// `current` with `mode` in force, every other byte as it is but for
+    /// those the model takes in a form of their own
     fn with(&self, current: &[u8], mode: NoiseMode) -> Vec<u8> {
         let mut out = current.to_vec();
         out[0] = match mode {
@@ -743,20 +929,35 @@ impl Layout {
                 _ => {}
             }
         }
+        self.own_forms(&mut out);
         out
+    }
+
+    fn own_forms(&self, bytes: &mut [u8]) {
+        if let Some(i) = self.low_bit {
+            bytes[i] &= 1;
+        }
+        if let Some(i) = self.flag {
+            bytes[i] = u8::from(bytes[i] == 1);
+        }
+        if let Some(i) = self.ff {
+            bytes[i] = 0xFF;
+        }
     }
 
     /// The next sound mode to write on the way from `current` to `mode`;
     /// None: there. A sub-mode changes only while noise cancelling is on:
     /// noise cancelling comes first, the rest as it is.
     fn next_write(&self, current: &[u8], mode: NoiseMode) -> Option<Vec<u8>> {
-        let target = self.with(current, mode);
-        if target == current {
+        if self.mode(current) == Some(mode) {
             return None;
         }
-        if current[0] != AMBIENT_NC && target[0] == AMBIENT_NC && target[1..] != current[1..] {
+        let target = self.with(current, mode);
+        if current[0] != AMBIENT_NC && target[0] == AMBIENT_NC && self.nc_mode.is_some_and(|i| target[i] != current[i])
+        {
             let mut first = current.to_vec();
             first[0] = AMBIENT_NC;
+            self.own_forms(&mut first);
             return Some(first);
         }
         Some(target)
@@ -776,12 +977,28 @@ struct Noise {
     packets: Packets,
     model: Option<u32>,
     layout: Option<&'static Layout>,
-    /// The sound mode as last reported or acknowledged
+    /// The sound mode as last read (state or report)
     current: Option<Vec<u8>>,
+    /// The sound mode as the earbuds last reported it themselves
+    report: Option<Vec<u8>>,
+    /// The last state held the sound mode where the model keeps it
+    checked: bool,
+    /// The state's sound mode was not where the model keeps it, logged
+    check_failed: bool,
     /// The mode asked for, until written in full or given up
     asked: Option<NoiseMode>,
     waiting: Option<Sent>,
-    /// Not acknowledged: not offered again until reported
+    /// A report stood for the acknowledgement of the write waited for,
+    /// until then: an acknowledgement of it that comes after is not the
+    /// next write's
+    late_ack: Option<Instant>,
+    /// A sound mode write acknowledged, until read back
+    step: Option<Vec<u8>>,
+    /// The read-back of `step` is sent then
+    read_back: Option<Instant>,
+    /// Not taken once: still offered
+    missed: Vec<NoiseMode>,
+    /// Not taken twice: not offered again until reported
     refused: Vec<NoiseMode>,
     /// Requests sent once the one waited for is done
     queue: VecDeque<Vec<u8>>,
@@ -793,6 +1010,19 @@ struct Noise {
     /// The equalizer asked for (preset id, gains), and whether the earbuds
     /// acknowledged it
     eq_asked: Option<(EqAsked, bool)>,
+    /// Some packet of Soundcore's came on the channel
+    answered: bool,
+    /// The state answered once
+    state_seen: bool,
+    /// The first reads are sent again then ([`SETTLE_AGAIN`])
+    wake: Option<Instant>,
+    /// Pauses taken so far
+    rounds: usize,
+    /// The first reads went unanswered after every pause
+    settled_out: bool,
+    /// A mode not offered (a model not written, or not known), as last
+    /// logged
+    logged: Option<NoiseMode>,
 }
 
 impl Noise {
@@ -802,15 +1032,78 @@ impl Noise {
             model,
             layout: Layout::of(model),
             current: None,
+            report: None,
+            checked: false,
+            check_failed: false,
             asked: None,
             waiting: None,
+            late_ack: None,
+            step: None,
+            read_back: None,
+            missed: Vec::new(),
             refused: Vec::new(),
             queue: VecDeque::new(),
             multipoint: None,
             eq_layout: EqLayout::of(model),
             eq: None,
             eq_asked: None,
+            answered: false,
+            state_seen: false,
+            wake: None,
+            rounds: 0,
+            settled_out: false,
+            logged: None,
         }
+    }
+
+    /// Nothing is known to read or write on this model
+    fn nothing_known(&self) -> bool {
+        !self.reads_state()
+    }
+
+    /// Whether the sound mode is offered: a model written, whose state held
+    /// it where the model keeps it, and, where a write starts from their
+    /// report, once they reported it
+    fn offered(&self) -> bool {
+        self.layout.is_some_and(|l| l.writable && (!l.from_report || self.report.is_some())) && self.checked
+    }
+
+    /// The bytes a write starts from
+    fn base(&self) -> Option<&Vec<u8>> {
+        if self.layout?.from_report { self.report.as_ref() } else { self.current.as_ref() }
+    }
+
+    /// The reads that start noise control, while still unanswered
+    fn first_reads(&self) -> Vec<[u8; 2]> {
+        if self.reads_state() && !self.state_seen { vec![STATE] } else { Vec::new() }
+    }
+
+    /// A read given up on: while the first reads are unanswered, they are
+    /// sent again after a pause, a longer one each round
+    fn unanswered(&mut self, now: Instant) {
+        if self.first_reads().is_empty() || self.wake.is_some() || self.settled_out {
+            return;
+        }
+        match SETTLE_AGAIN.get(self.rounds) {
+            Some(&pause) => {
+                self.rounds += 1;
+                tracing::info!("Soundcore: no answer yet, reading again in {} s", pause.as_secs());
+                self.wake = Some(now + pause);
+            }
+            None => {
+                self.settled_out = true;
+                if !self.answered {
+                    tracing::info!("Soundcore: nothing answers on this channel");
+                }
+            }
+        }
+    }
+
+    /// A mode not offered: logged only
+    fn log_mode(&mut self, mode: Option<NoiseMode>) {
+        let Some(m) = mode.filter(|_| mode != self.logged) else { return };
+        tracing::info!("Soundcore: the earbuds report {m:?}; not offered on this model");
+        self.logged = mode;
     }
 
     /// The state answered: the equalizer, for the models whose layout is
@@ -861,13 +1154,21 @@ impl Noise {
 
     fn send(&mut self, bytes: Vec<u8>, out: &mut Out) {
         out.send(bytes.clone());
-        self.waiting = Some(Sent { bytes, tries: 1, until: Instant::now() + STATE_WAITS[0] });
+        let command = [bytes[5], bytes[6]];
+        let wait = if is_write(command) {
+            WRITE_WAIT
+        } else if command == NOISE_READ {
+            NOISE_READ_WAIT
+        } else {
+            STATE_WAITS[0]
+        };
+        self.waiting = Some(Sent { bytes, tries: 1, until: Instant::now() + wait });
     }
 
     /// Once nothing is waited for: the next step of a sound mode asked
     /// for, else the next request queued
     fn next(&mut self, out: &mut Out) {
-        if self.waiting.is_none() && self.asked.is_some() {
+        if self.waiting.is_none() && self.step.is_none() && self.asked.is_some() {
             self.write_next(out);
         }
         if self.waiting.is_none()
@@ -881,15 +1182,30 @@ impl Noise {
         MULTIPOINT_LAYOUTS.iter().any(|l| Some(l.0) == self.model)
     }
 
-    /// The state is read: for multipoint or the equalizer
+    /// The state is read: for the sound mode, multipoint or the equalizer
     fn reads_state(&self) -> bool {
-        self.has_multipoint() || self.eq_layout.is_some()
+        self.layout.is_some() || self.has_multipoint() || self.eq_layout.is_some()
     }
 
-    /// The state answered: multipoint, for the models whose layout is known
+    /// The state answered: the sound mode, multipoint and the equalizer,
+    /// for the models whose layout is known
     fn on_state(&mut self, body: &[u8], out: &mut Out) {
         if self.waiting_for(STATE) {
             self.waiting = None;
+        }
+        self.state_seen = true;
+        if let Some(layout) = self.layout {
+            match layout.in_state(body) {
+                Some(bytes) => {
+                    if !self.checked && self.check_failed {
+                        tracing::info!("Soundcore: the sound mode is where this model keeps it again");
+                    }
+                    self.checked = true;
+                    self.check_failed = false;
+                    self.on_sound_mode(layout, bytes, false, out);
+                }
+                None => self.not_in_place(body.len(), out),
+            }
         }
         self.on_eq_state(body, out);
         let Some(on) = multipoint_in_state(self.model, body) else { return };
@@ -906,6 +1222,25 @@ impl Noise {
             self.multipoint = None;
         }
         out.status.multipoint = Some(on);
+    }
+
+    /// The state holds no sound mode where the model keeps it (another
+    /// firmware may lay it out otherwise): nothing is written
+    fn not_in_place(&mut self, len: usize, out: &mut Out) {
+        if !self.check_failed {
+            tracing::info!(
+                "Soundcore: the state ({len} bytes) holds no sound mode where this model keeps it; nothing is written"
+            );
+        }
+        self.checked = false;
+        self.check_failed = true;
+        let (asked, step) = (self.asked.take(), self.step.take());
+        if asked.is_some() || step.is_some() {
+            tracing::info!("Soundcore: the sound mode asked for is not written");
+        }
+        self.read_back = None;
+        out.status.noise = None;
+        self.update_modes(out);
     }
 
     fn on_multipoint_ack(&mut self) {
@@ -925,37 +1260,97 @@ impl Noise {
 
     fn update_modes(&self, out: &mut Out) {
         out.status.noise_modes = match (self.layout, &self.current) {
-            (Some(l), Some(_)) => l.modes().into_iter().filter(|m| !self.refused.contains(m)).collect(),
+            (Some(l), Some(_)) if self.offered() => {
+                l.modes().into_iter().filter(|m| !self.refused.contains(m)).collect()
+            }
             _ => Vec::new(),
         };
     }
 
     /// Writes the next step towards the mode asked for, or ends the ask
     fn write_next(&mut self, out: &mut Out) {
-        let (Some(layout), Some(current), Some(mode)) = (self.layout, &self.current, self.asked) else { return };
-        match layout.next_write(current, mode) {
+        let (Some(layout), Some(mode)) = (self.layout, self.asked) else { return };
+        // In force as last read; else written from the bytes a write starts
+        // from
+        let now = self.current.as_deref().and_then(|c| layout.mode(c));
+        let write = match self.base().filter(|_| self.offered()) {
+            _ if now == Some(mode) => None,
+            Some(base) => layout.next_write(base, mode),
+            None => {
+                tracing::info!("Soundcore: {mode:?} not written, the sound mode is not read");
+                self.asked = None;
+                return;
+            }
+        };
+        match write {
             Some(bytes) => self.send(packet(NOISE_WRITE, &bytes), out),
             None => {
                 tracing::info!("Soundcore: {mode:?} in force");
                 self.asked = None;
-                out.status.noise = layout.mode(current);
+                out.status.noise = now;
             }
         }
     }
 
-    fn on_mode(&mut self, body: &[u8], out: &mut Out) {
-        let Some(layout) = self.layout else { return };
-        if self.waiting_for(NOISE_READ) {
-            self.waiting = None;
+    /// A mode written and acknowledged that the earbuds do not report, or
+    /// one never acknowledged: offered still the first time, not the second
+    fn not_taken(&mut self, mode: NoiseMode, out: &mut Out) {
+        if self.missed.contains(&mode) {
+            tracing::info!("Soundcore: {mode:?} not taken again, no longer offered");
+            self.refused.push(mode);
+            self.update_modes(out);
+        } else {
+            self.missed.push(mode);
         }
+    }
+
+    /// A sound mode from the state (`report` false) or reported by the
+    /// earbuds: what a write waited for compares with
+    fn on_sound_mode(&mut self, layout: &Layout, body: &[u8], report: bool, out: &mut Out) {
         let Some(mode) = layout.mode(body) else {
-            tracing::info!("Soundcore: a sound mode of {} bytes not understood", body.len());
+            tracing::info!(
+                "Soundcore: a sound mode of {} bytes not understood ({} expected, ambient mode {:?})",
+                body.len(),
+                layout.len,
+                ambient(body)
+            );
             return;
         };
-        if self.current.is_none() {
-            tracing::info!("Soundcore: sound mode reported ({mode:?})");
+        // While a write waits, a report of what it wrote, or of the mode
+        // asked for, is its acknowledgement and its read-back: some earbuds
+        // report the new mode at once
+        if report
+            && let Some(sent) = self.waiting.as_ref().filter(|w| w.bytes[5..7] == NOISE_WRITE)
+            && (sent.bytes[HEADER..sent.bytes.len() - 1] == *body || self.asked == Some(mode))
+        {
+            tracing::info!("Soundcore: the sound mode write confirmed by a report");
+            self.late_ack = Some(sent.until);
+            self.waiting = None;
+        }
+        if report {
+            self.report = Some(body.to_vec());
         }
         self.current = Some(body.to_vec());
+        // The read-back of a write acknowledged: taken if the earbuds hold
+        // the mode written
+        if let Some(step) = self.step.take() {
+            self.read_back = None;
+            let wrote = layout.mode(&step);
+            if wrote != Some(mode) {
+                tracing::info!("Soundcore: {wrote:?} acknowledged, the earbuds report {mode:?}");
+                if let Some(asked) = self.asked.take() {
+                    self.not_taken(asked, out);
+                }
+            }
+        }
+        if !self.offered() {
+            self.log_mode(Some(mode));
+            return;
+        }
+        if out.status.noise_modes.is_empty() && self.asked.is_none() {
+            tracing::info!("Soundcore: sound mode reported ({mode:?})");
+        }
+        self.missed.retain(|m| *m != mode);
         self.refused.retain(|m| *m != mode);
         // While a write runs, the mode shown waits for its end
         if self.asked.is_none() {
@@ -964,13 +1359,38 @@ impl Noise {
         self.update_modes(out);
     }
 
+    fn on_mode(&mut self, body: &[u8], out: &mut Out) {
+        if self.waiting_for(NOISE_READ) {
+            self.waiting = None;
+        }
+        match self.layout {
+            Some(layout) => self.on_sound_mode(layout, body, true, out),
+            None => self.log_mode(ambient(body)),
+        }
+    }
+
+    /// A write acknowledged (the body is empty): read back a moment later
     fn on_ack(&mut self) {
+        // The acknowledgement of a write a report confirmed before
+        if self.late_ack.take().is_some_and(|until| Instant::now() < until) {
+            return;
+        }
         if !self.waiting_for(NOISE_WRITE) {
             return;
         }
         let Some(sent) = self.waiting.take() else { return };
         // The body written, between the header and the checksum
-        self.current = Some(sent.bytes[HEADER..sent.bytes.len() - 1].to_vec());
+        self.step = Some(sent.bytes[HEADER..sent.bytes.len() - 1].to_vec());
+        self.read_back = Some(Instant::now() + READ_BACK);
+    }
+
+    /// The read-back of a write: the state, and the earbuds' own report
+    /// where a write starts from it
+    fn queue_read_back(&mut self) {
+        if self.layout.is_some_and(|l| l.from_report) {
+            self.queue.push_front(packet(NOISE_READ, &[]));
+        }
+        self.queue.push_front(packet(STATE, &[]));
     }
 }
 
@@ -979,22 +1399,26 @@ impl Protocol for Noise {
         "Soundcore"
     }
 
-    /// Reads the sound mode and the state, of a model whose layout of
-    /// each is known
+    /// Reads the state, then the sound mode's own read, which may go
+    /// unanswered
     fn start(&mut self, out: &mut Out) {
-        if self.layout.is_some() {
-            self.queue.push_back(packet(NOISE_READ, &[]));
-        } else {
+        if self.nothing_known() {
+            tracing::info!("Soundcore: nothing known to control on this model, the channel is closed");
+            return;
+        }
+        if self.layout.is_none() {
             tracing::info!("Soundcore: sound mode layout not known for this model, no noise control");
         }
-        if self.reads_state() {
-            self.queue.push_back(packet(STATE, &[]));
+        self.queue.push_back(packet(STATE, &[]));
+        if self.layout.is_some() {
+            self.queue.push_back(packet(NOISE_READ, &[]));
         }
         self.next(out);
     }
 
     fn received(&mut self, data: &[u8], out: &mut Out) {
         for p in self.packets.feed(data) {
+            self.answered = true;
             match p.command {
                 NOISE_READ => self.on_mode(&p.body, out),
                 NOISE_WRITE => self.on_ack(),
@@ -1034,29 +1458,53 @@ impl Protocol for Noise {
         self.next(out);
     }
 
+    /// Nothing of Soundcore's answered the first reads through every pause,
+    /// or nothing is known to control on this model: the channel is no use
+    fn wrong_place(&self) -> bool {
+        self.nothing_known() || (self.settled_out && !self.answered && self.waiting.is_none() && self.queue.is_empty())
+    }
+
     fn deadline(&self) -> Option<Instant> {
-        self.waiting.as_ref().map(|w| w.until)
+        [self.waiting.as_ref().map(|w| w.until), self.wake, self.read_back].into_iter().flatten().min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
-        let Some(w) = self.waiting.as_mut() else { return };
-        if now < w.until {
-            return;
+        // The pause after unanswered first reads: they go again
+        if self.wake.is_some_and(|t| t <= now) {
+            self.wake = None;
+            for command in self.first_reads() {
+                let bytes = packet(command, &[]);
+                if !self.queue.contains(&bytes) && self.waiting.as_ref().is_none_or(|w| w.bytes != bytes) {
+                    self.queue.push_back(bytes);
+                }
+            }
         }
-        if let Some(&wait) = STATE_WAITS.get(w.tries) {
+        if self.read_back.is_some_and(|t| t <= now) {
+            self.read_back = None;
+            self.queue_read_back();
+        }
+        let Some(w) = self.waiting.as_mut().filter(|w| w.until <= now) else {
+            self.next(out);
+            return;
+        };
+        let command = [w.bytes[5], w.bytes[6]];
+        // The state is read again; the sound mode's own read and a write
+        // never
+        if command == STATE
+            && let Some(&wait) = STATE_WAITS.get(w.tries)
+        {
             w.tries += 1;
             w.until = now + wait;
             out.send(w.bytes.clone());
             return;
         }
-        let command = [w.bytes[5], w.bytes[6]];
         self.waiting = None;
         match command {
             NOISE_WRITE => {
                 if let Some(mode) = self.asked.take() {
-                    tracing::info!("Soundcore: {mode:?} not acknowledged, no longer offered");
-                    self.refused.push(mode);
-                    self.update_modes(out);
+                    tracing::info!("Soundcore: {mode:?} not acknowledged, the sound mode read again");
+                    self.not_taken(mode, out);
+                    self.queue_read_back();
                 }
             }
             MULTIPOINT_WRITE => {
@@ -1068,15 +1516,21 @@ impl Protocol for Noise {
                 self.eq_asked = None;
             }
             STATE => {
-                tracing::info!("Soundcore: no answer to the state request");
+                tracing::info!("Soundcore: the state not answered");
                 if self.multipoint.is_some_and(|(_, acked)| acked) {
                     self.multipoint = None;
                 }
                 if self.eq_asked.is_some_and(|(_, acked)| acked) {
                     self.eq_asked = None;
                 }
+                if self.step.take().is_some() {
+                    tracing::info!("Soundcore: the sound mode write not read back");
+                    self.asked = None;
+                }
+                self.unanswered(now);
             }
-            _ => tracing::info!("Soundcore: no answer to the sound mode read"),
+            // Many models never answer the sound mode's own read
+            _ => tracing::debug!("Soundcore: no answer to the sound mode read"),
         }
         self.next(out);
     }
@@ -1089,14 +1543,21 @@ impl Protocol for Noise {
         }
         for p in self.packets.feed(data) {
             match p.command {
+                // Shown only, so the ambient mode will do where the rest of
+                // the sound mode is not known
                 NOISE_READ => {
-                    if let Some(mode) = self.layout.and_then(|l| l.mode(&p.body)) {
+                    if let Some(mode) = self.layout.and_then(|l| l.mode(&p.body)).or_else(|| ambient(&p.body)) {
                         out.status.noise = Some(mode);
                     }
                 }
                 // A write taken: the new mode is shown once reported
                 NOISE_WRITE => out.status.noise = None,
                 STATE => {
+                    if let Some(l) = self.layout
+                        && let Some(mode) = l.in_state(&p.body).and_then(|b| l.mode(b))
+                    {
+                        out.status.noise = Some(mode);
+                    }
                     if let Some(on) = multipoint_in_state(self.model, &p.body) {
                         out.status.multipoint = Some(on);
                     }
@@ -1204,14 +1665,14 @@ mod tests {
 
     #[test]
     fn ldac_in_a_known_state_layout() {
-        let mut state = vec![0u8; 82];
-        state[0] = 4;
-        state[1] = 0xFF;
-        state[2..7].copy_from_slice(b"01.23");
-        state[7..23].copy_from_slice(b"3035ABCDEF012345");
-        state[80] = 1;
+        // A Space One state as the headphones send it: 95 bytes, the
+        // sound modes at 69, LDAC at 81, multipoint at 82
+        let mut state = space_one_state(0);
         assert_eq!(ldac_in_state(Some(0xB3035), &state), Some(true));
-        state[80] = 0;
+        state[81] = 0;
+        assert_eq!(ldac_in_state(Some(0xB3035), &state), Some(false));
+        // The byte before it is not the setting
+        state[80] = 1;
         assert_eq!(ldac_in_state(Some(0xB3035), &state), Some(false));
         // Another model, none known, a serial of another model, cut short
         assert_eq!(ldac_in_state(Some(0xB3947), &state), None);
@@ -1219,7 +1680,7 @@ mod tests {
         let mut other = state.clone();
         other[7..11].copy_from_slice(b"3947");
         assert_eq!(ldac_in_state(Some(0xB3035), &other), None);
-        assert_eq!(ldac_in_state(Some(0xB3035), &state[..80]), None);
+        assert_eq!(ldac_in_state(Some(0xB3035), &state[..81]), None);
     }
 
     #[test]
@@ -1235,6 +1696,94 @@ mod tests {
     }
 
     #[test]
+    fn writes_of_the_models_written() {
+        let write = |model: u32, current: &str, mode: NoiseMode| {
+            let l = Layout::of(Some(model)).unwrap();
+            packet(NOISE_WRITE, &l.next_write(&hex(current), mode).unwrap())
+        };
+        // Liberty 5: every byte back as read
+        let reply = one(&hex("09 ff 00 00 01 06 01 11 00 01 50 00 00 00 00 00 72"));
+        assert_eq!(reply.body, hex("01 50 00 00 00 00 00"));
+        assert_eq!(
+            write(0xB3957, "01 50 00 00 00 00 00", NoiseMode::NoiseCancellation),
+            hex("08 ee 00 00 00 06 81 11 00 00 50 00 00 00 00 00 de")
+        );
+        // Liberty 4 Pro: five bytes, the last one FF
+        let reply = one(&hex("09 ff 00 00 01 06 01 0f 00 01 01 00 00 ff 20"));
+        assert_eq!(
+            write(0xB3954, &hex_str(&reply.body), NoiseMode::NoiseCancellation),
+            hex("08 ee 00 00 00 06 81 0f 00 00 01 00 00 ff 8c")
+        );
+        assert_eq!(packet(NOISE_WRITE, &hex("02 06 00 00 ff")), hex("08 ee 00 00 00 06 81 0f 00 02 06 00 00 ff 93"));
+        let l = Layout::of(Some(0xB3954)).unwrap();
+        // The slider moved by the earbuds, noise cancelling for flights
+        assert_eq!(
+            l.mode(&one(&hex("09 ff 00 00 01 06 01 0f 00 00 0b 00 00 ff 29")).body),
+            Some(NoiseMode::NoiseCancellation)
+        );
+        assert_eq!(l.mode(&hex("03 0b 00 00 ff")), Some(NoiseMode::NoiseCancellation));
+        assert_eq!(l.next_write(&hex("03 0b 00 00 ff"), NoiseMode::NoiseCancellation), None);
+        assert_eq!(l.next_write(&hex("01 01 00 00 00"), NoiseMode::Off), Some(hex("02 01 00 00 ff")));
+        assert_eq!(l.modes().len(), 3);
+        // Life Q30: four bytes
+        assert_eq!(
+            write(0xB302A, "02 01 00 00", NoiseMode::Transparency),
+            hex("08 ee 00 00 00 06 81 0e 00 01 01 00 00 8d")
+        );
+        assert_eq!(one(&hex("09 ff 00 00 01 06 01 0e 00 00 02 00 00 20")).body, hex("00 02 00 00"));
+        // Space A40, and its report after the write
+        assert_eq!(
+            write(0xB3936, "02 30 01 00 01 00", NoiseMode::NoiseCancellation),
+            hex("08 ee 00 00 00 06 81 10 00 00 30 01 00 01 00 bf")
+        );
+        assert_eq!(one(&hex("09 ff 00 00 01 06 01 10 00 00 30 01 00 01 00 52")).body, hex("00 30 01 00 01 00"));
+        // P30i: the wind byte's lowest bit, the next one 0 or 1
+        assert_eq!(
+            write(0xB3959, "02 25 00 00 02 ff 00", NoiseMode::NoiseCancellation),
+            hex("08 ee 00 00 00 06 81 11 00 00 25 00 00 00 00 00 b3")
+        );
+        assert_eq!(one(&hex("09 ff 00 00 01 06 01 11 00 00 25 00 00 00 00 00 46")).body, hex("00 25 00 00 00 00 00"));
+        // Space One Pro: normal with adaptive chosen, to noise cancelling
+        // by hand: noise cancelling first
+        let reply = one(&hex("09 ff 00 00 01 06 01 10 00 02 50 01 01 00 05 79"));
+        assert_eq!(
+            write(0xB3062, &hex_str(&reply.body), NoiseMode::NoiseCancellation),
+            hex("08 ee 00 00 00 06 81 10 00 00 50 01 01 00 05 e4")
+        );
+        assert_eq!(
+            write(0xB3062, &hex_str(&reply.body), NoiseMode::Adaptive),
+            write(0xB3062, "02 50 01 01 00 05", NoiseMode::NoiseCancellation)
+        );
+        // Space 2
+        assert_eq!(
+            write(0xD1402, "02 5f ff 00 00 01", NoiseMode::NoiseCancellation),
+            hex("08 ee 00 00 00 06 81 10 00 00 5f ff 00 00 01 ec")
+        );
+        assert_eq!(
+            write(0xD1402, "00 5f ff 00 00 01", NoiseMode::Off),
+            hex("08 ee 00 00 00 06 81 10 00 02 5f ff 00 00 01 ee")
+        );
+        // Liberty 4 NC: the wind byte's lowest bit only
+        assert_eq!(
+            write(0xB3947, "02 50 00 01 03 01 02", NoiseMode::Adaptive),
+            hex("08 ee 00 00 00 06 81 11 00 00 50 00 01 01 01 02 e3")
+        );
+        // Space Q45, Liberty 3 Pro
+        assert_eq!(
+            write(0xB3040, "00 50 00 01 01 05", NoiseMode::Off),
+            hex("08 ee 00 00 00 06 81 10 00 02 50 00 01 01 05 e6")
+        );
+        assert_eq!(
+            write(0xB3952, "01 30 00 00 01 01", NoiseMode::NoiseCancellation),
+            hex("08 ee 00 00 00 06 81 10 00 00 30 00 00 01 01 bf")
+        );
+    }
+
+    fn hex_str(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
     fn layouts() {
         let l4 = Layout::of(Some(0xB3947)).unwrap();
         assert_eq!(l4.modes().len(), 4);
@@ -1243,9 +1792,11 @@ mod tests {
         assert_eq!(l4.mode(&hex("00 30 01 01 01 01 03")), Some(NoiseMode::Adaptive));
         assert_eq!(l4.mode(&hex("00 30 01 02 01 01 03")), Some(NoiseMode::NoiseCancellation));
         assert_eq!(l4.mode(&hex("01 30 01 00 01 01 03")), Some(NoiseMode::Transparency));
-        // Another length, an ambient mode not known
+        // Another length, an ambient mode not known, flights not on this
+        // model
         assert_eq!(l4.mode(&hex("02 50 01 00 01 01")), None);
         assert_eq!(l4.mode(&hex("05 50 01 00 01 01 03")), None);
+        assert_eq!(l4.mode(&hex("03 50 01 00 01 01 03")), None);
         // Normal to adaptive: noise cancelling first, then the sub-mode
         let normal = hex("02 50 01 00 01 01 03");
         let first = l4.next_write(&normal, NoiseMode::Adaptive).unwrap();
@@ -1263,8 +1814,53 @@ mod tests {
         assert_eq!(space2.mode(&hex("01 5f ff 00 00 01")), Some(NoiseMode::Transparency));
         assert_eq!(space2.mode(&hex("00 3f ff 00 00 01")), Some(NoiseMode::NoiseCancellation));
         assert_eq!(space2.next_write(&hex("01 5f ff 00 00 01"), NoiseMode::Off), Some(hex("02 5f ff 00 00 01")));
-        assert!(Layout::of(Some(0xB3936)).is_none());
+        // Variants by their own digits; one not known, none
+        assert!(Layout::of(Some(0xB302A)).unwrap().writable);
+        assert!(!Layout::of(Some(0xB3028)).is_some_and(|l| l.writable));
+        assert!(!Layout::of(Some(0xB395B)).unwrap().writable);
+        assert!(Layout::of(Some(0xB3956)).is_none());
         assert!(Layout::of(None).is_none());
+        // Every row in its place: the length before it ends there
+        for l in LAYOUTS {
+            assert!(l.length_at.is_none_or(|at| at < l.at && l.at - at < 0x40), "{:05X}", l.model);
+            assert!([l.nc_mode, l.low_bit, l.flag, l.ff].into_iter().flatten().all(|i| i > 0 && i < l.len));
+        }
+    }
+
+    /// A state of a model with its sound mode where the model keeps it, and
+    /// the length before it that leads there
+    fn state_of(model: u32, sound_mode: &str) -> Vec<u8> {
+        let l = Layout::of(Some(model)).unwrap();
+        let mut state = vec![0u8; l.at + l.len + 12];
+        if let Some(at) = l.length_at {
+            state[at] = (l.at - at) as u8;
+        }
+        let bytes = hex(sound_mode);
+        state[l.at..l.at + bytes.len()].copy_from_slice(&bytes);
+        state
+    }
+
+    #[test]
+    fn the_sound_mode_in_the_state() {
+        let l5 = Layout::of(Some(0xB3957)).unwrap();
+        let state = state_of(0xB3957, "01 50 00 00 00 00 00");
+        assert_eq!(l5.in_state(&state), Some(&hex("01 50 00 00 00 00 00")[..]));
+        // The length before it leads elsewhere (another firmware), an
+        // ambient mode not known, cut short
+        let mut moved = state.clone();
+        moved[109] = 0x0B;
+        assert_eq!(l5.in_state(&moved), None);
+        let mut unknown = state.clone();
+        unknown[119] = 0x07;
+        assert_eq!(l5.in_state(&unknown), None);
+        assert_eq!(l5.in_state(&state[..125]), None);
+        // The older layout: its bytes checked instead
+        let q30 = Layout::of(Some(0xB302A)).unwrap();
+        assert_eq!(q30.in_state(&state_of(0xB302A, "01 02 00 0a")), Some(&hex("01 02 00 0a")[..]));
+        assert_eq!(q30.in_state(&state_of(0xB302A, "01 02 00 ff")), Some(&hex("01 02 00 ff")[..]));
+        assert_eq!(q30.in_state(&state_of(0xB302A, "01 04 00 00")), None);
+        assert_eq!(q30.in_state(&state_of(0xB302A, "01 02 02 00")), None);
+        assert_eq!(q30.in_state(&state_of(0xB302A, "01 02 00 0b")), None);
     }
 
     fn report(body: &str) -> Vec<u8> {
@@ -1277,27 +1873,61 @@ mod tests {
 
     const ACK: &str = "09 ff 00 00 01 06 81 0a 00 9a";
 
-    #[test]
-    fn a_mode_is_written_step_by_step() {
-        let mut p = Noise::new(Some(0xB3947));
+    /// Started on the state of a model; its own read sent after it and left
+    /// unanswered
+    fn started(model: u32, sound_mode: &str) -> (Noise, Out) {
+        let mut p = Noise::new(Some(model));
         let mut out = Out::default();
         p.start(&mut out);
-        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
-        // The answer in pieces, after a battery report
-        let mut stream = hex("09 ff 00 00 01 01 03 0c 00 03 04 20");
-        stream.extend(report("02 50 01 00 01 01 03"));
-        for piece in stream.chunks(4) {
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        for piece in from_earbuds(STATE, &state_of(model, sound_mode)).chunks(9) {
             p.received(piece, &mut out);
         }
+        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(p.deadline(), None);
+        assert!(!p.wrong_place());
+        (p, out)
+    }
+
+    /// The read-back after an acknowledgement, a moment later
+    fn read_back(p: &mut Noise, out: &mut Out, model: u32, sound_mode: &str) {
+        p.received(&hex(ACK), out);
+        assert!(out.take_sent().is_empty());
+        let at = p.deadline().unwrap();
+        assert!(at >= Instant::now() + READ_BACK - Duration::from_millis(100));
+        p.timer(at, out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        p.received(&from_earbuds(STATE, &state_of(model, sound_mode)), out);
+    }
+
+    #[test]
+    fn a_mode_is_read_from_the_state_written_and_read_back() {
+        let (mut p, mut out) = started(0xB3957, "02 50 00 00 00 00 00");
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
         assert_eq!(out.status.noise_modes.len(), 4);
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("01 50 00 00 00 00 00"))]);
+        // Shown once read back, with the bytes the earbuds changed
+        read_back(&mut p, &mut out, 0xB3957, "01 55 00 00 00 00 00");
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        assert_eq!(p.current, Some(hex("01 55 00 00 00 00 00")));
         assert_eq!(p.deadline(), None);
+        // The next write starts from them
+        p.set_noise(NoiseMode::Off, &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("02 55 00 00 00 00 00"))]);
+    }
+
+    #[test]
+    fn a_mode_is_written_step_by_step() {
+        let (mut p, mut out) = started(0xB3947, "02 50 01 00 03 01 03");
         p.set_noise(NoiseMode::Adaptive, &mut out);
         assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("00 50 01 00 01 01 03"))]);
-        p.received(&hex(ACK), &mut out);
+        read_back(&mut p, &mut out, 0xB3947, "00 50 01 00 03 01 03");
         assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("00 50 01 01 01 01 03"))]);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
-        p.received(&hex(ACK), &mut out);
+        read_back(&mut p, &mut out, 0xB3947, "00 50 01 01 01 01 03");
         assert!(out.take_sent().is_empty());
         assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
         // Changed on the earbuds
@@ -1306,50 +1936,257 @@ mod tests {
     }
 
     #[test]
-    fn a_write_never_acknowledged_goes() {
-        let mut p = Noise::new(Some(0xD1402));
-        let mut out = Out::default();
-        p.start(&mut out);
-        p.received(&report("00 3f ff 00 00 01"), &mut out);
-        out.take_sent();
-        p.set_noise(NoiseMode::Transparency, &mut out);
-        while let Some(at) = p.deadline() {
-            p.timer(at, &mut out);
-        }
-        // Sent three times, then given up
-        assert_eq!(out.take_sent(), vec![packet(NOISE_WRITE, &hex("01 3f ff 00 00 01")); 3]);
-        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
-        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
+    fn a_mode_acknowledged_but_not_taken() {
+        let (mut p, mut out) = started(0xB3957, "02 50 00 00 00 00 00");
+        let write = packet(NOISE_WRITE, &hex("00 50 00 00 00 00 00"));
+        // Acknowledged, the read-back shows the mode as it was: still
+        // offered
+        p.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        assert_eq!(out.take_sent(), std::slice::from_ref(&write));
+        read_back(&mut p, &mut out, 0xB3957, "02 50 00 00 00 00 00");
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert_eq!(out.status.noise_modes.len(), 4);
+        assert!(p.asked.is_none());
+        // A second time: no longer offered, nothing written again
+        p.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        assert_eq!(out.take_sent(), [write]);
+        read_back(&mut p, &mut out, 0xB3957, "02 50 00 00 00 00 00");
+        assert!(out.take_sent().is_empty());
+        assert!(!out.status.noise_modes.contains(&NoiseMode::NoiseCancellation));
+        assert_eq!(p.deadline(), None);
+        // Reported, offered again
+        p.received(&report("00 50 00 00 00 00 00"), &mut out);
+        assert_eq!(out.status.noise_modes.len(), 4);
     }
 
     #[test]
-    fn nothing_offered_without_a_known_layout_or_a_report() {
-        // A model not known: nothing asked, a report ignored
-        let mut p = Noise::new(Some(0xB3936));
+    fn a_write_never_acknowledged_goes_on_the_second_time() {
+        let (mut p, mut out) = started(0xD1402, "00 3f ff 00 00 01");
+        let write = packet(NOISE_WRITE, &hex("01 3f ff 00 00 01"));
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        assert_eq!(out.take_sent(), std::slice::from_ref(&write));
+        // Sent once, then the state read back: still offered
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        p.received(&from_earbuds(STATE, &state_of(0xD1402, "00 3f ff 00 00 01")), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(out.status.noise_modes.len(), 3);
+        // Again not acknowledged: no longer offered
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        assert_eq!(out.take_sent(), [write]);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
+        p.received(&from_earbuds(STATE, &state_of(0xD1402, "00 3f ff 00 00 01")), &mut out);
+        assert_eq!(p.deadline(), None);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // Reported, offered again
+        p.received(&report("01 3f ff 00 00 01"), &mut out);
+        assert_eq!(out.status.noise_modes.len(), 3);
+        assert!(!p.wrong_place());
+    }
+
+    #[test]
+    fn a_report_of_the_mode_written_is_its_acknowledgement() {
+        let (mut p, mut out) = started(0xB3936, "02 30 01 00 01 00");
+        // Normal to adaptive: each step confirmed by a report alone
+        p.set_noise(NoiseMode::Adaptive, &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("00 30 01 00 01 00"))]);
+        p.received(&report("00 30 01 00 01 00"), &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("00 30 01 01 01 00"))]);
+        // The first step's acknowledgement, late: not the second's
+        p.received(&hex(ACK), &mut out);
+        assert!(p.waiting_for(NOISE_WRITE));
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        p.received(&report("00 30 01 01 01 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        assert_eq!(p.deadline(), None);
+        assert!(out.take_sent().is_empty());
+        // Another mode reported while a write waits: not its answer
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("01 30 01 01 01 00"))]);
+        p.received(&report("02 30 01 01 01 00"), &mut out);
+        assert!(p.waiting_for(NOISE_WRITE));
+        p.received(&report("01 30 01 01 01 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        assert_eq!(out.status.noise_modes.len(), 4);
+        p.received(&hex(ACK), &mut out);
+        // A report after an acknowledgement is the read-back
+        p.set_noise(NoiseMode::Off, &mut out);
+        out.take_sent();
+        p.received(&hex(ACK), &mut out);
+        assert!(p.read_back.is_some());
+        p.received(&report("02 30 01 01 01 00"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert_eq!(p.deadline(), None);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn a_state_laid_out_otherwise_is_read_only() {
+        let mut p = Noise::new(Some(0xB3947));
         let mut out = Out::default();
         p.start(&mut out);
-        p.received(&report("00 30 01 00 01 01 03"), &mut out);
-        assert!(out.take_sent().is_empty());
+        let mut state = state_of(0xB3947, "02 50 01 00 01 01 03");
+        state[108] = 0x18;
+        p.received(&from_earbuds(STATE, &state), &mut out);
         assert!(out.status.noise_modes.is_empty());
-        // No answer to the read: nothing offered, until a report comes
+        assert_eq!(out.status.noise, None);
+        // Its own report: logged, not offered, nothing written
+        p.received(&report("02 50 01 00 01 01 03"), &mut out);
+        assert_eq!(p.logged, Some(NoiseMode::Off));
+        assert!(out.status.noise_modes.is_empty());
+        p.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[]), packet(NOISE_READ, &[])]);
+        assert!(!p.wrong_place());
+        // A state in place: offered
+        p.received(&from_earbuds(STATE, &state_of(0xB3947, "02 50 01 00 01 01 03")), &mut out);
+        assert_eq!(out.status.noise_modes.len(), 4);
+        // A write running when it no longer checks out ends
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        out.take_sent();
+        p.received(&hex(ACK), &mut out);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        p.received(&from_earbuds(STATE, &state), &mut out);
+        assert!(p.asked.is_none() && p.step.is_none());
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(p.deadline(), None);
+    }
+
+    #[test]
+    fn a_write_starts_from_their_report_where_the_model_needs_it() {
+        // Liberty 4 Pro: the state's wind byte reads otherwise; nothing
+        // offered until the earbuds report their sound mode
+        let mut p = Noise::new(Some(0xB3954));
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.received(&from_earbuds(STATE, &state_of(0xB3954, "01 01 00 67 ff")), &mut out);
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(out.take_sent(), [packet(STATE, &[]), packet(NOISE_READ, &[])]);
+        p.received(&hex("09 ff 00 00 01 06 01 0f 00 01 01 00 00 ff 20"), &mut out);
+        assert_eq!(out.status.noise_modes.len(), 3);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        p.set_noise(NoiseMode::NoiseCancellation, &mut out);
+        assert_eq!(out.take_sent(), [hex("08 ee 00 00 00 06 81 0f 00 00 01 00 00 ff 8c")]);
+        // Read back: the state, then their report
+        p.received(&hex(ACK), &mut out);
+        p.timer(p.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        p.received(&from_earbuds(STATE, &state_of(0xB3954, "00 0b 00 67 ff")), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
+        p.received(&hex("09 ff 00 00 01 06 01 0f 00 00 0b 00 00 ff 29"), &mut out);
+        p.set_noise(NoiseMode::Off, &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("02 0b 00 00 ff"))]);
+    }
+
+    #[test]
+    fn nothing_offered_without_a_known_layout_or_a_state() {
+        // A model not known, or none: nothing asked, a report ignored, the
+        // channel is no use
+        for model in [Some(0xB3956), None] {
+            let mut p = Noise::new(model);
+            let mut out = Out::default();
+            p.start(&mut out);
+            assert!(p.wrong_place());
+            p.received(&report("00 30 01 00 01 01 03"), &mut out);
+            assert!(out.take_sent().is_empty());
+            assert_eq!(out.status, ipc::BudsStatus::default());
+        }
+        // No answer to the state: nothing offered, though a report comes
         let mut p = Noise::new(Some(0xB3035));
         let mut out = Out::default();
         p.start(&mut out);
+        assert!(!p.wrong_place());
         while let Some(at) = p.deadline() {
+            assert!(!p.wrong_place());
             p.timer(at, &mut out);
         }
-        // The sound mode read, then the state (multipoint): three tries each
+        // The state three times, first and after every pause, its own read
+        // once
         let sent = out.take_sent();
-        assert_eq!(sent.len(), 6);
-        assert_eq!(sent[3], packet(STATE, &[]));
+        assert_eq!(sent.len(), 3 * (SETTLE_AGAIN.len() + 1) + 1);
+        assert_eq!(sent[3], packet(NOISE_READ, &[]));
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.multipoint, None);
-        // A report of another length is not understood
-        p.received(&report("00 30 01 00 01 01 03"), &mut out);
-        assert!(out.status.noise_modes.is_empty());
+        assert!(p.wrong_place());
         p.received(&report("00 30 00 01 00 03"), &mut out);
-        assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
+        assert!(out.status.noise_modes.is_empty());
+        assert_eq!(p.logged, Some(NoiseMode::Adaptive));
+    }
+
+    #[test]
+    fn the_first_reads_go_again_after_pauses() {
+        let mut p = Noise::new(Some(0xB3947));
+        let mut out = Out::default();
+        p.start(&mut out);
+        let mut sent = out.take_sent();
+        // Three tries, the sound mode's own read once, a pause of 3 s,
+        // then the state again
+        while p.wake.is_none() || p.waiting.is_some() {
+            p.timer(p.deadline().unwrap(), &mut out);
+        }
+        let paused = p.deadline().unwrap();
+        p.timer(paused, &mut out);
+        sent.extend(out.take_sent());
+        let state = packet(STATE, &[]);
+        assert_eq!(sent, [state.clone(), state.clone(), state.clone(), packet(NOISE_READ, &[]), state]);
+        // Answered in the second round: offered, nothing read again
+        p.received(&from_earbuds(STATE, &state_of(0xB3947, "02 50 01 00 01 01 03")), &mut out);
         assert_eq!(out.status.noise_modes.len(), 4);
+        assert_eq!(p.deadline(), None);
+        assert!(!p.wrong_place());
+        // Anything of Soundcore's that answered keeps the channel, though
+        // the state never is
+        let mut p = Noise::new(Some(0xB3947));
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.received(&hex("09 ff 00 00 01 01 03 0c 00 03 04 20"), &mut out);
+        let mut pauses = Vec::new();
+        while let Some(at) = p.deadline() {
+            let before = p.wake;
+            p.timer(at, &mut out);
+            if let Some(wake) = p.wake.filter(|_| before.is_none()) {
+                pauses.push(wake - at);
+            }
+        }
+        assert_eq!(out.take_sent().len(), 3 * (SETTLE_AGAIN.len() + 1) + 1);
+        assert!(!p.wrong_place());
+        // Bounded: a longer pause each round, then no more
+        assert_eq!(pauses, SETTLE_AGAIN);
+        assert!(p.settled_out);
+    }
+
+    #[test]
+    fn a_model_not_written_is_logged_only() {
+        // Sport X20: the mode from the state, multipoint too, nothing
+        // offered or written
+        let mut state = state_of(0xB3968, "01 32 01 00 00 ff");
+        state[126] = 1;
+        state[16..20].copy_from_slice(b"3968");
+        let mut p = Noise::new(Some(0xB3968));
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        p.received(&from_earbuds(STATE, &state), &mut out);
+        assert_eq!(p.logged, Some(NoiseMode::Transparency));
+        assert_eq!(out.status.multipoint, Some(true));
+        p.received(&report("00 30 01 00 01 ff"), &mut out);
+        assert_eq!(p.logged, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(out.status.noise, None);
+        assert!(out.status.noise_modes.is_empty());
+        out.take_sent();
+        p.set_noise(NoiseMode::Off, &mut out);
+        assert!(out.take_sent().is_empty());
+        assert!(!p.wrong_place());
+        // A written model's sound mode of another length: not taken, not
+        // written
+        let (mut p, mut out) = started(0xB3952, "01 50 01 00 01 01");
+        p.received(&report("02 50 01 00 01 01 03"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+        p.set_noise(NoiseMode::Off, &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("02 50 01 00 01 01"))]);
     }
 
     #[test]
@@ -1379,8 +2216,12 @@ mod tests {
         assert_eq!(out.status.noise, None);
         p.observe(&report("00 50 01 01 01 01 03"), true, &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
-        // Changed on the earbuds
-        p.observe(&report("02 50 01 01 01 01 03"), true, &mut out);
+        // From the state, where it checks out
+        p.observe(&from_earbuds(STATE, &state_of(0xB3947, "02 50 01 01 01 01 03")), true, &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        let mut moved = state_of(0xB3947, "01 50 01 01 01 01 03");
+        moved[108] = 0;
+        p.observe(&from_earbuds(STATE, &moved), true, &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
         assert!(out.take_sent().is_empty());
         assert!(out.status.noise_modes.is_empty());
@@ -1392,22 +2233,25 @@ mod tests {
 
     #[test]
     fn watching_ignores_what_it_cannot_place() {
-        // A model whose layout is not known, or none: nothing shown
-        for model in [Some(0xB3936), None] {
+        // A model whose layout is not known, or none: the ambient mode only
+        for model in [Some(0xB3956), None] {
             let mut p = Noise::new(model);
             let mut out = Out::default();
             p.observe(&hex("09 ff 00 00 01 06 01 0e 00 02 02 01 00 23"), true, &mut out);
-            p.observe(&report("00 30 01 00 01 01 03"), true, &mut out);
-            assert_eq!(out.status, ipc::BudsStatus::default());
+            assert_eq!(out.status.noise, Some(NoiseMode::Off));
+            p.observe(&report("00 30 01 01 01 01 03"), true, &mut out);
+            assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+            p.observe(&report("07 30 01 00 01 01 03"), true, &mut out);
+            assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+            assert!(out.status.noise_modes.is_empty() && out.status.multipoint.is_none());
         }
         let mut p = Noise::new(Some(0xB3947));
         let mut out = Out::default();
         p.observe(&report("00 30 01 00 01 01 03"), true, &mut out);
         let before = out.status.clone();
-        // A report as the app's, another length, an ambient mode not known,
-        // a wrong checksum, another command, garbage
+        // A report as the app's, an ambient mode not known, a wrong
+        // checksum, another command, garbage
         p.observe(&packet(NOISE_READ, &hex("01 30 01 00 01 01 03")), false, &mut out);
-        p.observe(&report("01 30 01 00 01 01"), true, &mut out);
         p.observe(&report("07 30 01 00 01 01 03"), true, &mut out);
         let mut bad = report("01 30 01 00 01 01 03");
         *bad.last_mut().unwrap() ^= 1;
@@ -1426,15 +2270,17 @@ mod tests {
         p
     }
 
-    /// A Space One state with multipoint as given
+    /// A Space One state with multipoint as given, its sound mode normal,
+    /// LDAC on where the codec switch reads it
     fn space_one_state(multipoint: u8) -> Vec<u8> {
-        let mut state = vec![0u8; 90];
+        let mut state = state_of(0xB3035, "02 50 02 00 01 03");
+        state.resize(95, 0);
         state[0] = 4;
         state[1] = 0xFF;
         state[2..7].copy_from_slice(b"01.23");
         state[7..23].copy_from_slice(b"3035ABCDEF012345");
-        state[80] = 1;
-        state[81] = multipoint;
+        state[81] = 1;
+        state[82] = multipoint;
         state
     }
 
@@ -1451,8 +2297,8 @@ mod tests {
         let mut other = space_one_state(1);
         other[7..11].copy_from_slice(b"3947");
         assert_eq!(multipoint_in_state(Some(0xB3035), &other), None);
-        assert_eq!(multipoint_in_state(Some(0xB3035), &space_one_state(1)[..81]), None);
-        // The LDAC setting next to it is read as before
+        assert_eq!(multipoint_in_state(Some(0xB3035), &space_one_state(1)[..82]), None);
+        // The LDAC setting is read where it was
         assert_eq!(ldac_in_state(Some(0xB3035), &space_one_state(0)), Some(true));
     }
 
@@ -1461,13 +2307,13 @@ mod tests {
         let mut p = Noise::new(Some(0xB3035));
         let mut out = Out::default();
         p.start(&mut out);
-        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
-        p.received(&report("02 50 02 00 01 03"), &mut out);
         assert_eq!(out.take_sent(), [packet(STATE, &[])]);
         // The state in pieces
         for piece in from_earbuds(STATE, &space_one_state(0)).chunks(7) {
             p.received(piece, &mut out);
         }
+        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
+        p.received(&report("02 50 02 00 01 03"), &mut out);
         assert_eq!(out.status.multipoint, Some(false));
         assert_eq!(out.status.noise, Some(NoiseMode::Off));
         assert!(out.take_sent().is_empty());
@@ -1495,7 +2341,8 @@ mod tests {
         p.received(&from_earbuds(STATE, &space_one_state(1)), &mut out);
         assert_eq!(out.status.multipoint, Some(true));
         assert!(p.multipoint.is_none());
-        // A sound mode asked for while the write runs follows it
+        // A sound mode asked for while the write runs follows it; one state
+        // reads both back
         out.take_sent();
         p.set_multipoint(false, &mut out);
         p.set_noise(NoiseMode::Transparency, &mut out);
@@ -1503,9 +2350,11 @@ mod tests {
         p.received(&from_earbuds(MULTIPOINT_WRITE, &[]), &mut out);
         assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("01 50 02 00 01 03"))]);
         p.received(&from_earbuds(NOISE_WRITE, &[]), &mut out);
-        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
         assert_eq!(out.take_sent(), [packet(STATE, &[])]);
-        p.received(&from_earbuds(STATE, &space_one_state(0)), &mut out);
+        let mut state = space_one_state(0);
+        state[69] = AMBIENT_TRANSPARENCY;
+        p.received(&from_earbuds(STATE, &state), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
         assert_eq!(out.status.multipoint, Some(false));
         assert_eq!(p.deadline(), None);
     }
@@ -1517,22 +2366,22 @@ mod tests {
         while let Some(at) = p.deadline() {
             p.timer(at, &mut out);
         }
-        assert_eq!(out.take_sent(), vec![packet(MULTIPOINT_WRITE, &[1]); 3]);
+        // Sent once, never again
+        assert_eq!(out.take_sent(), [packet(MULTIPOINT_WRITE, &[1])]);
         assert_eq!(out.status.multipoint, Some(false));
         assert!(p.multipoint.is_none());
     }
 
     #[test]
     fn multipoint_only_for_a_known_state_layout() {
-        // Liberty 4 NC: the state is not read, a state answer is ignored,
-        // nothing written
+        // Liberty 4 NC: a state answer gives no multipoint, nothing written
         let mut p = Noise::new(Some(0xB3947));
         let mut out = Out::default();
         p.start(&mut out);
-        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
-        p.received(&report("02 50 01 00 01 01 03"), &mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
         p.received(&from_earbuds(STATE, &space_one_state(1)), &mut out);
         assert_eq!(out.status.multipoint, None);
+        out.take_sent();
         p.set_multipoint(true, &mut out);
         assert!(out.take_sent().is_empty());
     }
@@ -1714,8 +2563,9 @@ mod tests {
         while let Some(at) = p.deadline() {
             p.timer(at, &mut out);
         }
+        // Sent once, never again
         let sent = out.take_sent();
-        assert_eq!(sent.len(), 3);
+        assert_eq!(sent.len(), 1);
         assert!(sent.iter().all(|s| s[5..7] == EQ_WRITE_DRC));
         assert!(p.eq_asked.is_none());
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
@@ -1731,7 +2581,7 @@ mod tests {
         assert_eq!(out.status.eq, None);
         p.set_eq_preset(1, &mut out);
         p.set_eq_gains(&[0; 8], &mut out);
-        assert_eq!(out.take_sent(), [packet(NOISE_READ, &[])]);
+        assert_eq!(out.take_sent(), [packet(STATE, &[]), packet(NOISE_READ, &[])]);
         // A Q20i whose state is not read yet: nothing written
         let mut p = Noise::new(Some(0xB3004));
         let mut out = Out::default();

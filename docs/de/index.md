@@ -82,7 +82,7 @@ Die Latenzwerte sind typische Werte und wurden nicht mit BlueCaster gemessen.
 | SSC | Für Galaxy Buds. Mit Galaxy Buds 2 bestätigt (48 kHz, 24 Bit, 192 kbps). Die automatische Auswahl wählt es nie |
 
 {: .warning }
-**aptX HD, aptX Low Latency, Opus, Opus 05 und FastStream** sind noch nicht mit echten Kopfhörern geprüft.
+**Opus, Opus 05 und FastStream** sind noch nicht mit echten Kopfhörern geprüft.
 
 ## Aufnahmemodi
 

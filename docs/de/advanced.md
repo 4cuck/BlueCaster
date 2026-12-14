@@ -78,6 +78,14 @@ Auf der Registerkarte **Stream** unter **Codec-Einstellungen**:
   - Das Stocken selbst wird dadurch nicht kürzer: Nichts wird gesendet, bis der Funk wieder läuft. Nur das Aufholen danach braucht weniger Daten.
   - Audio, das länger als das Limit der Sendewarteschlange wartet, wird so oder so verworfen. Die Diagnose zählt das wartende Audio zur Wartezeit der Sendewarteschlange.
 
+Unter **Codecs** haben die Einstellungen von AAC, LHDC V5, Opus und Opus (PipeWire) auf dem Tab **Entwickler** das Feld **Encoder-Bitrate (kbit/s)**:
+
+- Der Encoder verwendet diese Bitrate statt der Bitrate der gewählten Qualität. Lassen Sie das Feld leer, um wieder die Bitrate der Qualität zu verwenden.
+- LHDC V5 akzeptiert jede Bitrate von 64 bis 1000 kbit/s, nicht nur die Stufen, die Android verwendet. Eine Bitrate zwischen zwei Stufen kann zwei Frames statt einem in jedes Paket bringen. Der Kopfhörer empfängt dann nur halb so viele Pakete.
+- Die Grenzen des Geräts und die Größe der Medienpakete gelten weiterhin. Das Protokoll zeigt die verwendete Bitrate. Bei LHDC V5 zeigt es auch die Frames pro Paket.
+- Eine eingestellte Bitrate schaltet ABR für LHDC V5 aus.
+- Manche Kopfhörer verstummen bei Bitraten, die Android nie verwendet.
+
 Alle diese Schalter sind standardmäßig aus und gelten ab dem nächsten Streamstart. Solange einer eingeschaltet ist, weist ein Banner darauf hin. **Alle ausschalten** setzt sie zurück.
 
 ### Hersteller {#developer-vendors}
@@ -97,6 +105,8 @@ Auf der Registerkarte **Stream** legen Sie unter **Hersteller** fest, ob BlueCas
 - Technics, Edifier, Audio-Technica, UGREEN und Cambridge Audio: Wenn Sie LDAC wählen, schaltet BlueCaster die LDAC-Einstellung der Kopfhörer ein. Bei Audio-Technica unterstützen das nur einige Modelle. Das wurde noch nicht mit echten Kopfhörern getestet und funktioniert daher nur im Entwicklermodus.
 - FiiO-Empfänger (BTR-Serie): Wenn Sie LDAC, aptX, aptX HD oder AAC wählen und der Empfänger diesen Codec nicht anbietet, schaltet BlueCaster den Codec im Empfänger ein. FiiO Control schaltet jeden Codec aus, der dort nicht angehakt ist. BlueCaster schaltet nie einen Codec aus. Erscheint der Codec trotzdem nicht, stellt BlueCaster die vorherige Codec-Liste wieder her. Geändert werden nur Modelle, die BlueCaster kennt. Das wurde noch nicht mit echten Empfängern getestet und funktioniert daher nur im Entwicklermodus.
 - SoundPEATS, QCY und Moondrop: Wenn Sie LDAC wählen, schaltet BlueCaster die LDAC-Einstellung der Ohrhörer ein. BlueCaster kann diese Ohrhörer nicht am Hersteller erkennen, daher greift **Automatisch** hier nie. Wählen Sie stattdessen für diesen Hersteller **Immer**. BlueCaster ändert dann nur Ohrhörer, die wie die Geräte dieses Herstellers antworten, und lässt andere Geräte unverändert. Bei SoundPEATS-Ohrhörern ändert BlueCaster nichts, solange Multipoint eingeschaltet ist. Für QCY muss LE Audio oder die Hörgeräte-Funktion eingeschaltet sein, weil BlueCaster QCY-Ohrhörer über Bluetooth LE findet. Das wurde noch nicht mit echten Ohrhörern getestet und funktioniert daher nur im Entwicklermodus.
+- SoundPEATS, EarFun, UGREEN, 1MORE und Moondrop: Mit **Automatisch** kann BlueCaster diese Ohrhörer für die Geräuschkontrolle an ihrem Antwortverhalten erkennen. Wenn die Geräuschkontrolle nicht erscheint, wählen Sie beim Hersteller **Immer**, und verbinden Sie die Ohrhörer dann neu.
+- Wenn Sie bei mehreren Herstellern **Immer** wählen, probiert BlueCaster für die Geräuschkontrolle einen Hersteller nach dem anderen aus. Zuerst kommt der Hersteller, den die Ohrhörer selbst melden.
 - Änderungen gelten ab dem nächsten Streamstart. Solange eine Einstellung geändert ist, weist ein Banner darauf hin, und **Alle ausschalten** setzt sie zurück.
 - Ohne Entwicklermodus werden diese Einstellungen nicht verwendet.
 
