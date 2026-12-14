@@ -835,13 +835,14 @@ impl Settings {
         self.debug_mode && self.dev_features.measure
     }
 
-    /// The PC audio link's role in force (Developer > Tools): "send" or
-    /// "receive"; None while it is off, or developer mode or its feature is
-    /// Developer > Tools > GAIA
+    /// Developer > Tools > GAIA is offered (developer mode and its feature
+    /// are on)
     pub fn gaia(&self) -> bool {
         self.debug_mode && self.dev_features.gaia
     }
 
+    /// The PC audio link's role in force (Developer > Tools): "send" or
+    /// "receive"; None while it is off, or developer mode or its feature is
     pub fn pc_link(&self) -> Option<&str> {
         let role = self.pc_link.role.as_str();
         (self.debug_mode && self.dev_features.pc_link && matches!(role, "send" | "receive")).then_some(role)

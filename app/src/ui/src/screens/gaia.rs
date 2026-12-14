@@ -21,6 +21,7 @@ use ui_model::i18n::t;
 
 use crate::app;
 use crate::theme::{self, ActivePalette as _};
+use crate::ui::dialog::{self, Question};
 use crate::ui::{self, BannerKind, ButtonKind, Choice};
 
 /// How often the session is asked for (the core ends it after 6 s)
@@ -43,6 +44,8 @@ pub struct Gaia {
     /// The bands the sliders were made for (their frequencies)
     made_for: Vec<u32>,
     pending: Option<(Vec<i16>, Instant)>,
+    /// A noise control mode was tried once already: no more asking
+    modes_confirmed: bool,
     _core: Subscription,
 }
 
@@ -60,7 +63,7 @@ impl Gaia {
             }
         })
         .detach();
-        Gaia { sliders: Vec::new(), made_for: Vec::new(), pending: None, _core: sub }
+        Gaia { sliders: Vec::new(), made_for: Vec::new(), pending: None, modes_confirmed: false, _core: sub }
     }
 
     fn state(cx: &App) -> (Option<GaiaState>, ipc::GaiaSettings) {
@@ -156,9 +159,15 @@ impl Gaia {
         if !g.presets.is_empty() {
             let buttons = g.presets.iter().map(|p| {
                 let id = p.id;
-                fixed_button(("gaia-preset", usize::from(id)), p.name.clone(), g.preset == Some(id), off, move |cx| {
-                    app::send(Method::GaiaSetPreset { preset: id }, cx);
-                })
+                fixed_button(
+                    ("gaia-preset", usize::from(id)),
+                    preset_name(id),
+                    g.preset == Some(id),
+                    off,
+                    move |_, cx| {
+                        app::send(Method::GaiaSetPreset { preset: id }, cx);
+                    },
+                )
             });
             card = card
                 .child(labelled(t("gaia.presets"), button_row(buttons), cx))
@@ -166,7 +175,7 @@ impl Gaia {
         }
         if !g.bands.is_empty() {
             let buttons = g.user_presets.iter().enumerate().map(|(i, name)| {
-                fixed_button(("gaia-user", i), name.clone(), false, off, move |cx| {
+                fixed_button(("gaia-user", i), user_preset_name(i, name), false, off, move |_, cx| {
                     app::send(Method::GaiaSetUserPreset { index: i as u8 }, cx);
                 })
             });
@@ -214,7 +223,7 @@ impl Gaia {
                             .flex_none()
                             .h(px(160.))
                             .disabled(disabled)
-                            .accessibility_label(format!("{freq} Hz, {value} dB")),
+                            .accessibility_label(format!("{} Hz, {value} dB", b.hz)),
                     )
                     .child(div().text_size(theme::FS_SMALL).text_color(dim(pal.text_2)).child(freq)),
             );
@@ -257,31 +266,30 @@ impl Gaia {
         let card = card.child(ui::banner(
             BannerKind::Warn,
             Some(t("gaia.anc_caution_title").into()),
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(t("gaia.anc_caution"))
-                    .child(t("gaia.modes_note"))
-                    .into_any_element(),
-            ),
+            Some(div().child(t("gaia.anc_caution")).into_any_element()),
             None,
             None,
             cx,
         ));
         let mut modes: Vec<AnyElement> = Vec::new();
-        modes.push(fixed_button("gaia-anc-auto", t("gaia.auto"), g.anc_choice.is_none(), off, |cx| {
+        modes.push(fixed_button("gaia-anc-auto", t("gaia.auto"), g.anc_choice.is_none(), off, |_, cx| {
             app::send(Method::GaiaSetAncMode { mode: None }, cx);
         }));
+        let this = cx.entity().downgrade();
+        let confirmed = self.modes_confirmed;
         for m in 1..=g.anc_modes {
             let on = g.anc_choice == Some(m);
-            modes.push(fixed_button(("gaia-anc-mode", usize::from(m)), m.to_string(), on, off, move |cx| {
-                app::send(Method::GaiaSetAncMode { mode: Some(m) }, cx);
+            let this = this.clone();
+            modes.push(fixed_button(("gaia-anc-mode", usize::from(m)), m.to_string(), on, off, move |window, cx| {
+                if confirmed {
+                    app::send(Method::GaiaSetAncMode { mode: Some(m) }, cx);
+                } else {
+                    confirm_mode(this.clone(), m, window, cx);
+                }
             }));
         }
         let anc_on = g.anc_on.unwrap_or(false);
-        let anc = fixed_button("gaia-anc", t("gaia.anc"), anc_on, off || g.anc_on.is_none(), move |cx| {
+        let anc = fixed_button("gaia-anc", t("gaia.anc"), anc_on, off || g.anc_on.is_none(), move |_, cx| {
             app::send(Method::GaiaSetAnc { on: !anc_on }, cx);
         });
         let now = match (g.anc_mode, g.anc_on) {
@@ -297,13 +305,59 @@ impl Gaia {
     }
 }
 
-/// The equalizer source chosen: saved, and the other equalizer turned off
-/// where it would play twice
+/// The equalizer source chosen: saved (the core turns the other equalizer
+/// off while the headphones are connected here)
 fn set_eq_source(v: String, cx: &mut App) {
-    if v == "headphones" {
-        app::send(Method::ProfileSetMediaEq { name: None, enabled: false }, cx);
-    }
     app::save_settings(move |s| s.gaia.eq_source = v, cx);
+}
+
+/// The first noise control mode tried: asked first, since a mode that is not
+/// a regular one can whistle loudly
+fn confirm_mode(this: WeakEntity<Gaia>, mode: u8, window: &mut Window, cx: &mut App) {
+    dialog::ask(
+        Question::new(t("gaia.mode_dialog_title")).confirm(t("gaia.mode_dialog_confirm")).warn(),
+        |_, _| div().child(t("gaia.mode_dialog_text")).into_any_element(),
+        move |_, cx| {
+            let _ = this.update(cx, |g, cx| {
+                g.modes_confirmed = true;
+                cx.notify();
+            });
+            app::send(Method::GaiaSetAncMode { mode: Some(mode) }, cx);
+        },
+        window,
+        cx,
+    );
+}
+
+/// The built-in presets Qualcomm names; others show as "Preset N"
+fn preset_name(id: u8) -> String {
+    const KEYS: [&str; 10] = [
+        "gaia.preset_off",
+        "gaia.preset_rock",
+        "gaia.preset_pop",
+        "gaia.preset_classical",
+        "gaia.preset_techno",
+        "gaia.preset_rnb",
+        "gaia.preset_ambient",
+        "gaia.preset_metal",
+        "gaia.preset_funk",
+        "gaia.preset_speech",
+    ];
+    KEYS.get(usize::from(id)).map_or_else(|| ui_model::i18n::tf("gaia.preset_n", &[u32::from(id).into()]), |k| t(k))
+}
+
+/// The fixed user presets, in the core's order (GaiaState::user_presets)
+fn user_preset_name(index: usize, core_name: &str) -> String {
+    const KEYS: [&str; 7] = [
+        "gaia.user_balance",
+        "gaia.user_pop",
+        "gaia.user_rock",
+        "gaia.user_vocal",
+        "gaia.user_live",
+        "gaia.user_classical",
+        "gaia.user_bass",
+    ];
+    KEYS.get(index).map_or_else(|| core_name.to_owned(), |k| t(k))
 }
 
 fn source_hint(source: &str) -> &'static str {
@@ -329,7 +383,7 @@ fn fixed_button(
     label: impl Into<gpui_kit::SharedString>,
     on: bool,
     disabled: bool,
-    click: impl Fn(&mut App) + 'static,
+    click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     div()
         .w(px(BUTTON_W))
@@ -338,7 +392,7 @@ fn fixed_button(
             ui::button(id, label, if on { ButtonKind::Strong } else { ButtonKind::Default })
                 .w_full()
                 .disabled(disabled)
-                .on_click(move |_, _, cx| click(cx)),
+                .on_click(move |_, window, cx| click(window, cx)),
         )
         .into_any_element()
 }
@@ -347,15 +401,7 @@ impl Render for Gaia {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (g, settings) = Self::state(cx);
         let status = g.as_ref().map_or("connecting", |g| g.status.as_str());
-        // A tool under test: what it keeps, and what is left out on purpose
-        let mut head = ui::section(t("gaia.title"), None, cx).child(ui::hint(t("gaia.intro"), cx)).child(ui::banner(
-            BannerKind::Info,
-            Some(t("gaia.test_title").into()),
-            Some(div().child(t("gaia.test_note")).into_any_element()),
-            None,
-            None,
-            cx,
-        ));
+        let mut head = ui::section(t("gaia.title"), None, cx).child(ui::hint(t("gaia.intro"), cx));
         if let Some(g) = g.as_ref().filter(|g| !g.device.is_empty()) {
             let link = t(if g.le { "gaia.link_le" } else { "gaia.link_classic" });
             head = head.child(ui::muted(format!("{} · {link}", g.device), cx));
@@ -366,6 +412,7 @@ impl Render for Gaia {
             "no_device" => Some("gaia.no_device"),
             "unsupported" => Some("gaia.unsupported"),
             "taken" => Some("gaia.taken"),
+            "taken_app" => Some("gaia.taken_app"),
             "lost" => Some("gaia.lost"),
             _ => Some("gaia.connecting"),
         };

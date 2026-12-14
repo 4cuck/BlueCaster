@@ -4989,6 +4989,15 @@ impl CoreState {
     /// stream takes it as from the window and every client gets the profiles.
     /// `mic`: a change the stream may start again for, refused while that
     /// stream connects (a tool that repeats it cannot keep it reconnecting).
+    /// Developer > Tools > GAIA with the headphones' equalizer chosen:
+    /// BlueCaster's playback EQ of `profile` turned off (nothing saved when
+    /// it is off already)
+    pub(crate) fn media_eq_off(self: &Arc<Self>, profile: &str) {
+        if let Err(e) = self.save_tool_change(Some(profile.to_owned()), false, |p| Ok(tool_media_eq(p, false))) {
+            tracing::info!("GAIA: BlueCaster's equalizer not turned off: {}", e.code);
+        }
+    }
+
     fn save_tool_change(
         self: &Arc<Self>,
         name: Option<String>,

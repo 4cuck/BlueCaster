@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use bt_host::{BtHost, LeDeviceId, RfcommEvent};
 use ipc::{ErrorInfo, Event, GaiaBand, GaiaPreset, GaiaState};
 
-use crate::state::{CoreState, err};
+use crate::state::{CoreState, bad_request, err};
 
 const VENDOR: u16 = 0x001D;
 /// The basic feature: its commands 1 and 2 read the feature list
@@ -177,6 +177,10 @@ fn anc_allowed(state: &CoreState) -> Result<(), ErrorInfo> {
 
 pub fn set_preset(state: &CoreState, preset: u8) -> Result<(), ErrorInfo> {
     eq_allowed(state)?;
+    let offered = state.snapshot().1.gaia.is_some_and(|g| g.presets.iter().any(|p| p.id == preset));
+    if !offered {
+        return Err(bad_request("gaia.bad_request", "gaia.set_preset", format!("preset {preset} not offered")));
+    }
     send(Cmd::Preset(preset))
 }
 
@@ -367,6 +371,8 @@ struct GattLink {
     device: LeDeviceId,
     command: u16,
     rx: Receiver<Vec<u8>>,
+    /// Keeps apps' gatt.open off the service while the tool uses it
+    _claim: crate::gatt::Claim,
 }
 
 impl Link for GattLink {
@@ -394,12 +400,14 @@ impl Link for GattLink {
 
 // ---- The session ----
 
-/// The headphones the stream plays to: address, name, over LE Audio
+/// The headphones the stream plays to: address, name, over LE Audio, and
+/// the profile that plays to them
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     addr: [u8; 6],
     name: String,
     le: bool,
+    profile: String,
 }
 
 fn target(state: &CoreState) -> Option<Target> {
@@ -411,24 +419,42 @@ fn target(state: &CoreState) -> Option<Target> {
     let p = snap.profiles.iter().find(|p| p.name == name)?;
     let addr = bt_host::parse_addr(&p.device_address)?;
     let le = p.le_audio || snap.stream.info.as_ref().is_some_and(|i| i.le.is_some());
-    Some(Target { addr, name: if p.device_name.is_empty() { p.name.clone() } else { p.device_name.clone() }, le })
+    Some(Target {
+        addr,
+        name: if p.device_name.is_empty() { p.name.clone() } else { p.device_name.clone() },
+        le,
+        profile: p.name.clone(),
+    })
 }
 
-/// Headphones whose user bands count in 0.5 dB steps over a curve of their
-/// own (Xiaomi Buds 5: read = own curve + 30 x written, in 1/60 dB)
-fn half_db_steps(name: &str) -> bool {
-    name.to_lowercase().contains("xiaomi buds 5")
+/// How the headphones count the gains of their user bands; found out by
+/// [`Session::calibrate`] before the first gains are written
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scale {
+    /// Not known yet: what is read shows as 1/60 dB
+    Unknown,
+    /// Written and read in 1/60 dB (Qualcomm's own)
+    Sixtieths,
+    /// Written in 0.5 dB steps, read as a curve of their own plus 30 x
+    /// written, in 1/60 dB (seen on Xiaomi Buds 5)
+    HalfDb,
+    /// Neither: no gains are written
+    Odd,
 }
+
+/// The raw value calibration writes to the first band: 0.1 dB in 1/60 dB,
+/// 3 dB in 0.5 dB steps; harmless either way
+const PROBE_RAW: i16 = 6;
 
 struct Session {
     state: Arc<CoreState>,
     link: Box<dyn Link>,
     gs: GaiaState,
     published: Option<GaiaState>,
-    half_db: bool,
-    /// Half-dB headphones: their own curve (1/60 dB per band), learnt from
-    /// the first read
-    curve: Vec<Option<i16>>,
+    scale: Scale,
+    /// [`Scale::HalfDb`]: their own curve (1/60 dB per band), read with
+    /// every gain written as 0
+    curve: Vec<i16>,
     lost: bool,
     claimed: Option<[u8; 6]>,
 }
@@ -486,23 +512,37 @@ fn open_rfcomm(state: &Arc<CoreState>, host: &Arc<BtHost>, t: &Target, claim: bo
 fn open_gatt(state: &Arc<CoreState>, host: &Arc<BtHost>, t: &Target) -> Result<Session, &'static str> {
     let service = bt_host::parse_uuid(GATT_SERVICE).ok_or("unsupported")?;
     let (command, response) = (bt_host::parse_uuid(GATT_COMMAND), bt_host::parse_uuid(GATT_RESPONSE));
-    let mut devices: Vec<_> = host.le_devices().into_iter().filter(|d| d.connected).collect();
-    // The streamed address first: earbuds over LE Audio are two devices
+    // Earbuds over LE Audio are two devices: the streamed address and the
+    // other members of its coordinated set, never another device
+    let set: Vec<[u8; 6]> = host
+        .le_known_sets()
+        .into_iter()
+        .find(|(_, members)| members.contains(&t.addr))
+        .map_or_else(|| vec![t.addr], |(_, members)| members);
+    let mut devices: Vec<_> =
+        host.le_devices().into_iter().filter(|d| d.connected && set.contains(&d.addr.addr)).collect();
     devices.sort_by_key(|d| d.addr.addr != t.addr);
+    let mut taken = false;
     for d in devices {
         let services = host.le_services(d.id);
         let Some(s) = services.iter().find(|s| s.uuid16 == 0 && s.uuid128 == service) else { continue };
         let handle = |u: Option<[u8; 16]>| s.chars.iter().find(|c| Some(c.uuid128) == u).map(|c| c.value_handle);
         let (Some(cmd), Some(resp)) = (handle(command), handle(response)) else { continue };
+        // An app's GATT session on the service gets its answers too
+        let Some(claim) = crate::gatt::claim(d.id, service) else {
+            tracing::info!("GAIA: an app has the GATT service open");
+            taken = true;
+            continue;
+        };
         let Ok(rx) = host.le_watch_any(d.id, resp) else { continue };
-        let link = GattLink { host: host.clone(), device: d.id, command: cmd, rx };
+        let link = GattLink { host: host.clone(), device: d.id, command: cmd, rx, _claim: claim };
         let mut s = Session::new(state, Box::new(link), t);
         if s.probe() {
             tracing::info!("GAIA: over GATT");
             return Ok(s);
         }
     }
-    Err("unsupported")
+    Err(if taken { "taken_app" } else { "unsupported" })
 }
 
 impl Session {
@@ -511,7 +551,7 @@ impl Session {
             status: "connecting".into(),
             device: t.name.clone(),
             le: t.le,
-            step: if half_db_steps(&t.name) { 5 } else { 1 },
+            step: 1,
             user_presets: USER_PRESETS.iter().map(|(n, _)| (*n).into()).collect(),
             ..GaiaState::default()
         };
@@ -520,7 +560,7 @@ impl Session {
             link,
             gs,
             published: None,
-            half_db: half_db_steps(&t.name),
+            scale: Scale::Unknown,
             curve: Vec::new(),
             lost: false,
             claimed: None,
@@ -610,7 +650,7 @@ impl Session {
     /// The user bands: first and last band, then 7 bytes a band (frequency,
     /// Q, filter, gain in 1/60 dB)
     fn take_config(&mut self, p: &[u8]) {
-        parse_bands(p, self.half_db, &mut self.curve, &mut self.gs);
+        parse_bands(p, self.scale, &self.curve, &mut self.gs);
     }
 
     /// The first reads; false: no GAIA answers here
@@ -707,7 +747,44 @@ impl Session {
     /// A gain in tenths of a dB as written: 1/60 dB, or 0.5 dB steps
     fn encode(&self, tenths: i16) -> i16 {
         let t = tenths.clamp(GAIN_MIN, GAIN_MAX);
-        if self.half_db { (f32::from(t) / 5.).round() as i16 } else { t * 6 }
+        if self.scale == Scale::HalfDb { (f32::from(t) / 5.).round() as i16 } else { t * 6 }
+    }
+
+    /// The raw gains (1/60 dB) the headphones report for their user bands
+    fn raw_gains(&mut self) -> Option<Vec<i16>> {
+        let last = u8::try_from(self.gs.bands.len().checked_sub(1)?).ok()?;
+        let Some(Ok(p)) = self.request(MUSIC, GET_CONFIG, &[0, last]) else { return None };
+        let rows = band_rows(&p)?;
+        (rows.len() == self.gs.bands.len()).then(|| rows.into_iter().map(|(_, raw)| raw).collect())
+    }
+
+    /// Finds out how the headphones count gains, before the first ones
+    /// are written: every band set to 0 (their own curve, if any, is what
+    /// is read then), then the first band to [`PROBE_RAW`]. A step of
+    /// [`PROBE_RAW`] read back is 1/60 dB; one of 30 x [`PROBE_RAW`] is
+    /// 0.5 dB steps.
+    fn calibrate(&mut self) {
+        let n = self.gs.bands.len();
+        for i in 0..n {
+            self.request(MUSIC, SET_CONFIG, &[i as u8, i as u8, 0, 0]);
+        }
+        let Some(zero) = self.raw_gains() else { return };
+        self.request(MUSIC, SET_CONFIG, &[0, 0, 0, PROBE_RAW as u8]);
+        let Some(probed) = self.raw_gains() else { return };
+        let step = i32::from(probed[0]) - i32::from(zero[0]);
+        self.scale = if step == i32::from(PROBE_RAW) {
+            Scale::Sixtieths
+        } else if step == 30 * i32::from(PROBE_RAW) {
+            self.curve = zero;
+            self.gs.step = 5;
+            Scale::HalfDb
+        } else {
+            Scale::Odd
+        };
+        tracing::info!("GAIA: user band gains counted as {:?} (a step of {step})", self.scale);
+        if self.scale == Scale::Odd {
+            self.gs.bands.clear();
+        }
     }
 
     fn command(&mut self, cmd: Cmd) {
@@ -723,6 +800,16 @@ impl Session {
                 if self.gs.preset != Some(USER_SET) {
                     self.request(MUSIC, SET_PRESET, &[USER_SET]);
                     self.read(MUSIC, GET_PRESET, &[]);
+                }
+                if self.scale == Scale::Unknown {
+                    self.calibrate();
+                    if !self.gs.bands.is_empty() {
+                        let last = (self.gs.bands.len() - 1) as u8;
+                        self.read(MUSIC, GET_CONFIG, &[0, last]);
+                    }
+                }
+                if !matches!(self.scale, Scale::Sixtieths | Scale::HalfDb) || gains.len() != self.gs.bands.len() {
+                    return;
                 }
                 for (i, g) in gains.iter().enumerate() {
                     if *g == self.gs.bands[i].gain {
@@ -749,14 +836,18 @@ impl Session {
         }
     }
 
-    /// "BlueCaster" as the equalizer source: the headphones' own set to Off
-    fn keep_eq_source(&mut self) {
+    /// The equalizer source: "bluecaster" sets the headphones' own to Off,
+    /// "headphones" turns BlueCaster's off in the profile playing to them
+    fn keep_eq_source(&mut self, profile: &str) {
+        let source = self.state.service.settings().gaia.eq_source;
         let off = self.gs.presets.iter().any(|p| p.id == 0);
-        if self.state.service.settings().gaia.eq_source == "bluecaster" && off && self.gs.preset.is_some_and(|p| p != 0)
-        {
+        if source == "bluecaster" && off && self.gs.preset.is_some_and(|p| p != 0) {
             tracing::info!("GAIA: BlueCaster's equalizer chosen: the headphones' set to Off");
             self.request(MUSIC, SET_PRESET, &[0]);
             self.read(MUSIC, GET_PRESET, &[]);
+        }
+        if source == "headphones" && self.gs.eq {
+            self.state.media_eq_off(profile);
         }
     }
 
@@ -776,42 +867,49 @@ impl Session {
 }
 
 /// The user bands: first and last band, then 7 bytes a band (frequency,
-/// Q, filter, gain in 1/60 dB)
-fn parse_bands(p: &[u8], half_db: bool, curve: &mut Vec<Option<i16>>, gs: &mut GaiaState) {
-    let [first, last, ref rest @ ..] = *p else { return };
+/// Q, filter, gain in 1/60 dB) -> (frequency, raw gain) a band; None when
+/// the answer has another shape
+fn band_rows(p: &[u8]) -> Option<Vec<(u32, i16)>> {
+    let [first, last, ref rest @ ..] = *p else { return None };
     if last < first || first != 0 {
-        return;
+        return None;
     }
     let n = usize::from(last - first) + 1;
     // Some headphones put their pre-gain (2 bytes) before the bands
     let rest = if rest.len() == 7 * n + 2 { &rest[2..] } else { rest };
     if rest.len() < 7 * n {
-        return;
+        return None;
     }
     // Frequencies that are no equalizer's (none, or not rising): an
     // answer of another shape, not shown as bands
     let freqs: Vec<u16> = rest.chunks(7).take(n).map(|r| u16::from_be_bytes([r[0], r[1]])).collect();
     if freqs.iter().any(|&f| f < 10) || freqs.windows(2).any(|w| w[1] <= w[0]) {
         tracing::info!("GAIA: band frequencies {freqs:?} make no equalizer: bands not shown");
+        return None;
+    }
+    Some(
+        rest.chunks(7)
+            .take(n)
+            .map(|r| (u32::from(u16::from_be_bytes([r[0], r[1]])), i16::from_be_bytes([r[5], r[6]])))
+            .collect(),
+    )
+}
+
+/// The user bands into the state, their gains in tenths of a dB
+fn parse_bands(p: &[u8], scale: Scale, curve: &[i16], gs: &mut GaiaState) {
+    let Some(rows) = band_rows(p) else { return };
+    if scale == Scale::Odd {
         return;
     }
-    if curve.len() != n {
-        *curve = vec![None; n];
-    }
-    let mut bands = Vec::with_capacity(n);
-    for (i, r) in rest.chunks(7).take(n).enumerate() {
-        let hz = u32::from(u16::from_be_bytes([r[0], r[1]]));
-        let raw = i16::from_be_bytes([r[5], r[6]]);
-        let gain = if half_db {
-            // The first read is taken as their own curve
-            let curve = *curve[i].get_or_insert(raw);
-            ((f32::from(raw) - f32::from(curve)) / 6.).round() as i16
-        } else {
-            (f32::from(raw) / 6.).round() as i16
-        };
-        bands.push(GaiaBand { hz, gain });
-    }
-    gs.bands = bands;
+    let half_db = scale == Scale::HalfDb && curve.len() == rows.len();
+    gs.bands = rows
+        .iter()
+        .enumerate()
+        .map(|(i, &(hz, raw))| {
+            let own = if half_db { f32::from(curve[i]) } else { 0. };
+            GaiaBand { hz, gain: ((f32::from(raw) - own) / 6.).round() as i16 }
+        })
+        .collect();
     gs.eq = true;
 }
 
@@ -889,7 +987,7 @@ fn run(state: &Arc<CoreState>, rx: &Receiver<Cmd>, last: &Mutex<Instant>, ready:
                 continue;
             }
         };
-        s.keep_eq_source();
+        s.keep_eq_source(&t.profile);
         s.gs.status = "ready".into();
         s.publish();
         ready.store(true, Ordering::Release);
@@ -899,7 +997,7 @@ fn run(state: &Arc<CoreState>, rx: &Receiver<Cmd>, last: &Mutex<Instant>, ready:
                 Ok(cmd) => s.command(cmd),
                 Err(RecvTimeoutError::Timeout) => {
                     s.poll();
-                    s.keep_eq_source();
+                    s.keep_eq_source(&t.profile);
                     next_poll = Instant::now() + POLL;
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -965,7 +1063,7 @@ mod tests {
         pre.extend(&plain[2..]);
         for p in [plain, pre] {
             let mut gs = GaiaState::default();
-            parse_bands(&p, false, &mut Vec::new(), &mut gs);
+            parse_bands(&p, Scale::Unknown, &[], &mut gs);
             let got: Vec<(u32, i16)> = gs.bands.iter().map(|b| (b.hz, b.gain)).collect();
             assert_eq!(got, [(100, 10), (1000, -5)]);
         }
@@ -974,8 +1072,95 @@ mod tests {
         odd.extend(band(240, 0));
         odd.extend(band(0, 0));
         let mut gs = GaiaState::default();
-        parse_bands(&odd, false, &mut Vec::new(), &mut gs);
+        parse_bands(&odd, Scale::Unknown, &[], &mut gs);
         assert!(gs.bands.is_empty() && !gs.eq);
+    }
+
+    /// Headphones that take user band gains in 1/60 dB, or in 0.5 dB steps
+    /// over a curve of their own (read = curve + 30 x written)
+    struct FakeEq {
+        hz: Vec<u16>,
+        raw: Arc<Mutex<Vec<i16>>>,
+        curve: Option<Vec<i16>>,
+        queue: VecDeque<Packet>,
+    }
+
+    impl Link for FakeEq {
+        fn send(&mut self, pdu: &[u8]) -> bool {
+            let p = parse_pdu(pdu).unwrap();
+            let mut raw = self.raw.lock().unwrap();
+            let payload = match (p.feature, p.command) {
+                (MUSIC, SET_CONFIG) => {
+                    let (i, w) = (usize::from(p.payload[0]), i16::from_be_bytes([p.payload[2], p.payload[3]]));
+                    raw[i] = match &self.curve {
+                        Some(c) => c[i] + 30 * w,
+                        None => w,
+                    };
+                    Vec::new()
+                }
+                (MUSIC, GET_CONFIG) => {
+                    let mut a = vec![0, (raw.len() - 1) as u8];
+                    for (hz, g) in self.hz.iter().zip(raw.iter()) {
+                        a.extend(hz.to_be_bytes());
+                        a.extend([0x10, 0x00, 0x0D]);
+                        a.extend(g.to_be_bytes());
+                    }
+                    a
+                }
+                (MUSIC, SET_PRESET | GET_PRESET) => vec![USER_SET],
+                _ => Vec::new(),
+            };
+            self.queue.push_back(Packet { feature: p.feature, kind: ANSWER, command: p.command, payload });
+            true
+        }
+
+        fn recv(&mut self, _: Instant) -> Result<Option<Packet>, ()> {
+            Ok(self.queue.pop_front())
+        }
+
+        fn close(&mut self) {}
+    }
+
+    fn eq_session(curve: Option<Vec<i16>>, start: Vec<i16>) -> (Session, Arc<Mutex<Vec<i16>>>) {
+        let dir = std::env::temp_dir().join(format!("bluecaster-gaia-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let options = bluecaster_core::ServiceOptions {
+            config_dir: dir,
+            hci_tcp: None,
+            capture: bt_host::HciCapture::new(),
+            afh: None,
+            usb: Default::default(),
+        };
+        let service = Arc::new(bluecaster_core::Service::new(options, tx));
+        let state = CoreState::new(service, Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}));
+        let raw = Arc::new(Mutex::new(start));
+        let link = FakeEq { hz: vec![100, 1000], raw: raw.clone(), curve, queue: VecDeque::new() };
+        let t = Target { addr: [1; 6], name: "Buds".into(), le: true, profile: "Buds".into() };
+        let mut s = Session::new(&state, Box::new(link), &t);
+        assert!(s.read(MUSIC, GET_CONFIG, &[0, 1]));
+        (s, raw)
+    }
+
+    #[test]
+    fn gains_are_written_in_the_scale_the_headphones_answer_in() {
+        // 1/60 dB: written as read
+        let (mut s, raw) = eq_session(None, vec![60, 0]);
+        s.command(Cmd::Gains(vec![30, -20]));
+        assert_eq!(s.scale, Scale::Sixtieths);
+        assert_eq!(*raw.lock().unwrap(), [180, -120]);
+        assert_eq!(s.gs.bands.iter().map(|b| b.gain).collect::<Vec<_>>(), [30, -20]);
+        assert_eq!(s.gs.step, 1);
+
+        // 0.5 dB steps over a curve, the bands changed before: the curve
+        // is read with every gain at 0, not taken from the first read
+        let curve = vec![120, -45];
+        let (mut s, raw) = eq_session(Some(curve.clone()), vec![120 + 90, -45]);
+        s.command(Cmd::Gains(vec![30, -20]));
+        assert_eq!(s.scale, Scale::HalfDb);
+        assert_eq!(*raw.lock().unwrap(), [120 + 30 * 6, -45 - 30 * 4]);
+        assert_eq!(s.gs.bands.iter().map(|b| b.gain).collect::<Vec<_>>(), [30, -20]);
+        assert_eq!(s.gs.step, 5);
     }
 
     #[test]

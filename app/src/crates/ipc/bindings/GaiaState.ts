@@ -9,7 +9,8 @@ export type GaiaState = {
 /**
  * "connecting", "ready", "no_device" (nothing streams), "unsupported"
  * (the headphones have no GAIA), "taken" (BlueCaster's own control
- * holds their channel), "lost" (the link went; tried again)
+ * holds their channel), "taken_app" (an app's gatt.open has their
+ * GAIA service), "lost" (the link went; tried again)
  */
 status: string, 
 /**

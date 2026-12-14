@@ -4125,7 +4125,8 @@ pub enum Method {
     /// gatt.not_connected). Services of the Bluetooth SIG (16-bit UUIDs below
     /// 0xFD00: LE Audio, battery, ...) and the member services BlueCaster
     /// uses (hearing aids, 0xFDF0) are BlueCaster's own: error
-    /// gatt.service_reserved. The session ends when this connection ends,
+    /// gatt.service_reserved, as is a vendor service a tool of BlueCaster's
+    /// uses at the time (gatt::claim: Developer > Tools > GAIA). The session ends when this connection ends,
     /// gatt.close, or the link goes (gatt_closed "disconnected").
     /// -> GattOpened. Errors: gatt.not_connected, gatt.service_not_found,
     /// gatt.service_reserved.
@@ -5108,7 +5109,8 @@ impl Default for GaiaSettings {
 pub struct GaiaState {
     /// "connecting", "ready", "no_device" (nothing streams), "unsupported"
     /// (the headphones have no GAIA), "taken" (BlueCaster's own control
-    /// holds their channel), "lost" (the link went; tried again)
+    /// holds their channel), "taken_app" (an app's gatt.open has their
+    /// GAIA service), "lost" (the link went; tried again)
     pub status: String,
     /// The headphones' name
     pub device: String,
