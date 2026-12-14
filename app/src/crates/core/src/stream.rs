@@ -1655,7 +1655,7 @@ fn probe_makers(
     let Some(records) = records.get(host, req.device) else { return 0 };
     let found_before = inner.kept_probed(&bt_host::addr_str(&req.device));
     let mut added = 0;
-    for id in vendor::probe::candidates(records, kept) {
+    for id in vendor::probe::candidates(req.device, records, kept) {
         let Some(v) = vendor::vendor(id).filter(|v| inner.developer() || !v.untested) else { continue };
         let Some(control) = v.control.as_ref() else { continue };
         let pick = if found_before.as_deref() == Some(id) {

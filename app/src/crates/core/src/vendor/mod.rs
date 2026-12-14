@@ -700,11 +700,13 @@ impl Vendor {
     }
 
     /// [`Vendor::claim`] for the device at the classic address `addr`; when
-    /// nothing of that tells, [`Claim::AddressBlock`] for an address in one of
-    /// the vendor's blocks
+    /// nothing of that tells (no Device ID, or a chip maker's:
+    /// [`probe::no_maker`]), [`Claim::AddressBlock`] for an address in one of
+    /// the vendor's blocks. A Device ID that names another maker wins over
+    /// the address.
     pub fn claim_at(&self, addr: [u8; 6], d: Option<DeviceId>, lists_own_service: bool, gave_before: bool) -> Claim {
         match self.claim(d, lists_own_service, gave_before) {
-            Claim::Neither if self.owns_address(addr) => Claim::AddressBlock,
+            Claim::Neither if probe::no_maker(d) && self.owns_address(addr) => Claim::AddressBlock,
             claim => claim,
         }
     }
@@ -1134,5 +1136,7 @@ mod tests {
         let sony = vendor(SONY).unwrap();
         let own = Some(DeviceId { source: sony.ids[0].0, vendor: sony.ids[0].1, product: 1 });
         assert_eq!(sony.claim_at([0x94, 0x4B, 0xF8, 1, 2, 3], own, false, false), Claim::DeviceId);
+        // Another maker's Device ID on an address in TOZO's block: not TOZO's
+        assert_eq!(tozo.claim_at([0x94, 0x4B, 0xF8, 1, 2, 3], own, false, false), Claim::Neither);
     }
 }
