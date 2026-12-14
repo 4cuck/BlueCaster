@@ -43,6 +43,12 @@ pub fn key_label(spec: &str) -> String {
             "win" => "Win".to_owned(),
             "pageup" => "Page Up".to_owned(),
             "pagedown" => "Page Down".to_owned(),
+            "nummultiply" => "Num *".to_owned(),
+            "numadd" => "Num +".to_owned(),
+            "numsubtract" => "Num -".to_owned(),
+            "numdecimal" => "Num .".to_owned(),
+            "numdivide" => "Num /".to_owned(),
+            key if key.len() == 4 && key.starts_with("num") => format!("Num {}", &key[3..]),
             key if key.len() == 1 => key.to_ascii_uppercase(),
             key if key.starts_with('f') && key[1..].parse::<u8>().is_ok() => key.to_ascii_uppercase(),
             // space, home, end, insert, delete, up, down, left, right
@@ -56,10 +62,27 @@ pub fn key_label(spec: &str) -> String {
 }
 
 /// The shortcut a key press records, as saved ("ctrl+alt+r"); None for a
-/// press that is not one (no modifier, a key it cannot use)
+/// press that is not one (no modifier, a key it cannot use). Called while
+/// the key-down is handled, so the keyboard state is that of the press.
 pub fn spec_of(k: &Keystroke) -> Option<String> {
+    spec_with(k, win_sys::hotkey::key_down)
+}
+
+/// [`spec_of`] with `is_down` telling which virtual keys are held. The
+/// keystroke names a numpad digit like the digit above the letters ("1"),
+/// so the held VK_NUMPAD* key tells them apart: "num1" fires for the numpad
+/// key only. With Num Lock off, Windows sends the navigation key ("end"),
+/// recorded as such: it fires for both End keys.
+fn spec_with(k: &Keystroke, is_down: impl Fn(u32) -> bool) -> Option<String> {
     let m = &k.modifiers;
-    let key = k.key.to_ascii_lowercase();
+    let typed = k.key.to_ascii_lowercase();
+    let key = match win_sys::hotkey::numpad_key(&typed, is_down) {
+        // Windows never sends Shift with a numpad digit (Shift + Num 1 is
+        // End): such a shortcut could never fire
+        Some(num) if m.shift && win_sys::hotkey::is_numlock_key(num) => return None,
+        Some(num) => num.to_owned(),
+        None => typed,
+    };
     if !win_sys::hotkey::is_key_name(&key) {
         return None;
     }
@@ -91,6 +114,14 @@ mod tests {
         assert_eq!(key_label("ctrl+shift+f12"), "Ctrl+Shift+F12");
         assert_eq!(key_label("ctrl+space"), "Ctrl+Space");
         assert_eq!(key_label("alt+win+1"), "Alt+Win+1");
+        assert_eq!(key_label("alt+win+num1"), "Alt+Win+Num 1");
+        assert_eq!(key_label("ctrl+alt+num0"), "Ctrl+Alt+Num 0");
+        assert_eq!(key_label("ctrl+numadd"), "Ctrl+Num +");
+        assert_eq!(key_label("ctrl+numsubtract"), "Ctrl+Num -");
+        assert_eq!(key_label("ctrl+nummultiply"), "Ctrl+Num *");
+        assert_eq!(key_label("ctrl+numdivide"), "Ctrl+Num /");
+        assert_eq!(key_label("ctrl+numdecimal"), "Ctrl+Num .");
+        assert_eq!(key_label("ctrl+alt+end"), "Ctrl+Alt+End");
     }
 
     #[test]
@@ -103,6 +134,57 @@ mod tests {
         assert_eq!(press("ctrl-pageup").as_deref(), Some("ctrl+pageup"));
         assert_eq!(press("r"), None);
         assert_eq!(press("ctrl-tab"), None);
+    }
+
+    /// A press as GPUI reports it on Windows, with the virtual keys held
+    fn press_with(s: &'static str, held: &'static [u32]) -> Option<String> {
+        spec_with(&Keystroke::parse(s).unwrap(), |vk| held.contains(&vk))
+    }
+
+    #[test]
+    fn a_numpad_digit_records_the_numpad_key() {
+        // Num Lock on: GPUI names VK_NUMPAD1 "1", like the top row
+        assert_eq!(press_with("ctrl-alt-1", &[0x61]).as_deref(), Some("ctrl+alt+num1"));
+        assert_eq!(press_with("win-alt-0", &[0x60]).as_deref(), Some("alt+win+num0"));
+        assert_eq!(press_with("ctrl-alt-9", &[0x69]).as_deref(), Some("ctrl+alt+num9"));
+        // The top-row 1 stays "1"
+        assert_eq!(press_with("ctrl-alt-1", &[0x31]).as_deref(), Some("ctrl+alt+1"));
+        assert_eq!(press_with("ctrl-alt-1", &[]).as_deref(), Some("ctrl+alt+1"));
+        // Without a modifier: nothing, as for any key
+        assert_eq!(press_with("1", &[0x61]), None);
+    }
+
+    #[test]
+    fn numlock_off_records_the_navigation_key() {
+        // Windows sends VK_END for numpad 1 and VK_DELETE for the decimal key
+        assert_eq!(press_with("ctrl-alt-end", &[0x23]).as_deref(), Some("ctrl+alt+end"));
+        assert_eq!(press_with("ctrl-alt-delete", &[0x2E]).as_deref(), Some("ctrl+alt+delete"));
+        assert_eq!(press_with("ctrl-alt-up", &[0x26]).as_deref(), Some("ctrl+alt+up"));
+    }
+
+    #[test]
+    fn numpad_operators_record_their_own_names() {
+        assert_eq!(press_with("ctrl-alt-+", &[0x6B]).as_deref(), Some("ctrl+alt+numadd"));
+        assert_eq!(press_with("ctrl-alt--", &[0x6D]).as_deref(), Some("ctrl+alt+numsubtract"));
+        assert_eq!(press_with("ctrl-alt-*", &[0x6A]).as_deref(), Some("ctrl+alt+nummultiply"));
+        assert_eq!(press_with("ctrl-alt-/", &[0x6F]).as_deref(), Some("ctrl+alt+numdivide"));
+        assert_eq!(press_with("ctrl-alt-.", &[0x6E]).as_deref(), Some("ctrl+alt+numdecimal"));
+        assert_eq!(press_with("ctrl-alt-,", &[0x6E]).as_deref(), Some("ctrl+alt+numdecimal"));
+        // Shift does not change these keys, so it may be part of the shortcut
+        assert_eq!(press_with("ctrl-shift-+", &[0x6B]).as_deref(), Some("ctrl+shift+numadd"));
+        // The same characters from the main keyboard are no keys to record
+        for s in ["ctrl-alt-+", "ctrl-alt--", "ctrl-alt-*", "ctrl-alt-/", "ctrl-alt-."] {
+            assert_eq!(press_with(s, &[]), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn shift_with_a_numpad_digit_is_not_recorded() {
+        // Windows turns Shift + Num 1 into End, so this never fires
+        assert_eq!(press_with("ctrl-shift-1", &[0x61]), None);
+        assert_eq!(press_with("ctrl-shift-.", &[0x6E]), None);
+        // What Windows does send: End without Shift
+        assert_eq!(press_with("ctrl-end", &[0x23]).as_deref(), Some("ctrl+end"));
     }
 
     #[test]
