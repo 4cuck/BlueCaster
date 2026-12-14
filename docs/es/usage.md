@@ -606,6 +606,7 @@ Durante la transmisión, el control deslizante **Volumen** de Inicio y del panel
 - El audio se reduce una sola vez, en los auriculares.
 - Si el volumen sincronizado también cambia el audio capturado, el volumen se aplica dos veces. En ese caso, desactive la sincronización (consulte [Aplicaciones de efectos para todo el sistema](#effects-apps)).
 - El silencio no se sincroniza: silenciar el dispositivo de salida deja el PC en silencio, pero no silencia los auriculares.
+- Para ver el nuevo volumen en pantalla cuando lo cambia en los auriculares, active **Mostrar el indicador de volumen de Windows al cambiar el volumen en el dispositivo de audio**. BlueCaster envía entonces a Windows un par de teclas de volumen que se anulan entre sí. El indicador solo aparece cuando el dispositivo sincronizado es el dispositivo de salida predeterminado de Windows. Otros programas que reaccionan a las teclas de volumen también reciben estas teclas.
 
 ### Botones de los auriculares {#headphone-buttons}
 

@@ -91,6 +91,11 @@ unlisted_options_warned: boolean,
  */
 volume_sync: boolean, 
 /**
+ * A volume change made on the headphones shows Windows' volume
+ * indicator (off by default; with Volume Sync only). Applied at once.
+ */
+volume_indicator: boolean, 
+/**
  * The default output device is muted while streaming, so only the
  * audio device plays (developer mode; off by default). A change
  * starts the profile in use again.

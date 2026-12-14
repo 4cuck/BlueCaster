@@ -606,6 +606,7 @@ Akış sırasında Giriş ekranındaki ve bildirim alanı penceresindeki **Ses d
 - Ses yalnızca bir kez, kulaklıkta kısılır.
 - Eşitlenen ses düzeyi yakalanan sesi de değiştiriyorsa ses düzeyi iki kez uygulanır. Bu durumda eşitlemeyi kapatın (bkz. [Sistem genelinde efekt uygulamaları](#effects-apps)).
 - Sessize alma eşitlenmez: Çıkış cihazını sessize almak bilgisayarı sessiz tutar ve kulaklığı sessize almaz.
+- Kulaklıkta ses düzeyini değiştirdiğinizde yeni düzeyi ekranda görmek için **Ses cihazında ses düzeyi değiştirildiğinde Windows ses düzeyi göstergesini göster** seçeneğini açın. BlueCaster, Windows'a ses düzeyini olduğu gibi bırakan bir çift ses tuşu gönderir. Gösterge yalnızca eşitlenen cihaz Windows'un varsayılan çıkış cihazıysa görünür. Ses tuşlarına tepki veren diğer programlar da bu tuşları alır.
 
 ### Kulaklık düğmeleri {#headphone-buttons}
 

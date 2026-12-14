@@ -452,6 +452,7 @@
   "capture.mute_output_hint": "헤드폰 소리는 계속 납니다.",
   "capture.volume_sync": "Windows 볼륨 동기화",
   "capture.volume_sync_hint": "오디오 장치와 Windows 볼륨을 연동합니다.",
+  "capture.volume_indicator": "오디오 장치에서 볼륨을 조절할 때 Windows 볼륨 표시기 표시",
   "capture.volume_sync_missing": "%s(연결되지 않음)",
   "capture.no_virtual_device": "가상 오디오 장치를 찾을 수 없습니다",
   "capture.no_app_playing": "오디오를 재생 중인 앱이 없습니다",

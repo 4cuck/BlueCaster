@@ -452,6 +452,7 @@
   "capture.mute_output_hint": "The headphones keep playing.",
   "capture.volume_sync": "Windows Volume Sync",
   "capture.volume_sync_hint": "The audio device's volume and the Windows volume move together.",
+  "capture.volume_indicator": "Show the Windows volume indicator when you change the volume on the audio device",
   "capture.volume_sync_missing": "%s (not connected)",
   "capture.no_virtual_device": "No virtual audio device found",
   "capture.no_app_playing": "No app is playing audio",

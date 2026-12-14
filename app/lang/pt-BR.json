@@ -452,6 +452,7 @@
   "capture.mute_output_hint": "Os fones continuam reproduzindo áudio.",
   "capture.volume_sync": "Sincronização de volume do Windows",
   "capture.volume_sync_hint": "O volume do dispositivo de áudio e o do Windows são ajustados juntos.",
+  "capture.volume_indicator": "Mostrar o indicador de volume do Windows ao ajustar o volume no dispositivo de áudio",
   "capture.volume_sync_missing": "%s (não conectado)",
   "capture.no_virtual_device": "Nenhum dispositivo de áudio virtual encontrado",
   "capture.no_app_playing": "Nenhum aplicativo está reproduzindo áudio",

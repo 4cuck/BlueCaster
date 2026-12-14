@@ -452,6 +452,7 @@
   "capture.mute_output_hint": "Le casque continue de jouer.",
   "capture.volume_sync": "Synchro du volume Windows",
   "capture.volume_sync_hint": "Le volume de l'appareil audio et celui de Windows varient ensemble.",
+  "capture.volume_indicator": "Afficher l'indicateur de volume de Windows quand le volume est modifié depuis l'appareil audio",
   "capture.volume_sync_missing": "%s (non connecté)",
   "capture.no_virtual_device": "Aucun périphérique audio virtuel trouvé",
   "capture.no_app_playing": "Aucune application ne lit d'audio",
