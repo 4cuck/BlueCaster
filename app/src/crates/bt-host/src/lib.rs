@@ -166,7 +166,7 @@ pub use driver_files::{
 pub use events::{addr_str, parse_addr};
 pub use hid::{HidConfig, HidCounters, HidEvent, Passkey};
 pub use l2cap::{L2capAccept, L2capCloseReason, L2capError, L2capEvent, L2capOpened, L2capReply, L2capSink};
-pub use le::api::{LE_NO_ANSWER, LE_NO_LINK, LE_SECURING_CUT};
+pub use le::api::{LE_CONNECT_BUSY, LE_NO_ANSWER, LE_NO_LINK, LE_PAIRING_NOT_ASKED, LE_SECURING_CUT};
 pub use le::bap::{
     CigOverrides, GAME_FLUSH_TIMEOUT_DEFAULT, SEND_LEAD_MAX, game_mic, set_buffer_margin, set_buffer_trim,
     set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,

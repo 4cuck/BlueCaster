@@ -418,6 +418,10 @@ pub(crate) struct ConnectOptions {
     /// (the caller looks for the device anew: a hearing aid may advertise
     /// with a new address after it)
     pub no_retry: bool,
+    /// Secured with the stored keys only: a pairing that starts ends the
+    /// attempt, and a key the device refuses or lacks is neither paired
+    /// anew nor deleted (a look at a classic device's LE side, issue #814)
+    pub keys_only: bool,
 }
 
 /// The gap_connect in progress
@@ -442,6 +446,8 @@ struct ConnectAttempt {
     retries: u8,
     /// No retry here ([`ConnectOptions::no_retry`])
     no_retry: bool,
+    /// No pairing ([`ConnectOptions::keys_only`])
+    keys_only: bool,
 }
 
 struct Timer {
@@ -1221,13 +1227,13 @@ impl<'a> LeCtx<'a> {
         done: LeDone,
         options: ConnectOptions,
     ) {
-        let ConnectOptions { open, bare, link, no_retry } = options;
+        let ConnectOptions { open, bare, link, no_retry, keys_only } = options;
         tracing::debug!("LE Audio: connect request {addr} (type {}) name “{name}”", addr.addr_type);
         // BTstack has one LE connect at a time: also not while a keyboard or
         // mouse found by its private address is being connected (seconds)
         if self.core.connect.is_some() || self.core.hid_direct.is_some() {
             tracing::debug!("LE Audio: connect refused, another attempt is in progress");
-            result.lock().unwrap_or_else(|e| e.into_inner()).error = "another LE connection is being set up".into();
+            result.lock().unwrap_or_else(|e| e.into_inner()).error = super::api::LE_CONNECT_BUSY.into();
             done(false);
             return;
         }
@@ -1280,6 +1286,7 @@ impl<'a> LeCtx<'a> {
             link,
             retries: 0,
             no_retry,
+            keys_only,
         });
         if in_progress {
             // Set up in progress: wait for it
@@ -1794,6 +1801,12 @@ impl<'a> LeCtx<'a> {
         Ok(())
     }
 
+    /// The connection being set up to `dev` may not pair
+    /// ([`ConnectOptions::keys_only`])
+    fn keys_only(&self, dev: LeDeviceId) -> bool {
+        self.core.connect.as_ref().is_some_and(|c| c.device == dev && c.keys_only)
+    }
+
     fn fail_connect(&mut self, dev: LeDeviceId, why: String) {
         if self.device(dev).is_some_and(|d| d.services_kept && !d.ready) {
             self.forget_kept_services(dev, "the setup with them failed");
@@ -2200,6 +2213,11 @@ impl<'a> LeCtx<'a> {
         let Some(id) = self.device_by_handle(handle).map(|d| d.id) else { return };
         let addr = self.device(id).map(|d| d.shown()).unwrap_or_default();
         let hid = self.device(id).is_some_and(|d| d.hid);
+        if self.keys_only(id) && matches!(ty, SM_EVENT_JUST_WORKS_REQUEST | SM_EVENT_NUMERIC_COMPARISON_REQUEST) {
+            self.stack.sm_bonding_decline(handle);
+            self.fail_connect(id, super::api::LE_PAIRING_NOT_ASKED.into());
+            return;
+        }
         match ty {
             SM_EVENT_JUST_WORKS_REQUEST => {
                 tracing::info!("LE Audio: {addr}: pairing (Just Works)");
@@ -2234,6 +2252,10 @@ impl<'a> LeCtx<'a> {
             SM_EVENT_PAIRING_STARTED => {
                 if let Some(d) = self.device_mut(id) {
                     d.pairing = true;
+                }
+                // Ended before any key is given: no bond comes of it
+                if self.keys_only(id) {
+                    self.fail_connect(id, super::api::LE_PAIRING_NOT_ASKED.into());
                 }
             }
             SM_EVENT_PAIRING_COMPLETE => {
@@ -2312,7 +2334,16 @@ impl<'a> LeCtx<'a> {
                 if status == ERROR_CODE_SUCCESS {
                     return;
                 }
-                match reencryption_failure(status) {
+                let failure = reencryption_failure(status);
+                if self.keys_only(id) && failure != ReencryptionFailure::Transient {
+                    // The stored bond stays as it is
+                    tracing::info!(
+                        "LE Audio: the device did not take the stored key (0x{status:02x}), not paired anew"
+                    );
+                    self.fail_connect(id, format!("{} (0x{status:02x})", super::api::LE_PAIRING_NOT_ASKED));
+                    return;
+                }
+                match failure {
                     ReencryptionFailure::KeyMissing => {
                         // The device lost its bond (reset or paired
                         // elsewhere): pair anew
