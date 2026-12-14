@@ -34,6 +34,11 @@ tone: CVSD as 16-bit PCM, mSBC / LC3-SWB as frames encoded by BlueCaster's
 codecs (voice_frames.py). It prints a summary line every second:
 
   HFP rx: <n> packets <bytes> bytes codec <name> tone <verdict> | tx: <n> packets
+
+With early_at (emu_sink.py --hfp-early-at) the HF sends its first AT
+command, AT+BRSF, as a vivo TWS 5 Pro did (issue #899): in the frame that
+grants the AG its credits, as soon as the channel is set up, without
+waiting for the AG's credits. The AG's RFCOMM channel is not open yet then.
 """
 
 import asyncio
@@ -46,7 +51,7 @@ import sys
 
 from bumble import hci, hfp, lmp
 from bumble.controller import ScoLink
-from bumble.rfcomm import Server
+from bumble.rfcomm import RFCOMM_Frame, Server
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from emu_sink import EmuController  # noqa: E402
@@ -337,9 +342,10 @@ def goertzel_ratio(samples, rate, freq):
 class HfSide:
     """The hands-free unit of emu_sink.py --hfp (see module doc)."""
 
-    def __init__(self, device, case, controller=None):
+    def __init__(self, device, case, controller=None, early_at=False):
         self.device = device
         self.case = case
+        self.early_at = early_at
         # The hands-free unit's own controller (HfpEmuController): send_loop
         # sends no faster than its queue takes
         self.controller = controller
@@ -373,10 +379,30 @@ class HfSide:
 
     def on_dlc(self, dlc):
         log.info('HFP: RFCOMM channel open')
+        if self.early_at:
+            self.send_first_with_credits(dlc)
         self.protocol = hfp.HfProtocol(dlc, self.configuration)
         self.protocol.on('codec_negotiation', self.on_codec)
         asyncio.ensure_future(self.run_protocol())
         print('HFP: service level connection starting', flush=True)
+
+    def send_first_with_credits(self, dlc):
+        """The next write (HfProtocol's AT+BRSF) goes out at once in one
+        UIH frame with credits, whether the AG granted credits yet or not
+        (see module doc); later writes as usual"""
+        write = dlc.write
+
+        def first_write(data):
+            dlc.write = write
+            if isinstance(data, str):
+                data = data.encode()
+            credits = max(1, min(255, dlc.rx_max_credits - dlc.rx_credits))
+            dlc.rx_credits += credits
+            dlc.send_frame(RFCOMM_Frame.uih(c_r=dlc.c_r, dlci=dlc.dlci,
+                                            information=bytes([credits]) + data, p_f=1))
+            print(f'HFP: {data.decode().strip()} sent with {credits} credits, '
+                  f'{dlc.tx_credits} credits from the AG', flush=True)
+        dlc.write = first_write
 
     async def run_protocol(self):
         try:
