@@ -884,7 +884,7 @@ LOG_CHECKS = {
                                          ('bluecaster.log', 'Soundcore: LDAC set on', 1),
                                          ('bluecaster.log', SOUNDCORE_HINT, False)],
     'soundcore-ldac-state': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', 'Soundcore control: 017f', False),
-                                               ('bluecaster.log', 'Soundcore: LDAC is off (state of 82 bytes)', 1)],
+                                               ('bluecaster.log', 'Soundcore: LDAC is off (state of 83 bytes)', 1)],
     'soundcore-ldac-unread': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
                                                 ('bluecaster.log', 'Soundcore: LDAC taken as off', 1)],
     'soundcore-ldac-no-device-id': SOUNDCORE_CLEAN + [

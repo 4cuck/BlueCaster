@@ -1138,7 +1138,7 @@ class SoundcoreEarbuds:
     """The control service of Soundcore earbuds: LDAC is listed while its
     setting is on. The service UUID ends in the model's digits. model b3947
     answers the setting's own read and sends the change after a write;
-    b3035 reports the setting only in its state (byte 80); b3999 in neither.
+    b3035 reports the setting only in its state (byte 81); b3999 in neither.
     silent: nothing answered. no_ldac: the setting changes, LDAC is never
     listed. restart: the earbuds drop the link at a write, without an
     answer, and answer no page for RESTART_SECONDS."""
@@ -1171,7 +1171,8 @@ class SoundcoreEarbuds:
         serial = self.model[1:].upper().encode() + b'ABCDEF012345'
         if self.model == 'b3035':
             body = bytes([4, 0xFF]) + b'01.23' + serial
-            return body + bytes(80 - len(body)) + bytes([self.setting, 0])
+            # LDAC at 81, multipoint (off) at 82, as in a real body
+            return body + bytes(81 - len(body)) + bytes([self.setting, 0])
         return bytes([0, 1, 3, 4, 0, 0]) + b'01.2301.23' + serial + bytes(20)
 
     def on_data(self, dlc, data):

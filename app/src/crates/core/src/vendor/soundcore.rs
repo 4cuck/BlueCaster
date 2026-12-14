@@ -115,7 +115,7 @@ const LDAC_WRITE: [u8; 2] = [0x01, 0xFF];
 /// model's number, which confirms the layout.
 const STATE_LAYOUTS: &[(u32, usize, usize)] = &[
     // Space One (A3035)
-    (0xB3035, 7, 80),
+    (0xB3035, 7, 81),
 ];
 
 /// Where the state of a model holds multipoint, as [`STATE_LAYOUTS`]
@@ -1665,14 +1665,14 @@ mod tests {
 
     #[test]
     fn ldac_in_a_known_state_layout() {
-        let mut state = vec![0u8; 82];
-        state[0] = 4;
-        state[1] = 0xFF;
-        state[2..7].copy_from_slice(b"01.23");
-        state[7..23].copy_from_slice(b"3035ABCDEF012345");
-        state[80] = 1;
+        // A Space One state as the headphones send it: 95 bytes, the
+        // sound modes at 69, LDAC at 81, multipoint at 82
+        let mut state = space_one_state(0);
         assert_eq!(ldac_in_state(Some(0xB3035), &state), Some(true));
-        state[80] = 0;
+        state[81] = 0;
+        assert_eq!(ldac_in_state(Some(0xB3035), &state), Some(false));
+        // The byte before it is not the setting
+        state[80] = 1;
         assert_eq!(ldac_in_state(Some(0xB3035), &state), Some(false));
         // Another model, none known, a serial of another model, cut short
         assert_eq!(ldac_in_state(Some(0xB3947), &state), None);
@@ -1680,7 +1680,7 @@ mod tests {
         let mut other = state.clone();
         other[7..11].copy_from_slice(b"3947");
         assert_eq!(ldac_in_state(Some(0xB3035), &other), None);
-        assert_eq!(ldac_in_state(Some(0xB3035), &state[..80]), None);
+        assert_eq!(ldac_in_state(Some(0xB3035), &state[..81]), None);
     }
 
     #[test]
@@ -2279,7 +2279,7 @@ mod tests {
         state[1] = 0xFF;
         state[2..7].copy_from_slice(b"01.23");
         state[7..23].copy_from_slice(b"3035ABCDEF012345");
-        state[80] = 1;
+        state[81] = 1;
         state[82] = multipoint;
         state
     }
