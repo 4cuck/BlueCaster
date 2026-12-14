@@ -329,7 +329,10 @@ OTHER_NAME = ['--name', 'Other Buds']
 OTHER_VENDOR = ['--device-id', '1:000A:0001']
 # Earbuds in one of TOZO's registered address blocks (94:4B:F8)
 TOZO_ADDRESS = '94:4B:F8:00:00:02'
-VIVO_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'vivo TWS 5 Pro']
+# LE keys from the classic pairing (the game-mode step goes with the look at
+# the services, issue #814), and over LE services without LE Audio
+VIVO_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'vivo TWS 5 Pro', '--ctkd',
+             '--ctkd-public-identity', '--dual-mode', '--le-audio-gatt', 'no-ascs']
 VIVO_NAME = ['--device-name', 'vivo TWS 5 Pro']
 SONY_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'WH-1000XM5']
 SONY_NAME = ['--device-name', 'WH-1000XM5', '--fallback']
@@ -528,7 +531,7 @@ NEGOTIATION = {
     # Auto picks LHDC V5: asked the same way
     'oppo-auto': ('auto', OPPO_SINK + ['--oppo', 'off'], 'lhdcv5', OPPO_NAME),
     # vivo earbuds that advertise no LE Audio (issue #814): game mode turned
-    # on, LE Audio looked for (the emulator has none over LE), game mode back
+    # on, LE Audio looked for (none in their services here), game mode back
     # off when it was off, left on when it was on; once per earbuds; the
     # stream unchanged, also when they end the link at the write
     'vivo-game-mode': ('sbc', VIVO_SINK + ['--vivo', 'off'], 'sbc', VIVO_NAME + ['--sessions', '2']),
@@ -538,7 +541,8 @@ NEGOTIATION = {
     # vivo's own service tells them
     'vivo-chip-device-id': ('sbc', VIVO_SINK + ['--vivo', 'off', '--device-id', '1:02B0:0000'], 'sbc', VIVO_NAME),
     # Another maker's Device ID and no vivo service: left alone
-    'vivo-not-theirs': ('sbc', ['--codecs', 'sbc', '--log-level', 'INFO'] + OTHER_VENDOR, 'sbc', []),
+    'vivo-not-theirs': ('sbc', ['--codecs', 'sbc', '--log-level', 'INFO', '--ctkd', '--ctkd-public-identity',
+                                '--dual-mode', '--le-audio-gatt', 'no-ascs'] + OTHER_VENDOR, 'sbc', []),
     # Sony headphones that list LDAC only in their sound quality mode (the
     # generic codec switch, vendor::CodecSwitch; developer mode only for now):
     # LDAC chosen sets it and connects again, on either generation (the
@@ -684,6 +688,15 @@ NEGOTIATION = {
     'le-gatt-no-keys': ('sbc', LE_GATT_SINK + ['on', '--ctkd-from', '99'], 'sbc', []),
     'le-gatt-vivo': ('sbc', VIVO_SINK + ['--vivo', 'off'] + LE_GATT_SINK[2:] + ['on'], 'sbc',
                      VIVO_NAME + ['--sessions', '2']),
+    # vivo earbuds 3.1.7-beta.1 marked as looked at (vivo_checked) after a
+    # look that failed, with no record of the look: game mode and the look
+    # again (SEED_CODECS); a first LE link that goes down as it is set up
+    # is connected again: after 0x08 by the look, after 0x3E (failed to be
+    # established) by the LE connect itself
+    'le-gatt-vivo-beta1': ('sbc', VIVO_SINK + ['--vivo', 'off'] + LE_GATT_SINK[2:] + ['on'], 'sbc',
+                           VIVO_NAME + ['--sessions', '2']),
+    'le-gatt-retry': ('sbc', LE_GATT_SINK + ['on', '--le-drop-first', '08'], 'sbc', ['--sessions', '2']),
+    'le-gatt-retry-3e': ('sbc', LE_GATT_SINK + ['on', '--le-drop-first', '3e'], 'sbc', ['--sessions', '2']),
     # The capture in the session agent (--session-agent, or its first name
     # --capture-agent: the test tone made there, its PCM through shared
     # memory, requests over the agent pipe): the decoded tone shows it
@@ -745,7 +758,8 @@ DEV_SETTINGS = {
     'ctkd-silent': CTKD_ON,
     'ctkd-developer-off': {'debug_mode': False, 'le_audio_experimental': True},
     **{case: {'le_audio_experimental': True} for case in ('le-gatt-found', 'le-gatt-no-ascs', 'le-gatt-no-keys',
-                                                          'le-gatt-vivo')},
+                                                          'le-gatt-vivo', 'le-gatt-vivo-beta1', 'le-gatt-retry',
+                                                          'le-gatt-retry-3e')},
     # Sony's protocol is developer mode only until tried with real headphones
     **{case: {'debug_mode': True} for case in ('sony-ldac', 'sony-ldac-v1', 'sony-ldac-mode-on', 'sony-restart',
                                                 'sony-no-mode', 'sony-no-ldac', 'sony-already-set',
@@ -793,6 +807,7 @@ HI_RES_ON, HI_RES_OFF, HI_RES_CODEC = 'OPPO control: 0403 1801', 'OPPO control: 
 LL_ASKED = 'LHDC V5: asking for low latency'
 GAME_ON, GAME_OFF = 'vivo control: 001B/0151 01', 'vivo control: 001B/0151 00'
 LE_GATT_LINK = 'LE GATT: LE connection'
+LE_CUT = 'the link went down while it was being secured'
 LE_SIDE_SAVED = 'LE Audio check: its LE Audio side saved with it, classic first'
 # An LE pairing (never by the look at the services)
 LE_PAIRED = 'paired and bonded'
@@ -1047,6 +1062,17 @@ LOG_CHECKS = {
     'le-gatt-vivo': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, False), ('sink.log', LE_GATT_LINK, 1),
                      ('bluecaster.log', 'vivo: LE Audio found with game mode on (Services)', 1),
                      ('bluecaster.log', LE_SIDE_SAVED, 1), ('bluecaster.log', LE_PAIRED, False)],
+    'le-gatt-vivo-beta1': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, False), ('sink.log', LE_GATT_LINK, 1),
+                           ('bluecaster.log', 'vivo: LE Audio found with game mode on (Services)', 1),
+                           ('bluecaster.log', LE_SIDE_SAVED, 1)],
+    'le-gatt-retry': [('sink.log', 'LE GATT: dropping the first LE link (0x08)', 1), ('sink.log', LE_GATT_LINK, 2),
+                      ('bluecaster.log', f'LE Audio check: no LE link ({LE_CUT} (0x08)), connecting again (1 of 3)', 1),
+                      ('bluecaster.log', 'ms: LeAudio', 1), ('bluecaster.log', LE_SIDE_SAVED, 1),
+                      ('bluecaster.log', f'{LE_CUT} (0x13)', False), ('bluecaster.log', LE_PAIRED, False)],
+    'le-gatt-retry-3e': [('sink.log', 'LE GATT: dropping the first LE link (0x3E)', 1), ('sink.log', LE_GATT_LINK, 2),
+                         ('bluecaster.log', 'the link failed to be established, connecting again (1 of', 1),
+                         ('bluecaster.log', 'ms: LeAudio', 1), ('bluecaster.log', LE_SIDE_SAVED, 1),
+                         ('bluecaster.log', LE_PAIRED, False)],
     'ctkd-developer-off': [('bluecaster.log', CTKD_GIVEN, 1), ('sink.log', 'CTKD: keys LTK', 1),
                            ('bluecaster.log', 'LE Audio: initializing', True)],
 }
@@ -1059,7 +1085,12 @@ LE_GATT_FILES = {
     'le-gatt-no-ascs': (False, 'done'),
     'le-gatt-no-keys': (False, None),
     'le-gatt-vivo': (True, 'done'),
+    'le-gatt-vivo-beta1': (True, 'done'),
+    'le-gatt-retry': (True, 'done'),
+    'le-gatt-retry-3e': (True, 'done'),
 }
+# device_codecs.json a case starts with
+SEED_CODECS = {'le-gatt-vivo-beta1': {SINK_ADDRESS: {'keys': ['sbc', 'aac'], 'vivo_checked': True}}}
 TONES = ((1000.0, 0.5), (1500.0, 0.5))  # (frequency, amplitude) per channel, as --test-tone
 # The EQ points (Hz, dB, Q; peaking) of the NEGOTIATION cases that turn it on
 EQ_POINTS = {'sbc-eq': [(1500.0, -6.0, 2.0)], 'aac-eq': [(1000.0, 6.0, 4.0)], 'aptxhd-eq': [(1000.0, 6.0, 4.0)]}
@@ -1549,6 +1580,11 @@ def run_codec(args, codec, port):
             os.makedirs(env['BLUECASTER_CONFIG_DIR'])
             with open(os.path.join(env['BLUECASTER_CONFIG_DIR'], 'settings.json'), 'w', encoding='utf-8') as f:
                 json.dump(DEV_SETTINGS[codec], f)
+        if codec in SEED_CODECS:
+            os.makedirs(os.path.join(env['BLUECASTER_CONFIG_DIR'], 'devices'), exist_ok=True)
+            with open(os.path.join(env['BLUECASTER_CONFIG_DIR'], 'devices', 'device_codecs.json'), 'w',
+                      encoding='utf-8') as f:
+                json.dump(SEED_CODECS[codec], f)
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             killer = (start_agent_killer(os.path.join(out, 'bluecaster.log'), AGENT_KILL[codec] * args.duration,
                                          hand_agent and hand_agent.pid)
