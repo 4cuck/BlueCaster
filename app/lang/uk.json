@@ -451,6 +451,7 @@
   "capture.mute_output_hint": "Навушники й далі відтворюють звук.",
   "capture.volume_sync": "Синхронізація гучності з Windows",
   "capture.volume_sync_hint": "Гучність аудіопристрою і гучність Windows змінюються разом.",
+  "capture.volume_indicator": "Показувати індикатор гучності Windows під час зміни гучності на аудіопристрої",
   "capture.volume_sync_missing": "%s (не підключено)",
   "capture.no_virtual_device": "Віртуальних аудіопристроїв не знайдено",
   "capture.no_app_playing": "Жодна програма не відтворює звук",

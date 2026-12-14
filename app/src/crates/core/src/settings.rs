@@ -276,6 +276,10 @@ pub struct Settings {
     /// another device, set in developer mode); off for every stream
     #[serde(default = "default_true")]
     pub volume_sync: bool,
+    /// A volume change made on the headphones shows Windows' volume
+    /// indicator (issue #900; off by default): Volume Sync sends Windows a
+    /// pair of volume keys, see win_sys::volume_indicator
+    pub volume_indicator: bool,
     /// The default output device is muted while streaming, while debug_mode
     /// is on too (issues #86, #223). A key of its own: the `mute_output` of
     /// earlier versions was on by default.
@@ -605,6 +609,7 @@ impl Default for Settings {
             saved_volumes: BTreeMap::new(),
             device_options: None,
             volume_sync: true,
+            volume_indicator: false,
             mute_output: false,
             volume_mixer: false,
             all_audio_devices: false,

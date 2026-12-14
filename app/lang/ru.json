@@ -451,6 +451,7 @@
   "capture.mute_output_hint": "Звук в наушниках не пропадает.",
   "capture.volume_sync": "Синхронизация громкости Windows",
   "capture.volume_sync_hint": "Громкость аудиоустройства и громкость Windows меняются вместе.",
+  "capture.volume_indicator": "Показывать индикатор громкости Windows при изменении громкости на аудиоустройстве",
   "capture.volume_sync_missing": "%s (не подключено)",
   "capture.no_virtual_device": "Виртуальные аудиоустройства не найдены",
   "capture.no_app_playing": "Ни одно приложение не воспроизводит звук",

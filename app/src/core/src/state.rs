@@ -634,6 +634,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         cables_dialog_shown: s.cables_dialog_shown,
         unlisted_options_warned: s.unlisted_options_warned,
         volume_sync: s.volume_sync,
+        volume_indicator: s.volume_indicator,
         mute_output: s.mute_output,
         volume_mixer: s.volume_mixer,
         all_audio_devices: s.all_audio_devices,
@@ -912,6 +913,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.cables_dialog_shown = s.cables_dialog_shown;
     c.unlisted_options_warned = s.unlisted_options_warned;
     c.volume_sync = s.volume_sync;
+    c.volume_indicator = s.volume_indicator;
     c.mute_output = s.mute_output;
     c.volume_mixer = s.volume_mixer;
     c.all_audio_devices = s.all_audio_devices;

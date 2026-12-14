@@ -451,6 +451,7 @@
   "capture.mute_output_hint": "耳机会继续播放。",
   "capture.volume_sync": "Windows 音量同步",
   "capture.volume_sync_hint": "音频设备的音量与 Windows 音量同步调节。",
+  "capture.volume_indicator": "在音频设备上调节音量时显示 Windows 音量指示器",
   "capture.volume_sync_missing": "%s（未连接）",
   "capture.no_virtual_device": "未找到虚拟音频设备",
   "capture.no_app_playing": "没有正在播放音频的应用",

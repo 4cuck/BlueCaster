@@ -451,6 +451,7 @@
   "capture.mute_output_hint": "耳機會繼續播放。",
   "capture.volume_sync": "Windows 音量同步",
   "capture.volume_sync_hint": "音訊裝置與 Windows 的音量會連動。",
+  "capture.volume_indicator": "在音訊裝置上調整音量時顯示 Windows 音量指示器",
   "capture.volume_sync_missing": "%s (未連線)",
   "capture.no_virtual_device": "找不到虛擬音訊裝置",
   "capture.no_app_playing": "沒有正在播放音訊的應用程式",

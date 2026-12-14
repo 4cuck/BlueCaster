@@ -2485,6 +2485,8 @@ const GAME_PRESET: &str = "game_48";
 /// (issue #86: one pairing for both, as Windows does; it runs only with LE
 /// Audio on, where SM is set up).
 fn apply_dev_overrides(settings: &Settings) {
+    // Not a developer option, but applied with them: at start and each change
+    crate::volume_sync::set_show_indicator(settings.volume_sync && settings.volume_indicator);
     bt_host::set_ctkd(true);
     codec::dev::set_overrides(if settings.debug_mode { settings.dev_overrides } else { Default::default() });
     crate::vendor::set_overrides(if settings.debug_mode { settings.dev_vendors.clone() } else { Default::default() });

@@ -606,6 +606,7 @@ Während des Streamings stellt der Regler **Lautstärke** auf Start und im Flyou
 - Der Ton wird nur einmal abgesenkt, an den Kopfhörern.
 - Verändert die synchronisierte Lautstärke auch den aufgenommenen Ton, wirkt sie doppelt. Schalten Sie die Synchronisierung dann aus (siehe [Systemweite Effekt-Apps](#effects-apps)).
 - Die Stummschaltung wird nicht synchronisiert: Ein stummgeschaltetes Ausgabegerät hält den PC still, schaltet aber die Kopfhörer nicht stumm.
+- Damit die neue Lautstärke auf dem Bildschirm erscheint, wenn Sie sie an den Kopfhörern ändern, aktivieren Sie **Windows-Lautstärkeanzeige einblenden, wenn die Lautstärke am Audiogerät geändert wird**. BlueCaster sendet Windows dann zwei Lautstärketasten, die sich gegenseitig aufheben. Die Anzeige erscheint nur, wenn das synchronisierte Gerät das Standardausgabegerät von Windows ist. Andere Programme, die auf die Lautstärketasten reagieren, empfangen diese Tasten ebenfalls.
 
 ### Kopfhörertasten {#headphone-buttons}
 

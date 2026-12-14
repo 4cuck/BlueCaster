@@ -451,6 +451,7 @@
   "capture.mute_output_hint": "Die Kopfhörer spielen weiter.",
   "capture.volume_sync": "Windows-Lautstärke-Sync",
   "capture.volume_sync_hint": "Die Lautstärke des Audiogeräts und die Windows-Lautstärke ändern sich gemeinsam.",
+  "capture.volume_indicator": "Windows-Lautstärkeanzeige einblenden, wenn die Lautstärke am Audiogerät geändert wird",
   "capture.volume_sync_missing": "%s (nicht verbunden)",
   "capture.no_virtual_device": "Kein virtuelles Audiogerät gefunden",
   "capture.no_app_playing": "Keine App gibt Audio wieder",

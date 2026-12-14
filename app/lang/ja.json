@@ -451,6 +451,7 @@
   "capture.mute_output_hint": "ヘッドホンの音は止まりません。",
   "capture.volume_sync": "連動する Windows 音量",
   "capture.volume_sync_hint": "オーディオデバイスと Windows の音量を連動させます。",
+  "capture.volume_indicator": "オーディオデバイスで音量を変更したときに Windows の音量インジケーターを表示",
   "capture.volume_sync_missing": "%s（未接続）",
   "capture.no_virtual_device": "仮想オーディオデバイスが見つかりません",
   "capture.no_app_playing": "音声を再生中のアプリはありません",

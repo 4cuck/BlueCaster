@@ -606,6 +606,7 @@ A **Sincronização de volume do Windows** (em **Dispositivos de áudio**; ativa
 - O áudio é reduzido uma única vez, nos fones.
 - Se o volume sincronizado também alterar o áudio capturado, o volume é aplicado duas vezes. Nesse caso, desative a sincronização (consulte [Aplicativos de efeitos para todo o sistema](#effects-apps)).
 - O mudo não é sincronizado: silenciar o dispositivo de saída deixa o PC em silêncio, mas não silencia os fones.
+- Para ver o novo volume na tela quando você o ajusta nos fones, ative **Mostrar o indicador de volume do Windows ao ajustar o volume no dispositivo de áudio**. O BlueCaster envia ao Windows um par de teclas de volume que se anulam. O indicador só aparece quando o dispositivo sincronizado é o dispositivo de saída padrão do Windows. Outros programas que reagem às teclas de volume também recebem essas teclas.
 
 ### Botões dos fones de ouvido {#headphone-buttons}
 
