@@ -3752,6 +3752,19 @@ pub enum Method {
     /// Measurements only.
     #[serde(rename = "measure.mic_record")]
     MeasureMicRecord { on: bool },
+    /// The headset microphone of the stream's profile on (`on`: mode On)
+    /// for a measurement, or off: the profile's own mode and mute put back
+    /// when this turned it on, muted otherwise (as profile.set_headset_mic
+    /// Off). The settings put back are kept by the core until then, also
+    /// over Exit. Errors as profile.set_headset_mic. Developer mode with
+    /// Features > Measurements only.
+    #[serde(rename = "measure.mic_open")]
+    MeasureMicOpen { on: bool },
+    /// The profile's own headset microphone settings put back after
+    /// measure.mic_open (the tab closes), when the profile has not changed
+    /// since; nothing is muted. Nothing to put back: nothing happens.
+    #[serde(rename = "measure.mic_put_back")]
+    MeasureMicPutBack,
     /// -> AuracastReceivers: the saved LE Audio devices an assistant can
     /// tell (`bass` as their GATT services were kept at the last
     /// connection), and what the receivers of the broadcast running (or of

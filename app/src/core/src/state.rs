@@ -18,7 +18,7 @@ use bluecaster_core::settings::Settings as CoreSettings;
 use bluecaster_core::vendor;
 use bluecaster_core::{
     CodecStopKind, IdleListen, LeStreamDetails, ScannedDevice, Service, ServiceEvent, SourceRequest, StreamRequest,
-    StreamState as CoreStreamState, VolumeSync, devices, le_sets,
+    StreamState as CoreStreamState, VolumeSync, devices, le_sets, measure_mic,
 };
 use bt_host::chips::{self, ChipVendor};
 use bt_host::{HeadsetMic, LinkStats};
@@ -3154,6 +3154,10 @@ impl CoreState {
     ) -> Arc<CoreState> {
         let dir = service.config_dir().to_path_buf();
         bluecaster_core::measure::load(&dir);
+        // The headset microphone that Measurements turned on before the
+        // core ended without Exit: the profile's own settings back before
+        // anything connects
+        measure_mic::put_back_saved(&dir);
         let mut settings = service.settings();
         // Two earbuds of one set saved as two devices (a set learned in an
         // earlier session, or kept with their bonds): one entry
@@ -4987,6 +4991,65 @@ impl CoreState {
         }
     }
 
+    /// measure.mic_open: the headset microphone of the stream's profile on
+    /// for a measurement, the profile's own settings kept until they are put
+    /// back (measure_mic.rs); off puts them back, or mutes as
+    /// profile.set_headset_mic Off when this did not turn it on
+    fn measure_mic_open(self: &Arc<Self>, on: bool) -> Result<Value, ErrorInfo> {
+        let dir = self.config_dir();
+        let (_, s) = self.snapshot();
+        let p = tool_profile(&s, s.stream.profile.as_deref())?.clone();
+        // Kept for another profile (an earlier stream): that one first
+        let kept = match measure_mic::read(&dir) {
+            Some(k) if k.profile != p.name => {
+                self.measure_mic_put_back(Some(k))?;
+                None
+            }
+            k => k,
+        };
+        let developer = self.service.settings().debug_mode;
+        if on {
+            let keep = measure_mic::kept_for_on(&p.name, &p.headset_mic, p.mic_muted, kept);
+            measure_mic::write(&dir, keep.as_ref()).map_err(|e| {
+                tracing::warn!("measurements: the microphone settings were not kept: {e}");
+                err("profile.save_failed", "error.profile_save")
+            })?;
+            return self
+                .save_tool_change(Some(p.name), true, |p| tool_headset_mic(p, ipc::HeadsetMicMode::On, developer));
+        }
+        if let Err(e) = measure_mic::write(&dir, None) {
+            tracing::warn!("measurements: the kept microphone settings were not removed: {e}");
+        }
+        match kept.filter(|k| measure_mic::puts_back(k, &p.name, &p.headset_mic, p.mic_muted)) {
+            Some(k) => {
+                let back = Profile { headset_mic: k.headset_mic, mic_muted: k.mic_muted, ..p };
+                self.save_profile(&back, Some(back.name.clone()))
+            }
+            // Not turned on here, or changed since: muted
+            None => {
+                self.save_tool_change(Some(p.name), true, |p| tool_headset_mic(p, ipc::HeadsetMicMode::Off, developer))
+            }
+        }
+    }
+
+    /// measure.mic_put_back: the settings `kept` (None: those in
+    /// measure_mic.json) back in their profile, when it has not changed
+    /// since the On; either way they are no longer kept
+    fn measure_mic_put_back(self: &Arc<Self>, kept: Option<measure_mic::Kept>) -> Result<Value, ErrorInfo> {
+        let dir = self.config_dir();
+        let Some(k) = kept.or_else(|| measure_mic::read(&dir)) else { return Ok(Value::Null) };
+        if let Err(e) = measure_mic::write(&dir, None) {
+            tracing::warn!("measurements: the kept microphone settings were not removed: {e}");
+        }
+        let (_, s) = self.snapshot();
+        let Some(p) = s.profiles.iter().find(|p| measure_mic::puts_back(&k, &p.name, &p.headset_mic, p.mic_muted))
+        else {
+            return Ok(Value::Null);
+        };
+        let back = Profile { headset_mic: k.headset_mic, mic_muted: k.mic_muted, ..p.clone() };
+        self.save_profile(&back, Some(back.name.clone()))
+    }
+
     /// A tool's change of one value of a profile (profile.set_headset_mic,
     /// set_mic_muted, set_media_eq): `change` gives the profile `name` (None:
     /// [`tool_profile`]) with it, None when it has it already: nothing
@@ -5175,6 +5238,9 @@ impl CoreState {
     /// nothing. Windows shutting down ends the process without it.
     pub fn quit(&self) {
         self.remember_session(false);
+        // The headset microphone that Measurements turned on: the profile's
+        // own settings back (no stream after this)
+        measure_mic::put_back_saved(&self.config_dir());
         self.default_input.release_now();
         self.publish(Event::Bye);
         (self.quit)();
@@ -6128,6 +6194,11 @@ impl CoreState {
                 let dir = self.config_dir().join("measurements");
                 blocking(Box::new(move |_| Ok(json(&mic_record(&dir, on)?)))).await
             }
+            Method::MeasureMicOpen { on } => {
+                self.feature_only(CoreSettings::measurements)?;
+                self.measure_mic_open(on)
+            }
+            Method::MeasureMicPutBack => self.measure_mic_put_back(None),
             Method::AuracastReceivers => {
                 self.developer_only()?;
                 Ok(json(&auracast_receivers(self.receiver_candidates())))
@@ -10263,6 +10334,64 @@ mod tests {
         assert!(saved.media_eq.enabled && saved.mic_muted);
         assert_eq!(state.snapshot().1.profiles[0].media_eq.bands.len(), 10);
         assert_eq!(profiles_events(&mut events), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// measure.mic_open: On for the measurement; off, the tab's close and
+    /// Exit put the profile's own mode and mute back. Off of a microphone
+    /// not turned on there mutes it; a profile changed since stays.
+    #[test]
+    fn measure_mic_puts_the_profile_back() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-state-measure-mic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
+        let p = Profile { mic_muted: true, ..tool_test_profile() };
+        profiles::save(&dir, &[merge_profile(None, &p)]).unwrap();
+        let state = state_in(&dir);
+        let mut s = state.service.settings();
+        s.debug_mode = true;
+        s.dev_features = ipc::DevFeatures { measure: true, ..Default::default() };
+        state.service.set_settings(s);
+        state.publish(Event::Stream(StreamStatus { profile: Some("WH".into()), ..StreamStatus::default() }));
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let call = |m: Method| rt.block_on(state.handle(m)).unwrap();
+        let saved = || {
+            let p = &profiles::load(&dir)[0];
+            (p.headset_mic.clone(), p.mic_muted)
+        };
+        let set = |headset_mic: &str, mic_muted: bool| {
+            let p = state.snapshot().1.profiles[0].clone();
+            let p = Profile { headset_mic: headset_mic.into(), mic_muted, ..p };
+            call(Method::ProfileSave { profile: Box::new(p), original_name: Some("WH".into()) });
+        };
+        let open = |on| call(Method::MeasureMicOpen { on });
+
+        // Auto and muted: On, then the switch's off puts both back
+        open(true);
+        assert_eq!(saved(), ("on".into(), false));
+        open(false);
+        assert_eq!(saved(), ("auto".into(), true));
+        assert!(measure_mic::read(&dir).is_none());
+        // Off comes back as Off, not as a mute with mode On (the tab closes)
+        set("off", false);
+        open(true);
+        open(true);
+        call(Method::MeasureMicPutBack);
+        assert_eq!(saved(), ("off".into(), false));
+        // Not turned on here: off mutes, the mode kept
+        set("on", false);
+        open(false);
+        assert_eq!(saved(), ("on".into(), true));
+        // Changed since the On: it stays
+        set("off", false);
+        open(true);
+        set("auto", false);
+        call(Method::MeasureMicPutBack);
+        assert_eq!(saved(), ("auto".into(), false));
+        // Kept over the end of the core: put back at Exit or the next start
+        set("off", false);
+        open(true);
+        assert_eq!(measure_mic::put_back_saved(&dir).map(|l| l[0].headset_mic.clone()), Some("off".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
