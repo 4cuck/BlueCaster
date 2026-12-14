@@ -57,6 +57,11 @@ const ANSWER_WAIT: Duration = Duration::from_millis(1500);
 const WATCH_LIFE: Duration = Duration::from_secs(6);
 /// How often the state is read again
 const POLL: Duration = Duration::from_secs(2);
+/// Calibration: how long written gains may take to show in what is read
+/// (Xiaomi Buds 5 still answer the old gains right after a write)
+const SETTLE: Duration = Duration::from_millis(1500);
+/// Calibration: between two reads while waiting for the gains to settle
+const SETTLE_STEP: Duration = Duration::from_millis(150);
 /// After a failed open, before the next try
 const RETRY: Duration = Duration::from_secs(5);
 /// The user bands' range, tenths of a dB
@@ -758,20 +763,60 @@ impl Session {
         (rows.len() == self.gs.bands.len()).then(|| rows.into_iter().map(|(_, raw)| raw).collect())
     }
 
+    /// The raw gains once they differ from `before` and two reads in a row
+    /// agree; what is read at [`SETTLE`] when they never differ
+    fn settled_gains(&mut self, before: &[i16]) -> Option<Vec<i16>> {
+        let until = Instant::now() + SETTLE;
+        let mut last = self.raw_gains()?;
+        while last == before && Instant::now() < until {
+            self.idle(SETTLE_STEP);
+            last = self.raw_gains()?;
+        }
+        while Instant::now() < until {
+            self.idle(SETTLE_STEP);
+            let now = self.raw_gains()?;
+            if now == last {
+                break;
+            }
+            last = now;
+        }
+        Some(last)
+    }
+
+    /// Waits, taking in what the headphones send meanwhile
+    fn idle(&mut self, d: Duration) {
+        let until = Instant::now() + d;
+        while !self.lost {
+            match self.link.recv(until) {
+                Ok(Some(p)) => self.notice(&p),
+                Ok(None) => return,
+                Err(()) => self.lost = true,
+            }
+        }
+    }
+
     /// Finds out how the headphones count gains, before the first ones
     /// are written: every band set to 0 (their own curve, if any, is what
     /// is read then), then the first band to [`PROBE_RAW`]. A step of
     /// [`PROBE_RAW`] read back is 1/60 dB; one of 30 x [`PROBE_RAW`] is
     /// 0.5 dB steps.
     fn calibrate(&mut self) {
+        let Some(before) = self.raw_gains() else { return };
         let n = self.gs.bands.len();
         for i in 0..n {
             self.request(MUSIC, SET_CONFIG, &[i as u8, i as u8, 0, 0]);
         }
-        let Some(zero) = self.raw_gains() else { return };
+        let Some(zero) = self.settled_gains(&before) else { return };
         self.request(MUSIC, SET_CONFIG, &[0, 0, 0, PROBE_RAW as u8]);
-        let Some(probed) = self.raw_gains() else { return };
+        let Some(probed) = self.settled_gains(&zero) else { return };
         let step = i32::from(probed[0]) - i32::from(zero[0]);
+        tracing::debug!("GAIA: calibration read {before:?}, all 0 {zero:?}, first band probed {probed:?}");
+        if step == 0 {
+            // The write did not show (yet): no verdict, tried again with
+            // the next gains
+            tracing::info!("GAIA: user band gains unchanged by the calibration write");
+            return;
+        }
         self.scale = if step == i32::from(PROBE_RAW) {
             Scale::Sixtieths
         } else if step == 30 * i32::from(PROBE_RAW) {
@@ -1083,6 +1128,10 @@ mod tests {
         raw: Arc<Mutex<Vec<i16>>>,
         curve: Option<Vec<i16>>,
         queue: VecDeque<Packet>,
+        /// Reads after a write that still answer the gains from before it
+        lag: usize,
+        stale: usize,
+        shown: Vec<i16>,
     }
 
     impl Link for FakeEq {
@@ -1096,11 +1145,17 @@ mod tests {
                         Some(c) => c[i] + 30 * w,
                         None => w,
                     };
+                    self.stale = self.lag;
                     Vec::new()
                 }
                 (MUSIC, GET_CONFIG) => {
+                    if self.stale > 0 {
+                        self.stale -= 1;
+                    } else {
+                        self.shown = raw.clone();
+                    }
                     let mut a = vec![0, (raw.len() - 1) as u8];
-                    for (hz, g) in self.hz.iter().zip(raw.iter()) {
+                    for (hz, g) in self.hz.iter().zip(self.shown.iter()) {
                         a.extend(hz.to_be_bytes());
                         a.extend([0x10, 0x00, 0x0D]);
                         a.extend(g.to_be_bytes());
@@ -1122,6 +1177,10 @@ mod tests {
     }
 
     fn eq_session(curve: Option<Vec<i16>>, start: Vec<i16>) -> (Session, Arc<Mutex<Vec<i16>>>) {
+        eq_session_lagging(curve, start, 0)
+    }
+
+    fn eq_session_lagging(curve: Option<Vec<i16>>, start: Vec<i16>, lag: usize) -> (Session, Arc<Mutex<Vec<i16>>>) {
         let dir = std::env::temp_dir().join(format!("bluecaster-gaia-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -1135,7 +1194,9 @@ mod tests {
         let service = Arc::new(bluecaster_core::Service::new(options, tx));
         let state = CoreState::new(service, Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}));
         let raw = Arc::new(Mutex::new(start));
-        let link = FakeEq { hz: vec![100, 1000], raw: raw.clone(), curve, queue: VecDeque::new() };
+        let shown = raw.lock().unwrap().clone();
+        let link =
+            FakeEq { hz: vec![100, 1000], raw: raw.clone(), curve, queue: VecDeque::new(), lag, stale: 0, shown };
         let t = Target { addr: [1; 6], name: "Buds".into(), le: true, profile: "Buds".into() };
         let mut s = Session::new(&state, Box::new(link), &t);
         assert!(s.read(MUSIC, GET_CONFIG, &[0, 1]));
@@ -1161,6 +1222,17 @@ mod tests {
         assert_eq!(*raw.lock().unwrap(), [120 + 30 * 6, -45 - 30 * 4]);
         assert_eq!(s.gs.bands.iter().map(|b| b.gain).collect::<Vec<_>>(), [30, -20]);
         assert_eq!(s.gs.step, 5);
+    }
+
+    #[test]
+    fn calibration_waits_for_written_gains_to_show() {
+        // Xiaomi Buds 5: right after a write, the old gains are read
+        let curve = vec![120, -45];
+        let (mut s, raw) = eq_session_lagging(Some(curve), vec![120 + 90, -45], 2);
+        s.command(Cmd::Gains(vec![30, -20]));
+        assert_eq!(s.scale, Scale::HalfDb);
+        assert_eq!(*raw.lock().unwrap(), [120 + 30 * 6, -45 - 30 * 4]);
+        assert_eq!(s.gs.bands.len(), 2);
     }
 
     #[test]
