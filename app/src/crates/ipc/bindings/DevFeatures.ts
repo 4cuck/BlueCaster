@@ -78,4 +78,9 @@ realtek_package_patch: boolean,
  * Developer > Tools > PC audio link: another PC's audio plays through
  * this PC's headphones, sent over the local network
  */
-pc_link: boolean, };
+pc_link: boolean, 
+/**
+ * Developer > Tools > GAIA: the equalizer and noise control of
+ * headphones with a Qualcomm chip, over their GAIA service
+ */
+gaia: boolean, };

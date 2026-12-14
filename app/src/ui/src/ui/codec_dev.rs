@@ -104,19 +104,31 @@ fn toggle(id: &'static str, key: &str, hint: Option<&str>, value: bool, set: fn(
     )
 }
 
-/// The Developer tab of `card`'s settings. `aac_bitrate`: AAC's bit rate
-/// field, kept by the dialog so what is typed stays. `entry`: the LE Audio
+/// The Developer tab of `card`'s settings. `bitrate`: the encoder's bit
+/// rate field of a card with a bit rate range, kept by the dialog so what
+/// is typed stays. `entry`: the LE Audio
 /// headphones the tab was opened for: LC3's tab then shows their own
 /// presets and the ones every device takes as two titled groups.
 pub fn panel(
     card: &str,
     s: &Settings,
-    aac_bitrate: Option<&Entity<InputState>>,
+    bitrate: Option<&Entity<InputState>>,
     entry: Option<&ui_model::profile::AudioEntry>,
     cx: &App,
 ) -> Div {
     let (o, d) = (&s.dev_overrides, &s.dev_debug);
     let body = div().flex().flex_col().gap(theme::S3).child(super::hint(t("ui.codecs.dev_hint"), cx));
+    // The encoder's bit rate, first: the codecs whose encoders take any rate
+    let body = match (bitrate, ui_model::view::developer::bitrate_range(card)) {
+        (Some(input), Some((min, max))) => body.child(super::field(
+            t("ui.dev.bitrate"),
+            Some(t!("ui.dev.bitrate_hint", min, max).into()),
+            None,
+            div().w(px(140.)).child(Input::new(input).aria_label(t("ui.dev.bitrate"))),
+            cx,
+        )),
+        _ => body,
+    };
     match codec_overrides(card) {
         Some(CodecOverrides::Aac) => body
             .child(toggle(
@@ -135,15 +147,6 @@ pub fn panel(
                 |s, v| s.dev_overrides.aac_config_bitrate0 = v,
                 cx,
             ))
-            .when_some(aac_bitrate, |d, input| {
-                d.child(super::field(
-                    t("ui.dev.aac_bitrate"),
-                    Some(t("ui.dev.aac_bitrate_hint").into()),
-                    None,
-                    div().w(px(140.)).child(Input::new(input).aria_label(t("ui.dev.aac_bitrate"))),
-                    cx,
-                ))
-            })
             .child(toggle(
                 "dev-aac-no-peak",
                 "ui.dev.aac_no_peak",
@@ -271,7 +274,7 @@ pub fn panel(
                 None => body.child(everyone),
             }
         }
-        None => body,
+        Some(CodecOverrides::Opus) | None => body,
     }
 }
 

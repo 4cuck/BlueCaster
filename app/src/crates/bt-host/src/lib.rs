@@ -927,6 +927,8 @@ impl BtHost {
                         firmware_adapter,
                     } = config;
                     let failed_shared = shared.clone();
+                    // A failed BTstack check: a crash report that names it
+                    btstack_sys::on_check_failed(win_sys::crash::before_fatal_end);
                     let result = btstack_sys::run(move |stack, remote| {
                         // LE Audio, keyboards and mice, or the LE keys of
                         // classic devices (SM): the controller's LE support

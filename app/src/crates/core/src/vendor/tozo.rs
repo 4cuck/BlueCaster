@@ -1,27 +1,47 @@
 //! TOZO headphones: noise control and the custom equalizer over their
-//! control channel, RFCOMM channel 1 ([`super::control`]).
+//! control channel, a serial port service's RFCOMM channel
+//! ([`super::control`]). Channel 1, where headphones were seen to answer, is
+//! tried first, but only when SDP lists a serial port there: nothing is sent
+//! to a channel that may be the hands-free service.
 //!
 //! A frame is `op | id | length | payload | check`, the same both ways:
 //! op 00 reads the parameter `id`, op 10 writes it, and the check byte is
 //! the sum of the payload bytes. A read is answered with the value under
-//! the same op and id; a write may be answered with a status (00: taken).
+//! the same op and id; a write is answered with a status (00: received,
+//! FF: not supported). A parameter the headphones lack is read as FF. The
+//! channel may also carry the chip maker's own frames (`FE DC BA ... EF`):
+//! skipped whole.
 //!
 //! Parameters used, and nothing else:
 //!
 //! - 0x30 reads the noise mode in force (0 off, 1 noise cancellation,
-//!   2 transparency, 6 adaptive; others are modes not offered here);
+//!   2 transparency, 6 adaptive; 3 wind noise reduction and 4 leisure have
+//!   no mode here and show none, 5 is not known);
 //! - 0x04 turns noise cancellation on (01) or off (00);
 //! - 0x05 turns transparency on (01);
+//! - 0x11 turns adaptive noise cancellation on (01);
 //! - 0x0B reads and writes the custom equalizer.
 //!
-//! The three are read one after the other. Once the mode read answers,
-//! Off and noise cancellation are offered if 0x04 answers too (or the mode
-//! is noise cancellation), transparency if 0x05 does (or it is in force).
-//! Adaptive is shown when in force but never offered: there is no write for
-//! it. A refused write's mode is no longer offered. Writes are confirmed by
-//! reading the mode back, twice at most, as a read right after a write may
-//! still give the old mode. A mode changed on the headphones themselves is
-//! not reported.
+//! They are read one after the other. Off and noise cancellation are
+//! offered once 0x04 answers (or the mode read shows noise cancellation),
+//! transparency once 0x05 does (or it is in force), adaptive once 0x11
+//! answers 00 or 01 (one model family uses that parameter for something
+//! else, so it is written only where it reads as a switch); an FF answer
+//! offers nothing. A mode read that answers a value not known shows no mode
+//! but takes nothing away. Wind noise reduction and leisure are not
+//! offered. When nothing answers, the reads are sent again after growing
+//! pauses, as headphones may still be settling; after the last pause the
+//! place is given up.
+//!
+//! Writes are never sent twice. A status of 00 only says the write arrived:
+//! the mode takes effect later, so it is read back 1.5 and 3 s after the
+//! write. When neither read-back shows the mode, an FF status means the
+//! parameter is not supported: the modes it writes are no longer offered.
+//! Any other non-zero status counts as a refusal, and a mode refused twice in
+//! a row is no longer offered. The headphones may send notices of their own
+//! (`20 | id | length | payload | check`); one about the noise mode is
+//! followed by a mode read 1.5 s later, so a change made on the headphones
+//! shows. Other notices are passed over.
 //!
 //! The equalizer has 10 bands, 20 Hz to 12.8 kHz, one octave apart. Its
 //! read answers 20 bytes: each band's gain in tenths of a dB (a signed
@@ -57,23 +77,87 @@ use super::control::{Control, Out, Protocol};
 /// What the generic noise control uses ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places, protocol: |_| Box::new(Tozo::new()) };
 
-fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
-    vec![Place::Channel(1)]
+const NAME: &str = "TOZO";
+
+/// The serial port service
+const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
+/// A Bluetooth SIG service class UUID ends so
+const SIG_BASE: &str = "-0000-1000-8000-00805f9b34fb";
+/// The channel headphones were seen to answer on
+const KNOWN_CHANNEL: u8 = 1;
+/// SDP records asked for while another query runs
+const RECORDS_TRIES: usize = 5;
+const RECORDS_RETRY: Duration = Duration::from_millis(500);
+
+/// The serial port channels the SDP records list (none when the records
+/// are not known)
+fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+    for _ in 0..RECORDS_TRIES {
+        match host.device_services(addr) {
+            Ok(records) => return serial_places(&records),
+            Err(bt_host::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(e) => {
+                tracing::info!("{NAME}: SDP records not known ({e:?}), no control channel");
+                return Vec::new();
+            }
+        }
+    }
+    tracing::info!("{NAME}: SDP records not known, no control channel");
+    Vec::new()
 }
 
-const NAME: &str = "TOZO";
+/// The channels of serial port records, channel 1 first, then in the
+/// records' order. A channel another standard service also lists (hands-free,
+/// headset, phonebook...) is never used.
+fn serial_places(records: &[bt_host::SdpRecord]) -> Vec<Place> {
+    let serial = |r: &bt_host::SdpRecord| r.classes.iter().any(|c| c.eq_ignore_ascii_case(SERIAL_PORT));
+    let standard = |c: &String| c.get(8..).is_some_and(|s| s.eq_ignore_ascii_case(SIG_BASE));
+    let other_service =
+        |ch: u8| records.iter().any(|r| r.rfcomm_channel == Some(ch) && !serial(r) && r.classes.iter().any(standard));
+    let mut channels: Vec<u8> = Vec::new();
+    for ch in records.iter().filter(|r| serial(r)).filter_map(|r| r.rfcomm_channel) {
+        if !channels.contains(&ch) && !other_service(ch) {
+            channels.push(ch);
+        }
+    }
+    // Stable: the others keep the records' order
+    channels.sort_by_key(|&ch| ch != KNOWN_CHANNEL);
+    if channels.is_empty() {
+        tracing::info!("{NAME}: no serial port channel in {} SDP records, no control channel", records.len());
+    }
+    channels.into_iter().map(Place::Channel).collect()
+}
 
 const READ: u8 = 0x00;
 const WRITE: u8 = 0x10;
+/// A notice the headphones send by themselves
+const NOTICE: u8 = 0x20;
 
 const NOISE_MODE: u8 = 0x30;
 const NOISE_CANCELLING: u8 = 0x04;
 const TRANSPARENCY: u8 = 0x05;
+const ADAPTIVE: u8 = 0x11;
 const EQ: u8 = 0x0B;
+/// Notices about the noise mode: transparency, noise cancellation, wind,
+/// leisure, adaptive, the mode in force
+const NOISE_NOTICES: [u8; 6] = [0x10, 0x11, 0x13, 0x14, 0x15, 0x30];
+/// From a notice about the noise mode to the mode read: the mode reads
+/// right only a while after it changed
+const NOTICE_READ: Duration = Duration::from_millis(1500);
 
 const OFF: u8 = 0x00;
 const ON: u8 = 0x01;
 const TAKEN: u8 = 0x00;
+/// A read's value or a write's status: the headphones lack the parameter
+const UNSUPPORTED: u8 = 0xFF;
+
+/// The chip maker's own frames on the same channel: this start, a flag and
+/// an opcode byte, a 16-bit big-endian length, the body, and this end
+const RCSP_START: [u8; 3] = [0xFE, 0xDC, 0xBA];
+const RCSP_END: u8 = 0xEF;
+const RCSP_HEADER: usize = 7;
+/// A longer body: not such a frame
+const RCSP_MAX_BODY: usize = 512;
 
 /// The equalizer's bands
 const EQ_HZ: [u32; 10] = [20, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800];
@@ -91,12 +175,21 @@ const MAX_BUFFER: usize = 1024;
 
 /// How long one read's answer is waited for
 const READ_TIMEOUT: Duration = Duration::from_millis(800);
-/// How often the mode read is sent when no answer comes
+/// How often the mode read is sent in a round of reads when no answer comes
 const READ_TRIES: u32 = 2;
-/// From a write to reading the mode back
+/// After a round of reads that nothing answered, the pause before the next
+/// one; after the last, the place is given up
+const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
+/// From an equalizer read-back that did not show the curve to the next one
 const READ_BACK_DELAY: Duration = Duration::from_millis(500);
-/// Read-backs per write
+/// From a mode write to each of its read-backs: a mode takes effect a while
+/// after the write's status
+const MODE_READ_BACKS: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3000)];
+/// Equalizer read-backs per write
 const READ_BACKS: u32 = 2;
+/// Writes of a mode in a row, each refused (a non-zero status other than
+/// FF) and never read back, after which the mode is no longer offered
+const REFUSALS_TO_DROP: u32 = 2;
 
 fn sum(payload: &[u8]) -> u8 {
     payload.iter().fold(0u8, |s, &b| s.wrapping_add(b))
@@ -119,7 +212,7 @@ fn write(mode: NoiseMode) -> Option<Vec<u8>> {
         NoiseMode::Off => Some(frame(WRITE, NOISE_CANCELLING, &[OFF])),
         NoiseMode::NoiseCancellation => Some(frame(WRITE, NOISE_CANCELLING, &[ON])),
         NoiseMode::Transparency => Some(frame(WRITE, TRANSPARENCY, &[ON])),
-        NoiseMode::Adaptive => None,
+        NoiseMode::Adaptive => Some(frame(WRITE, ADAPTIVE, &[ON])),
     }
 }
 
@@ -179,8 +272,24 @@ impl Frames {
         self.buf.extend_from_slice(data);
         let mut replies = Vec::new();
         while self.buf.len() >= 3 {
+            if self.buf.starts_with(&RCSP_START) {
+                if self.buf.len() < RCSP_HEADER {
+                    break;
+                }
+                let body = usize::from(u16::from_be_bytes([self.buf[5], self.buf[6]]));
+                let total = RCSP_HEADER + body + 1;
+                if body <= RCSP_MAX_BODY && self.buf.len() < total {
+                    break;
+                }
+                if body <= RCSP_MAX_BODY && self.buf[total - 1] == RCSP_END {
+                    self.buf.drain(..total);
+                } else {
+                    self.buf.remove(0);
+                }
+                continue;
+            }
             let (op, id, len) = (self.buf[0], self.buf[1], usize::from(self.buf[2]));
-            if !matches!(op, READ | WRITE) || len > MAX_PAYLOAD {
+            if !matches!(op, READ | WRITE | NOTICE) || len > MAX_PAYLOAD {
                 self.buf.remove(0);
                 continue;
             }
@@ -206,9 +315,24 @@ impl Frames {
 #[derive(Debug, Clone, Copy)]
 struct Asked {
     mode: NoiseMode,
+    /// When the write was sent: the read-backs are timed from it
+    sent: Instant,
     read_backs: u32,
     /// When the next read-back is due; None: one is on its way
     at: Option<Instant>,
+    /// The write's status, once answered
+    status: Option<u8>,
+}
+
+impl Asked {
+    fn new(mode: NoiseMode, now: Instant) -> Asked {
+        Asked { mode, sent: now, read_backs: 0, at: Some(now + MODE_READ_BACKS[0]), status: None }
+    }
+
+    /// The next read-back's time; None: none is left
+    fn next_read_back(&self) -> Option<Instant> {
+        MODE_READ_BACKS.get(self.read_backs as usize).map(|&d| self.sent + d)
+    }
 }
 
 /// A curve written and not yet confirmed
@@ -228,12 +352,29 @@ struct Tozo {
     queue: VecDeque<u8>,
     /// The read sent, and until when its answer is waited for
     waiting: Option<(u8, Instant)>,
+    /// Mode reads sent in this round
     mode_reads: u32,
     /// The mode read answered
     mode_known: bool,
+    /// One of the reads answered: the place is TOZO's
+    answered: bool,
+    /// Rounds of reads that nothing answered ([`SETTLE_AGAIN`])
+    rounds: usize,
+    /// When the next round of reads is sent
+    wake: Option<Instant>,
+    /// Nothing answered after the last pause
+    gave_up: bool,
     cancelling: bool,
     transparency: bool,
-    refused: Vec<NoiseMode>,
+    /// The adaptive switch reads as one (00 or 01)
+    adaptive: bool,
+    /// When the mode is read after a notice about it
+    notice_read: Option<Instant>,
+    /// Per mode, the writes in a row refused and never read back
+    refusals: Vec<(NoiseMode, u32)>,
+    /// Parameters whose write was answered "not supported" and never read
+    /// back: their modes are not offered
+    unsupported: Vec<u8>,
     asked: Option<Asked>,
     /// The 10 bytes after the gains, as read: sent back as they are
     eq_kept: Option<[u8; 10]>,
@@ -252,9 +393,16 @@ impl Tozo {
             waiting: None,
             mode_reads: 0,
             mode_known: false,
+            answered: false,
+            rounds: 0,
+            wake: None,
+            gave_up: false,
             cancelling: false,
             transparency: false,
-            refused: Vec::new(),
+            adaptive: false,
+            notice_read: None,
+            refusals: Vec::new(),
+            unsupported: Vec::new(),
             asked: None,
             eq_kept: None,
             eq_asked: None,
@@ -277,18 +425,104 @@ impl Tozo {
         }
     }
 
+    /// The reads that tell the headphones' state and settings
+    fn queue_reads(&mut self) {
+        self.mode_reads = 0;
+        for id in [NOISE_MODE, NOISE_CANCELLING, TRANSPARENCY, ADAPTIVE, EQ] {
+            if !self.queue.contains(&id) {
+                self.queue.push_back(id);
+            }
+        }
+    }
+
+    /// A round of reads ended with no answer: the next after a pause, or
+    /// none
+    fn round_end(&mut self, now: Instant) {
+        if self.answered || self.gave_up || self.wake.is_some() || self.waiting.is_some() || !self.queue.is_empty() {
+            return;
+        }
+        match SETTLE_AGAIN.get(self.rounds) {
+            // Reads only, never a write
+            Some(&pause) => {
+                self.rounds += 1;
+                tracing::info!("{NAME}: no answer to the reads yet, reading again in {} s", pause.as_secs());
+                self.wake = Some(now + pause);
+            }
+            None => {
+                tracing::info!("{NAME}: no answer to the reads, giving up here");
+                self.gave_up = true;
+            }
+        }
+    }
+
+    fn refusals(&self, mode: NoiseMode) -> u32 {
+        self.refusals.iter().find(|r| r.0 == mode).map_or(0, |r| r.1)
+    }
+
     fn modes(&self, out: &mut Out) {
         let mut modes = Vec::new();
-        if self.mode_known {
-            if self.cancelling {
-                modes.extend([NoiseMode::Off, NoiseMode::NoiseCancellation]);
-            }
-            if self.transparency {
-                modes.push(NoiseMode::Transparency);
-            }
-            modes.retain(|m| !self.refused.contains(m));
+        if self.cancelling {
+            modes.extend([NoiseMode::Off, NoiseMode::NoiseCancellation]);
         }
+        if self.transparency {
+            modes.push(NoiseMode::Transparency);
+        }
+        if self.adaptive {
+            modes.push(NoiseMode::Adaptive);
+        }
+        modes.retain(|&m| {
+            self.refusals(m) < REFUSALS_TO_DROP && !write(m).is_some_and(|w| self.unsupported.contains(&w[1]))
+        });
         out.status.noise_modes = modes;
+    }
+
+    /// The mode read back
+    fn confirmed(&mut self, mode: NoiseMode) {
+        self.asked = None;
+        self.refusals.retain(|r| r.0 != mode);
+    }
+
+    /// No read-back showed the mode asked for
+    fn not_confirmed(&mut self, a: Asked, out: &mut Out) {
+        self.asked = None;
+        let status = match a.status {
+            Some(UNSUPPORTED) => {
+                // Not supported: every mode this parameter writes goes
+                if let Some(w) = write(a.mode) {
+                    tracing::info!("{NAME}: {:?} not supported (parameter {:#04X}), no longer offered", a.mode, w[1]);
+                    self.unsupported.push(w[1]);
+                }
+                self.modes(out);
+                return;
+            }
+            Some(s) if s != TAKEN => s,
+            _ => {
+                tracing::info!("{NAME}: {:?} not confirmed", a.mode);
+                return;
+            }
+        };
+        let count = self.refusals(a.mode) + 1;
+        self.refusals.retain(|r| r.0 != a.mode);
+        self.refusals.push((a.mode, count));
+        if count >= REFUSALS_TO_DROP {
+            tracing::info!("{NAME}: {:?} refused {count} times in a row, no longer offered", a.mode);
+        } else {
+            tracing::info!("{NAME}: {:?} refused (status {status}) and not confirmed", a.mode);
+        }
+        self.modes(out);
+    }
+
+    /// A mode read-back that did not show the mode asked for, or that was
+    /// not answered: the next read-back, or none is left
+    fn read_back_missed(&mut self, now: Instant, out: &mut Out) {
+        let Some(a) = self.asked.as_mut() else { return };
+        match a.next_read_back() {
+            Some(t) => a.at = Some(t.max(now)),
+            None => {
+                let a = *a;
+                self.not_confirmed(a, out);
+            }
+        }
     }
 
     /// An equalizer read's answer
@@ -315,6 +549,14 @@ impl Tozo {
     }
 
     fn reply(&mut self, r: Reply, now: Instant, out: &mut Out) {
+        if r.op == NOTICE {
+            // About the noise mode: read once it settled, unless a read is due
+            if NOISE_NOTICES.contains(&r.id) && self.mode_known && self.notice_read.is_none() {
+                tracing::debug!("{NAME}: notice {:#04X}, reading the mode", r.id);
+                self.notice_read = Some(now + NOTICE_READ);
+            }
+            return;
+        }
         if r.op == WRITE && r.id == EQ {
             // The status confirms the curve: a read may not show it
             if let ([status], Some(a)) = (&r.payload[..], self.eq_asked.take()) {
@@ -327,15 +569,18 @@ impl Tozo {
             return;
         }
         if r.op == WRITE {
+            // Even 00 means only that the write arrived: the read-backs decide
             if let [status] = r.payload[..]
-                && status != TAKEN
-                && let Some(a) = self.asked.filter(|a| write(a.mode).is_some_and(|w| w[1] == r.id))
+                && let Some(a) = self.asked.as_mut().filter(|a| write(a.mode).is_some_and(|w| w[1] == r.id))
             {
-                tracing::info!("{NAME}: {:?} refused (status {status})", a.mode);
-                self.asked = None;
-                self.refused.push(a.mode);
-                self.modes(out);
+                if status != TAKEN {
+                    tracing::info!("{NAME}: {:?} answered with status {status}, reading back", a.mode);
+                }
+                a.status = Some(status);
             }
+            return;
+        }
+        if r.op != READ {
             return;
         }
         if self.waiting.is_some_and(|w| w.0 == r.id) {
@@ -343,6 +588,10 @@ impl Tozo {
         }
         match (r.id, &r.payload[..]) {
             (NOISE_MODE, &[value]) => {
+                if value == UNSUPPORTED && !self.mode_known {
+                    tracing::info!("{NAME}: no noise mode read on these headphones");
+                }
+                self.answered = true;
                 self.mode_known = true;
                 let mode = noise_mode(value);
                 out.status.noise = mode;
@@ -351,27 +600,36 @@ impl Tozo {
                     Some(NoiseMode::Transparency) => self.transparency = true,
                     _ => {}
                 }
-                if let Some(a) = self.asked.as_mut() {
+                if let Some(a) = self.asked {
                     if Some(a.mode) == mode {
-                        self.asked = None;
-                    } else if a.read_backs < READ_BACKS {
-                        a.at = Some(now + READ_BACK_DELAY);
-                    } else {
-                        tracing::info!("{NAME}: {:?} not confirmed", a.mode);
-                        self.asked = None;
+                        self.confirmed(a.mode);
+                    } else if a.at.is_none() {
+                        self.read_back_missed(now, out);
                     }
                 }
                 self.modes(out);
             }
-            (NOISE_CANCELLING, &[_]) => {
-                self.cancelling = true;
+            // FF: the headphones lack the parameter
+            (NOISE_CANCELLING, &[value]) => {
+                self.answered = true;
+                self.cancelling |= value != UNSUPPORTED;
                 self.modes(out);
             }
-            (TRANSPARENCY, &[_]) => {
-                self.transparency = true;
+            (TRANSPARENCY, &[value]) => {
+                self.answered = true;
+                self.transparency |= value != UNSUPPORTED;
                 self.modes(out);
             }
-            (EQ, payload) => self.eq_read(payload, now, out),
+            // Only a switch's value: elsewhere the parameter is another one
+            (ADAPTIVE, &[value]) => {
+                self.answered = true;
+                self.adaptive |= matches!(value, OFF | ON);
+                self.modes(out);
+            }
+            (EQ, payload) => {
+                self.answered = true;
+                self.eq_read(payload, now, out);
+            }
             _ => {}
         }
         self.pump(now, out);
@@ -384,7 +642,7 @@ impl Protocol for Tozo {
     }
 
     fn start(&mut self, out: &mut Out) {
-        self.queue.extend([NOISE_MODE, NOISE_CANCELLING, TRANSPARENCY, EQ]);
+        self.queue_reads();
         self.pump(Instant::now(), out);
     }
 
@@ -401,7 +659,7 @@ impl Protocol for Tozo {
         }
         let Some(w) = write(mode) else { return };
         out.send(w);
-        self.asked = Some(Asked { mode, read_backs: 0, at: Some(Instant::now() + READ_BACK_DELAY) });
+        self.asked = Some(Asked::new(mode, Instant::now()));
     }
 
     fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
@@ -413,10 +671,20 @@ impl Protocol for Tozo {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        [self.waiting.map(|w| w.1), self.asked.and_then(|a| a.at), self.eq_asked.as_ref().and_then(|a| a.at)]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.waiting.map(|w| w.1),
+            self.wake,
+            self.asked.and_then(|a| a.at),
+            self.eq_asked.as_ref().and_then(|a| a.at),
+            self.notice_read,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn wrong_place(&self) -> bool {
+        self.gave_up
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -427,13 +695,23 @@ impl Protocol for Tozo {
                 self.eq_asked = None;
             }
             if id == NOISE_MODE {
-                if let Some(a) = self.asked.take() {
-                    tracing::info!("{NAME}: {:?} not confirmed", a.mode);
+                if self.asked.is_some_and(|a| a.at.is_none()) {
+                    self.read_back_missed(now, out);
                 } else if !self.mode_known && self.mode_reads < READ_TRIES {
                     self.queue.push_front(NOISE_MODE);
-                } else if !self.mode_known {
-                    tracing::info!("{NAME}: noise mode never read, no noise control");
+                } else if !self.mode_known && self.answered {
+                    tracing::info!("{NAME}: noise mode not read");
                 }
+            }
+        }
+        if self.wake.is_some_and(|t| t <= now) {
+            self.wake = None;
+            self.queue_reads();
+        }
+        if self.notice_read.is_some_and(|t| t <= now) {
+            self.notice_read = None;
+            if !self.queue.contains(&NOISE_MODE) && self.waiting.is_none_or(|w| w.0 != NOISE_MODE) {
+                self.queue.push_back(NOISE_MODE);
             }
         }
         if let Some(a) = self.asked.as_mut()
@@ -454,6 +732,7 @@ impl Protocol for Tozo {
             }
         }
         self.pump(now, out);
+        self.round_end(now);
     }
 
     /// The mode from the headphones' answer to the app's mode read; a
@@ -500,7 +779,22 @@ mod tests {
         assert_eq!(write(NoiseMode::NoiseCancellation), Some(hex("10 04 01 01 01")));
         assert_eq!(write(NoiseMode::Off), Some(hex("10 04 01 00 00")));
         assert_eq!(write(NoiseMode::Transparency), Some(hex("10 05 01 01 01")));
-        assert_eq!(write(NoiseMode::Adaptive), None);
+        assert_eq!(write(NoiseMode::Adaptive), Some(hex("10 11 01 01 01")));
+        assert_eq!(read(ADAPTIVE), hex("00 11 00 00"));
+        // Every value of the mode read: the modes offered here, wind noise
+        // reduction and leisure none, 5 not known
+        for (value, mode) in [
+            (0, Some(NoiseMode::Off)),
+            (1, Some(NoiseMode::NoiseCancellation)),
+            (2, Some(NoiseMode::Transparency)),
+            (3, None),
+            (4, None),
+            (5, None),
+            (6, Some(NoiseMode::Adaptive)),
+            (UNSUPPORTED, None),
+        ] {
+            assert_eq!(noise_mode(value), mode, "{value}");
+        }
     }
 
     #[test]
@@ -511,9 +805,22 @@ mod tests {
         assert_eq!(f.feed(&hex("01 02 02")), std::slice::from_ref(&mode));
         // Two at once, after bytes of another packet
         let got = f.feed(&hex("AA 55 00 30 01 02 02 10 04 01 01 01"));
-        assert_eq!(got, [mode, Reply { op: WRITE, id: NOISE_CANCELLING, payload: vec![1] }]);
+        assert_eq!(got, [mode.clone(), Reply { op: WRITE, id: NOISE_CANCELLING, payload: vec![1] }]);
         // A wrong check byte is skipped
         assert_eq!(f.feed(&hex("00 30 01 02 03 00 02 01 59 59")).len(), 1);
+        // The chip maker's frame is skipped whole, even with what looks
+        // like a mode answer in its body, and in pieces
+        let rcsp = hex("FE DC BA 80 C2 00 0C 01 00 30 01 01 01 11 22 33 44 55 66 EF");
+        assert!(f.feed(&rcsp[..5]).is_empty());
+        assert!(f.feed(&rcsp[5..12]).is_empty());
+        let mut rest = rcsp[12..].to_vec();
+        rest.extend(hex("00 30 01 02 02"));
+        assert_eq!(f.feed(&rest), std::slice::from_ref(&mode));
+        // Without its end byte: not such a frame, skipped a byte at a time
+        let mut broken = rcsp.clone();
+        *broken.last_mut().unwrap() = 0x00;
+        assert_eq!(f.feed(&broken), [Reply { op: READ, id: NOISE_MODE, payload: vec![1] }]);
+        assert!(f.buf.len() < 4);
     }
 
     fn sent(out: &mut Out) -> Vec<Vec<u8>> {
@@ -537,6 +844,10 @@ mod tests {
         assert_eq!(sent(&mut out), [read(TRANSPARENCY)]);
         t.received(&hex("00 05 01 00 00"), &mut out);
         assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        // No adaptive switch on these
+        assert_eq!(sent(&mut out), [read(ADAPTIVE)]);
+        t.received(&hex("00 11 01 FF FF"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
         assert_eq!(sent(&mut out), [read(EQ)]);
         t.received(&eq_answer(&[0; 10]), &mut out);
         assert!(t.deadline().is_none());
@@ -558,20 +869,106 @@ mod tests {
         assert_eq!(out.status.noise, Some(Anc));
         assert!(t.asked.is_none());
 
-        // Refused: no longer offered
+        // A refusal's status: the read-back still decides, and shows the mode
         t.set_noise(Transparency, &mut out);
-        sent(&mut out);
+        assert_eq!(sent(&mut out), [hex("10 05 01 01 01")]);
         t.received(&hex("10 05 01 01 01"), &mut out);
-        assert_eq!(out.status.noise_modes, [Off, Anc]);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        t.timer(t.deadline().unwrap(), &mut out);
+        assert_eq!(sent(&mut out), [read(NOISE_MODE)]);
+        t.received(&hex("00 30 01 02 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(t.asked.is_none() && t.refusals.is_empty());
         assert!(t.deadline().is_none());
 
-        // Adaptive in force: shown, not offered
-        t.timer(Instant::now(), &mut out);
+        // Adaptive in force: shown, not offered without the switch read
         t.queue.push_back(NOISE_MODE);
         t.pump(Instant::now(), &mut out);
         t.received(&hex("00 30 01 06 06"), &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Adaptive));
         assert!(!out.status.noise_modes.contains(&NoiseMode::Adaptive));
+        sent(&mut out);
+        t.set_noise(NoiseMode::Adaptive, &mut out);
+        assert!(sent(&mut out).is_empty());
+    }
+
+    #[test]
+    fn adaptive_where_its_switch_reads() {
+        use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        t.start(&mut out);
+        // As the NC9 Pro answers: adaptive in force, every switch there
+        for answer in ["00 30 01 06 06", "00 04 01 00 00", "00 05 01 00 00", "00 11 01 01 01"] {
+            sent(&mut out);
+            t.received(&hex(answer), &mut out);
+        }
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
+        assert_eq!(out.status.noise, Some(Adaptive));
+        assert_eq!(sent(&mut out), [read(EQ)]);
+        t.received(&hex("00 0B 01 FF FF"), &mut out);
+        // Each mode by its own write, as the maker's app sends it; the mode
+        // read 1.5 s later shows it
+        for (mode, write, ack, value) in [
+            (Off, "10 04 01 00 00", "10 04 01 00 00", "00 30 01 00 00"),
+            (Anc, "10 04 01 01 01", "10 04 01 00 00", "00 30 01 01 01"),
+            (Transparency, "10 05 01 01 01", "10 05 01 00 00", "00 30 01 02 02"),
+            (Adaptive, "10 11 01 01 01", "10 11 01 00 00", "00 30 01 06 06"),
+        ] {
+            t.set_noise(mode, &mut out);
+            assert_eq!(sent(&mut out), [hex(write)]);
+            t.received(&hex(ack), &mut out);
+            let a = t.asked.unwrap();
+            assert_eq!(t.deadline(), Some(a.sent + MODE_READ_BACKS[0]));
+            t.timer(a.sent + MODE_READ_BACKS[0], &mut out);
+            assert_eq!(sent(&mut out), [read(NOISE_MODE)]);
+            t.received(&hex(value), &mut out);
+            assert_eq!(out.status.noise, Some(mode));
+            assert!(t.asked.is_none());
+        }
+        // Wind noise reduction and leisure, set on the headphones: no mode
+        // shown, every mode still offered
+        for value in ["00 30 01 03 03", "00 30 01 04 04"] {
+            t.queue.push_back(NOISE_MODE);
+            t.pump(Instant::now(), &mut out);
+            sent(&mut out);
+            t.received(&hex(value), &mut out);
+            assert_eq!(out.status.noise, None);
+            assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
+        }
+    }
+
+    #[test]
+    fn a_notice_about_the_mode_reads_it() {
+        use NoiseMode::{NoiseCancellation as Anc, Transparency};
+        let (mut t, mut out) = eq_run(&[0; 10]);
+        assert!(t.deadline().is_none());
+        // A connection notice: passed over, and the frame after it is whole
+        let mut bytes = hex("20 0D 02 01 03 04");
+        bytes.extend(hex("20 30 01 02 02"));
+        let before = Instant::now();
+        t.received(&bytes, &mut out);
+        let after = Instant::now();
+        let at = t.deadline().unwrap();
+        assert!(at >= before + NOTICE_READ && at <= after + NOTICE_READ);
+        assert!(sent(&mut out).is_empty());
+        // A second notice does not put the read off
+        t.received(&hex("20 11 01 00 00"), &mut out);
+        assert_eq!(t.deadline(), Some(at));
+        t.timer(at, &mut out);
+        assert_eq!(sent(&mut out), [read(NOISE_MODE)]);
+        t.received(&hex("00 30 01 02 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(t.deadline().is_none());
+        // Other notices read nothing
+        t.received(&hex("20 0E 02 64 64 C8 20 0D 02 01 01 02"), &mut out);
+        assert!(t.deadline().is_none());
+        // Notices between a read and its answer
+        t.queue.push_back(NOISE_MODE);
+        t.pump(Instant::now(), &mut out);
+        t.received(&hex("20 0D 02 01 03 04 00 30 01 01 01"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert_eq!(out.status.noise_modes.len(), 3);
     }
 
     /// Feeds the app's and the headphones' bytes in small, interleaved
@@ -676,27 +1073,258 @@ mod tests {
         assert!(status.read_only && status.noise_modes.is_empty());
     }
 
+    /// Runs the timer until nothing is due; what was sent, and when the last
+    /// timer ran
+    fn run_out(t: &mut Tozo, out: &mut Out, mut now: Instant) -> (Vec<Vec<u8>>, Instant) {
+        let mut reads = Vec::new();
+        while let Some(due) = t.deadline() {
+            now = now.max(due);
+            t.timer(now, out);
+            reads.extend(sent(out));
+        }
+        (reads, now)
+    }
+
     #[test]
     fn unanswered() {
         let mut t = Tozo::new();
         let mut out = Out::default();
+        let begin = Instant::now();
         t.start(&mut out);
-        sent(&mut out);
-        // The mode read is sent twice, then the other reads; nothing offered
-        let mut now = Instant::now();
-        let mut reads = Vec::new();
-        while let Some(due) = t.deadline() {
-            now = now.max(due);
-            t.timer(now, &mut out);
-            reads.extend(sent(&mut out));
-        }
-        assert_eq!(reads, [read(NOISE_MODE), read(NOISE_CANCELLING), read(TRANSPARENCY), read(EQ)]);
-        // Only the parameter reads answer: still nothing without the mode
-        t.received(&hex("00 04 01 01 01"), &mut out);
+        let mut reads = sent(&mut out);
+        // Each round: the mode read twice, then the other reads; again after
+        // each pause, then the place is given up
+        let (more, end) = run_out(&mut t, &mut out, begin);
+        reads.extend(more);
+        let round =
+            [read(NOISE_MODE), read(NOISE_MODE), read(NOISE_CANCELLING), read(TRANSPARENCY), read(ADAPTIVE), read(EQ)];
+        assert_eq!(
+            reads,
+            round.iter().cycle().take(round.len() * (SETTLE_AGAIN.len() + 1)).cloned().collect::<Vec<_>>()
+        );
+        assert!(t.wrong_place());
+        assert!(end - begin < Duration::from_secs(45));
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.eq, None);
         t.set_eq_gains(&[0; 10], &mut out);
         assert!(sent(&mut out).is_empty());
+    }
+
+    #[test]
+    fn answered_in_a_later_round() {
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        t.start(&mut out);
+        sent(&mut out);
+        // The first round goes unanswered
+        let mut now = Instant::now();
+        for _ in 0..6 {
+            now = t.deadline().unwrap();
+            t.timer(now, &mut out);
+        }
+        assert_eq!(t.deadline(), Some(now + SETTLE_AGAIN[0]));
+        assert!(!t.wrong_place());
+        t.timer(now + SETTLE_AGAIN[0], &mut out);
+        assert_eq!(sent(&mut out).last(), Some(&read(NOISE_MODE)));
+        t.received(&hex("00 30 01 01 01"), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // The other reads follow; once anything answered, no more rounds
+        let (reads, _) = run_out(&mut t, &mut out, now);
+        assert_eq!(reads, [read(NOISE_CANCELLING), read(TRANSPARENCY), read(ADAPTIVE), read(EQ)]);
+        assert!(!t.wrong_place());
+        assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::NoiseCancellation]);
+    }
+
+    #[test]
+    fn modes_without_the_mode_read() {
+        use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        t.start(&mut out);
+        sent(&mut out);
+        // The mode read never answers; the parameter reads do
+        let now = t.deadline().unwrap();
+        t.timer(now, &mut out);
+        t.timer(t.deadline().unwrap(), &mut out);
+        assert_eq!(sent(&mut out), [read(NOISE_MODE), read(NOISE_CANCELLING)]);
+        t.received(&hex("00 04 01 00 00"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc]);
+        assert_eq!(sent(&mut out), [read(TRANSPARENCY)]);
+        t.received(&hex("00 05 01 00 00"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.status.noise, None);
+        // A value that is no switch's: not the adaptive switch
+        assert_eq!(sent(&mut out), [read(ADAPTIVE)]);
+        t.received(&hex("00 11 01 02 02"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(sent(&mut out), [read(EQ)]);
+        // The equalizer read goes unanswered: no more rounds
+        let (reads, _) = run_out(&mut t, &mut out, now);
+        assert!(reads.is_empty());
+        assert!(!t.wrong_place());
+        // A mode value not known: no mode shown, the modes stay
+        t.queue.push_back(NOISE_MODE);
+        t.pump(Instant::now(), &mut out);
+        t.received(&hex("00 30 01 04 04"), &mut out);
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+    }
+
+    #[test]
+    fn read_backs_at_one_and_two_and_a_half_seconds() {
+        use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+        let (mut t, mut out) = eq_run(&[0; 10]);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        let before = Instant::now();
+        t.set_noise(Off, &mut out);
+        let after = Instant::now();
+        assert_eq!(sent(&mut out), [hex("10 04 01 00 00")]);
+        let a = t.asked.unwrap();
+        assert!(a.sent >= before && a.sent <= after);
+        assert_eq!(t.deadline(), Some(a.sent + MODE_READ_BACKS[0]));
+        t.timer(a.sent + MODE_READ_BACKS[0], &mut out);
+        assert_eq!(sent(&mut out), [read(NOISE_MODE)]);
+        // An answer not yet the new mode: the second read-back
+        t.received(&hex("00 30 01 01 01"), &mut out);
+        assert_eq!(t.deadline(), Some(a.sent + MODE_READ_BACKS[1]));
+        // Its read never answered: not confirmed, still offered
+        t.timer(a.sent + MODE_READ_BACKS[1], &mut out);
+        assert_eq!(sent(&mut out), [read(NOISE_MODE)]);
+        t.timer(t.deadline().unwrap(), &mut out);
+        assert!(t.asked.is_none() && t.deadline().is_none());
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.status.noise, Some(Anc));
+    }
+
+    #[test]
+    fn refused_twice_then_not_offered() {
+        use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+        let (mut t, mut out) = eq_run(&[0; 10]);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        let refused_write = |t: &mut Tozo, out: &mut Out| {
+            t.set_noise(Transparency, out);
+            assert_eq!(sent(out), [hex("10 05 01 01 01")]);
+            t.received(&hex("10 05 01 01 01"), out);
+            // Never sent again; read back twice, both with the old mode
+            for _ in 0..2 {
+                t.timer(t.deadline().unwrap(), out);
+                assert_eq!(sent(out), [read(NOISE_MODE)]);
+                t.received(&hex("00 30 01 01 01"), out);
+            }
+            assert!(t.deadline().is_none());
+        };
+        // Once: still offered
+        refused_write(&mut t, &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        // A taken write between resets the count
+        t.set_noise(Off, &mut out);
+        sent(&mut out);
+        t.timer(t.deadline().unwrap(), &mut out);
+        sent(&mut out);
+        t.received(&hex("00 30 01 00 00"), &mut out);
+        t.set_noise(Transparency, &mut out);
+        sent(&mut out);
+        t.timer(t.deadline().unwrap(), &mut out);
+        sent(&mut out);
+        t.received(&hex("00 30 01 02 02"), &mut out);
+        assert!(t.refusals.is_empty());
+        // Twice in a row: no longer offered
+        refused_write(&mut t, &mut out);
+        refused_write(&mut t, &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc]);
+        // A taken status never read back is not a refusal
+        t.set_noise(Off, &mut out);
+        sent(&mut out);
+        t.received(&hex("10 04 01 00 00"), &mut out);
+        let (reads, _) = run_out(&mut t, &mut out, Instant::now());
+        assert_eq!(reads, [read(NOISE_MODE), read(NOISE_MODE)]);
+        assert_eq!(out.status.noise_modes, [Off, Anc]);
+        assert_eq!(t.refusals(Off), 0);
+    }
+
+    #[test]
+    fn not_supported() {
+        use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+        // Reads answered FF: nothing offered from them; the place is TOZO's
+        let mut t = Tozo::new();
+        let mut out = Out::default();
+        t.start(&mut out);
+        for answer in ["00 30 01 FF FF", "00 04 01 FF FF", "00 05 01 01 01", "00 11 01 FF FF", "00 0B 01 FF FF"] {
+            t.received(&hex(answer), &mut out);
+        }
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.noise_modes, [Transparency]);
+        assert_eq!(out.status.eq, None);
+        let (reads, _) = run_out(&mut t, &mut out, Instant::now());
+        assert!(reads.is_empty());
+        assert!(!t.wrong_place());
+
+        // A write answered FF and never read back: every mode of that
+        // parameter goes at once, the others stay
+        let (mut t, mut out) = eq_run(&[0; 10]);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        t.set_noise(Off, &mut out);
+        assert_eq!(sent(&mut out), [hex("10 04 01 00 00")]);
+        t.received(&hex("10 04 01 FF FF"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        for _ in 0..2 {
+            t.timer(t.deadline().unwrap(), &mut out);
+            assert_eq!(sent(&mut out), [read(NOISE_MODE)]);
+            t.received(&hex("00 30 01 01 01"), &mut out);
+        }
+        assert!(t.deadline().is_none());
+        assert_eq!(out.status.noise_modes, [Transparency]);
+        // Answered FF, but the read-back shows the mode: kept
+        t.set_noise(Transparency, &mut out);
+        sent(&mut out);
+        t.received(&hex("10 05 01 FF FF"), &mut out);
+        t.timer(t.deadline().unwrap(), &mut out);
+        t.received(&hex("00 30 01 02 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert_eq!(out.status.noise_modes, [Transparency]);
+    }
+
+    #[test]
+    fn serial_port_channels_only() {
+        let record = |classes: &[&str], channel: Option<u8>| bt_host::SdpRecord {
+            classes: classes.iter().map(|c| c.to_string()).collect(),
+            rfcomm_channel: channel,
+            ..Default::default()
+        };
+        let channels = |places: Vec<Place>| {
+            places
+                .iter()
+                .map(|p| match p {
+                    Place::Channel(n) => *n,
+                    _ => panic!("not a channel"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let hands_free = "0000111e-0000-1000-8000-00805f9b34fb";
+        let generic_audio = "00001203-0000-1000-8000-00805f9b34fb";
+        let own = "4157b611-d129-aeb5-859b-d547e30ffcb1";
+        // Hands-free on channel 1, the serial port on 5: only 5
+        let r = [record(&[hands_free, generic_audio], Some(1)), record(&[SERIAL_PORT], Some(5))];
+        assert_eq!(channels(serial_places(&r)), [5]);
+        // A serial port on channel 1: first, then the others in order
+        let r = [
+            record(&[SERIAL_PORT], Some(7)),
+            record(&[hands_free], Some(3)),
+            record(&[&SERIAL_PORT.to_uppercase()], Some(1)),
+            record(&[SERIAL_PORT], Some(4)),
+            record(&[SERIAL_PORT], Some(7)),
+        ];
+        assert_eq!(channels(serial_places(&r)), [1, 7, 4]);
+        // A serial port sharing the hands-free channel: never
+        let r = [record(&[SERIAL_PORT], Some(1)), record(&[hands_free], Some(1))];
+        assert!(serial_places(&r).is_empty());
+        // A maker's own record on the same channel does not exclude it
+        let r = [record(&[own], Some(2)), record(&[own, SERIAL_PORT], Some(2))];
+        assert_eq!(channels(serial_places(&r)), [2]);
+        // No serial port, or one without a channel: nothing at all
+        assert!(serial_places(&[record(&[hands_free], Some(1))]).is_empty());
+        assert!(serial_places(&[record(&[SERIAL_PORT], None)]).is_empty());
+        assert!(serial_places(&[]).is_empty());
     }
 
     const KEPT: &str = "05 06 07 08 0A 0C 0E 10 12 14";
@@ -713,7 +1341,8 @@ mod tests {
         let mut t = Tozo::new();
         let mut out = Out::default();
         t.start(&mut out);
-        for answer in ["00 30 01 01 01", "00 04 01 01 01", "00 05 01 00 00"] {
+        // No adaptive switch on these
+        for answer in ["00 30 01 01 01", "00 04 01 01 01", "00 05 01 00 00", "00 11 01 FF FF"] {
             sent(&mut out);
             t.received(&hex(answer), &mut out);
         }

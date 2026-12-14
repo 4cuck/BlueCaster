@@ -102,13 +102,20 @@ type InvalidParameterHandler = extern "C" fn(*const u16, *const u16, *const u16,
 /// A C library passed the C runtime an invalid parameter: a report and a
 /// log line, then the process ends as the runtime's default would end it
 extern "C" fn on_invalid_parameter(_: *const u16, _: *const u16, _: *const u16, _: u32, _: usize) {
-    let report = write_report("invalid parameter passed to a C runtime function", "", std::ptr::null());
+    before_fatal_end("invalid parameter passed to a C runtime function");
+    std::process::abort();
+}
+
+/// The process is about to end for `reason` (a failed BTstack check): a
+/// report with `reason` as its cause, a log line, and time for the log
+/// writer. The caller ends the process.
+pub fn before_fatal_end(reason: &str) {
+    let report = write_report(reason, "", std::ptr::null());
     tracing::error!(
-        "invalid parameter passed to a C runtime function: ending the process ({})",
+        "{reason}: ending the process ({})",
         if report.is_some() { "crash report written" } else { "no crash report" }
     );
     std::thread::sleep(LOG_DRAIN);
-    std::process::abort();
 }
 
 extern "C" fn on_abort(_sig: i32) {

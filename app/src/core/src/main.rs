@@ -17,6 +17,8 @@ mod bundle;
 mod cli;
 mod crashes;
 mod driver;
+mod gaia;
+mod gatt;
 mod handover;
 mod headless;
 mod hotkeys;

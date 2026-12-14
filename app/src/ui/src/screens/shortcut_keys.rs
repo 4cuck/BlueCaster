@@ -1,8 +1,10 @@
 //! Settings > Shortcut keys (issue #867): what each row says, and the key a
 //! press records. The rows themselves are Settings::shortcuts.
 
+use std::collections::BTreeMap;
+
 use gpui_kit::Keystroke;
-use ipc::HotkeyAction;
+use ipc::{HotkeyAction, StreamStatus};
 use ui_model::i18n::t;
 
 /// The row's label (translated)
@@ -15,7 +17,20 @@ pub fn action_label(action: HotkeyAction) -> String {
         HotkeyAction::NoiseCancellation => "ui.home.noise_cancellation",
         HotkeyAction::NoiseTransparency => "ui.home.noise_transparency",
         HotkeyAction::NoiseAdaptive => "ui.home.noise_adaptive",
+        HotkeyAction::NoiseCycle => "ui.settings.key_noise_cycle",
+        HotkeyAction::NoiseOff => "ui.home.noise_off",
     })
+}
+
+/// The noise control rows show only where their keys can work: in
+/// developer mode, while the earbuds connected have noise control (another
+/// app's included), or once one of the rows has a shortcut to remove
+pub fn noise_keys_shown(developer_mode: bool, keys: &BTreeMap<String, String>, stream: &StreamStatus) -> bool {
+    developer_mode
+        || stream.buds.as_ref().is_some_and(|b| !b.noise_modes.is_empty() || (b.read_only && b.noise.is_some()))
+        || HotkeyAction::ALL
+            .into_iter()
+            .any(|a| a.is_noise() && keys.get(a.as_str()).is_some_and(|k| !k.trim().is_empty()))
 }
 
 /// "ctrl+alt+pageup" as shown: "Ctrl+Alt+Page Up"
@@ -102,5 +117,27 @@ mod tests {
         );
         assert_eq!(earlier_with_same_key(&keys, HotkeyAction::NoiseCancellation), None);
         assert_eq!(earlier_with_same_key(&keys, HotkeyAction::MicMute), None);
+    }
+
+    #[test]
+    fn the_noise_rows_show_only_where_they_can_work() {
+        use ipc::{BudsStatus, NoiseMode};
+        let none = BTreeMap::new();
+        let idle = StreamStatus::default();
+        assert!(!noise_keys_shown(false, &none, &idle));
+        assert!(noise_keys_shown(true, &none, &idle));
+        // A key set earlier stays in reach, to be removed
+        let off_key: BTreeMap<String, String> = [("noise_off".to_owned(), "win+alt+0".to_owned())].into();
+        assert!(noise_keys_shown(false, &off_key, &idle));
+        let other_key: BTreeMap<String, String> = [("resync".to_owned(), "ctrl+alt+r".to_owned())].into();
+        assert!(!noise_keys_shown(false, &other_key, &idle));
+        // Earbuds with noise control, or another app controlling it
+        let buds = |b: BudsStatus| StreamStatus { buds: Some(b), ..StreamStatus::default() };
+        let offered =
+            buds(BudsStatus { noise_modes: vec![NoiseMode::Off, NoiseMode::NoiseCancellation], ..Default::default() });
+        assert!(noise_keys_shown(false, &none, &offered));
+        let read_only = buds(BudsStatus { noise: Some(NoiseMode::Off), read_only: true, ..Default::default() });
+        assert!(noise_keys_shown(false, &none, &read_only));
+        assert!(!noise_keys_shown(false, &none, &buds(BudsStatus::default())));
     }
 }

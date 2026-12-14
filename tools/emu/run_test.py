@@ -2113,6 +2113,15 @@ LINK_CASES = {
                            r'Sony: control channel open for noise control', True),
         ('sink.log', r'Sony control: noise control 0101000000', True),
     ]),
+    # Two makers on developer mode's Always, earbuds of neither: the first
+    # finds no service of its own and hands over to the next, which ends
+    # the same way; each tried once, and control ends with its reason
+    'noise-always-falls-through': (['--codecs', 'sbc', '--log-level', 'INFO'] + OTHER_VENDOR, ['--duration', '12'], [
+        ('bluecaster.log', r'earbuds control: makers tried in turn: Sony, Pixel Buds', True),
+        ('bluecaster.log', r'Sony: no control service of theirs on the earbuds, trying Pixel Buds instead.*'
+                           r'Pixel Buds: noise control ended \(no control service of theirs on the earbuds\)', True),
+        ('bluecaster.log', r'trying Sony instead|Pixel Buds: [^\n]*trying', False),
+    ]),
 }
 # Dual-mode pairing cases (issue #86): sink options, BlueCaster runs ('le' or
 # 'classic'), whether the last LE pairing leaves a link key, and patterns
@@ -2670,6 +2679,8 @@ LINK_CLIENTS = {'rfcomm': rfcomm_client, 'avrcp-keys': buttons_client, 'sony-noi
                 'sony-noise-other-app': other_app_client, 'sony-eq': eq_client}
 # The settings.json a link case starts with
 LINK_SETTINGS = {case: {'debug_mode': True} for case in ('sony-noise', 'sony-noise-other-app', 'sony-eq')}
+LINK_SETTINGS['noise-always-falls-through'] = {
+    'debug_mode': True, 'dev_vendors': {'sony': {'mode': 'always'}, 'google': {'mode': 'always'}}}
 
 
 def run_link_case(args, case, port):

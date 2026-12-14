@@ -46,6 +46,7 @@ use crate::core::Core;
 use crate::host;
 use crate::screens::auracast::Auracast;
 use crate::screens::chip_tools::ChipTools;
+use crate::screens::gaia::Gaia;
 use crate::screens::hid_enable_dialog::open_peripherals_dialog;
 use crate::screens::hid_host::{HidSection, hid_off_dialog_then};
 use crate::screens::measure::Measure;
@@ -334,6 +335,7 @@ pub struct Developer {
     sink: Option<Entity<Sink>>,
     more_headphones: Option<Entity<MoreHeadphones>>,
     pc_link: Option<Entity<PcLink>>,
+    gaia: Option<Entity<Gaia>>,
     keys_chosen: Option<String>,
     keys_busy: bool,
     keys_result: Option<KeysComparison>,
@@ -413,6 +415,7 @@ impl Developer {
             sink: None,
             more_headphones: None,
             pc_link: None,
+            gaia: None,
             keys_chosen: None,
             keys_busy: false,
             keys_result: None,
@@ -547,6 +550,9 @@ impl Developer {
         }
         if wants(Tool::PcLink) != self.pc_link.is_some() {
             self.pc_link = wants(Tool::PcLink).then(|| cx.new(|cx| PcLink::new(window, cx)));
+        }
+        if wants(Tool::Gaia) != self.gaia.is_some() {
+            self.gaia = wants(Tool::Gaia).then(|| cx.new(|cx| Gaia::new(window, cx)));
         }
     }
 
@@ -691,6 +697,7 @@ impl Developer {
             Tool::Sink => t("ui.dev.sink"),
             Tool::MoreHeadphones => t("ui.dev.multi"),
             Tool::PcLink => t("ui.dev.pc_link"),
+            Tool::Gaia => t("gaia.title"),
         };
         // The tools offered, then the switches that offer them
         let mut choices: Vec<Choice<Option<Tool>>> =
@@ -728,6 +735,7 @@ impl Developer {
                 self.more_headphones.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element())
             }
             Tool::PcLink => self.pc_link.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
+            Tool::Gaia => self.gaia.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
         };
         tab_panel().child(div().flex().child(pick)).child(part)
     }
