@@ -36,6 +36,10 @@ const CONNECT_MIN: Duration = Duration::from_secs(2);
 /// Tries that failed (no advert, no link, no encryption) before the device
 /// is no longer looked at
 pub const MAX_TRIES: u8 = 3;
+/// [`Record::bond`] of a device whose pairing gave no LE keys: no
+/// generation ([`bt_host::LeKeys::generation`]) is ever this, so keys given
+/// later start the record anew
+pub const NO_KEYS: u32 = u32::MAX;
 
 // GATT services that tell LE Audio
 const PACS: u16 = 0x1850;
@@ -160,22 +164,28 @@ pub enum Step {
     None,
     /// vivo's: game mode on first ([`crate::vendor::vivo`])
     Vivo,
+    /// vivo earbuds that gave no LE keys: game mode on, then their adverts
+    /// looked at for LE Audio; never an LE connection (a failed try)
+    VivoAdverts,
     /// The look alone
     General,
 }
 
 /// The look a device gets: `due` by its record, `forced` (developer mode's
-/// option for vivo earbuds; theirs only), `vivo`: they are vivo's earbuds
-/// (asked only when a look may run). vivo earbuds get the look only after
-/// game mode, so none records "no LE Audio" without it.
-pub fn step(due: bool, forced: bool, vivo: impl FnOnce() -> bool) -> Step {
+/// option for vivo earbuds; theirs only), `keys`: its pairing gave LE keys,
+/// `vivo`: they are vivo's earbuds (asked only when a look may run). vivo
+/// earbuds get the look only after game mode, so none records "no LE
+/// Audio" without it; without keys only their adverts are looked at, and
+/// other devices without keys get nothing.
+pub fn step(due: bool, forced: bool, keys: bool, vivo: impl FnOnce() -> bool) -> Step {
     if !due && !forced {
         return Step::None;
     }
-    match (vivo(), due) {
-        (true, _) => Step::Vivo,
-        (false, true) => Step::General,
-        (false, false) => Step::None,
+    match (vivo(), keys) {
+        (true, true) => Step::Vivo,
+        (true, false) => Step::VivoAdverts,
+        (false, true) if due => Step::General,
+        (false, _) => Step::None,
     }
 }
 
@@ -340,13 +350,23 @@ mod tests {
 
     #[test]
     fn vivo_earbuds_get_game_mode_first_never_the_look_alone() {
-        assert_eq!(step(true, false, || true), Step::Vivo);
-        assert_eq!(step(true, false, || false), Step::General);
+        assert_eq!(step(true, false, true, || true), Step::Vivo);
+        assert_eq!(step(true, false, true, || false), Step::General);
         // Developer mode's option: vivo earbuds only
-        assert_eq!(step(false, true, || true), Step::Vivo);
-        assert_eq!(step(false, true, || false), Step::None);
+        assert_eq!(step(false, true, true, || true), Step::Vivo);
+        assert_eq!(step(false, true, true, || false), Step::None);
         // Not due: whose earbuds they are is not asked
-        assert_eq!(step(false, false, || panic!("asked")), Step::None);
+        assert_eq!(step(false, false, true, || panic!("asked")), Step::None);
+    }
+
+    #[test]
+    fn without_le_keys_only_vivo_earbuds_get_their_adverts_looked_at() {
+        assert_eq!(step(true, false, false, || true), Step::VivoAdverts);
+        assert_eq!(step(true, false, false, || false), Step::None);
+        assert_eq!(step(false, true, false, || true), Step::VivoAdverts);
+        // Keys given later: another bond, a look from the start
+        let r = Record::after(None, NO_KEYS, Outcome::Failed);
+        assert!(due(r.as_ref(), 1));
     }
 
     #[test]
@@ -357,7 +377,7 @@ mod tests {
         assert!(old.le_audio_asked && old.le_gatt.is_none());
         let due = due(old.le_gatt.as_ref(), 1);
         assert!(due);
-        assert_eq!(step(due, false, || true), Step::Vivo);
+        assert_eq!(step(due, false, true, || true), Step::Vivo);
     }
 
     #[test]
