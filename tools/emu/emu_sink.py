@@ -1225,14 +1225,18 @@ class EarfunEarbuds:
     and aptX Adaptive with 0x03. Answers carry the top bit and a status
     byte. silent: nothing answered. no_ldac: the setting changes, LDAC is
     never listed. restart: a write drops the link, and no page is
-    answered for RESTART_SECONDS."""
+    answered for RESTART_SECONDS. nc: the Air Pro 4's firmware string and
+    noise control too (ambient setting read 0x0315, written 0x0314 without
+    an answer; noise cancelling mode 0x033B strong; multipoint 0x0326 off)."""
 
     VALUES = {'stable': 0x00, 'aptx': 0x01, 'aptxad': 0x03, 'ldac': 0x08}
     CODECS = {'ldac', 'aptx', 'aptxhd', 'aptxad'}
+    FIRMWARE = b'TW600-3091_20250919_v0.4.1'
 
-    def __init__(self, device, setting, silent, no_ldac, restart):
+    def __init__(self, device, setting, silent, no_ldac, restart, nc=False):
         self.device, self.value = device, self.VALUES[setting]
-        self.silent, self.no_ldac, self.restart = silent, no_ldac, restart
+        self.silent, self.no_ldac, self.restart, self.nc = silent, no_ldac, restart, nc
+        self.ambient = 0
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -1269,7 +1273,18 @@ class EarfunEarbuds:
             log.info('EarFun control: %04X/%04X %s', vendor, command, payload.hex())
             if self.silent or vendor != 0x000A:
                 continue
-            if command == 0x032F:
+            if self.nc and command == 0x0309:
+                dlc.write(earfun_packet(0x8309, b'\0' + self.FIRMWARE))
+            elif self.nc and command == 0x0315:
+                dlc.write(earfun_packet(0x8315, bytes([0, self.ambient])))
+            elif self.nc and command == 0x0314 and payload:
+                self.ambient = payload[0]
+                log.info('EarFun control: ambient setting %02X', self.ambient)
+            elif self.nc and command == 0x033B:
+                dlc.write(earfun_packet(0x833B, b'\0\x02'))
+            elif self.nc and command == 0x0326:
+                dlc.write(earfun_packet(0x8326, b'\0\0'))
+            elif command == 0x032F:
                 dlc.write(earfun_packet(0x832F, bytes([0, self.value])))
             elif command == 0x032E and payload:
                 self.value = payload[0]
@@ -1549,7 +1564,8 @@ async def main(args):
                                      args.soundcore_no_ldac, args.soundcore_restart)
     earfun = None
     if args.earfun:
-        earfun = EarfunEarbuds(device, args.earfun, args.earfun_silent, args.earfun_no_ldac, args.earfun_restart)
+        earfun = EarfunEarbuds(device, args.earfun, args.earfun_silent, args.earfun_no_ldac, args.earfun_restart,
+                               args.earfun_nc)
     if args.airpods:
         AirPodsEarbuds(device, args.airpods, args.airpods_opens, args.airpods_silent_connect,
                        args.airpods_no_adaptive)
@@ -2233,6 +2249,8 @@ if __name__ == '__main__':
     parser.add_argument('--earfun-no-ldac', action='store_true', help='with --earfun, never list LDAC')
     parser.add_argument('--earfun-restart', action='store_true',
                         help='with --earfun, drop the link at a codec write and answer no page for 8 s')
+    parser.add_argument('--earfun-nc', action='store_true',
+                        help='with --earfun, answer the firmware read as an Air Pro 4 and serve noise control')
     parser.add_argument('--airpods', choices=sorted(AirPodsEarbuds.MODELS),
                         help="serve AirPods' control channel (L2CAP PSM 0x1001) as this model")
     parser.add_argument('--airpods-opens', action='store_true',

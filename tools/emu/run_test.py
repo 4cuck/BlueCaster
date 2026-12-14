@@ -925,7 +925,11 @@ LOG_CHECKS = {
     'earfun-no-ldac': [('sink.log', EARFUN_LDAC, 1), ('sink.log', EARFUN_APTX, 1), ('bluecaster.log', EARFUN_HINT, True)],
     'earfun-already-set': [('sink.log', 'EarFun control: 000A/032F', 1), ('sink.log', 'EarFun control: 000A/032E', False),
                            ('bluecaster.log', EARFUN_HINT, True)],
-    'earfun-other-vendor': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, False)],
+    # The codec switch leaves them alone; noise control's probe (Qualcomm's
+    # Device ID names no maker) sends the firmware read and nothing else
+    'earfun-other-vendor': [('sink.log', 'EarFun control: 000A/032', False),
+                            ('sink.log', 'EarFun control: 000A/031', False),
+                            ('sink.log', 'EarFun control: 000A/0309', True), ('bluecaster.log', EARFUN_HINT, False)],
     'earfun-developer-off': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, True),
                              ('bluecaster.log', 'EarFun: its protocol is used only in developer mode', 1)],
     'earfun-always-not-earfun': [('sink.log', 'Huawei control: ', True),
@@ -2113,6 +2117,22 @@ LINK_CASES = {
                            r'Sony: control channel open for noise control', True),
         ('sink.log', r'Sony control: noise control 0101000000', True),
     ]),
+    # EarFun earbuds with Qualcomm's Device ID (no maker named), developer
+    # mode on, every maker on Auto: probed, SoundPEATS first, whose firmware
+    # read alone gets EarFun's model code and hands over; EarFun takes it
+    # and its noise control works. Nothing of SoundPEATS' but that read.
+    'earfun-probe': (EARFUN_SINK + ['--earfun', 'aptx', '--earfun-nc', '--device-id', '1:000A:FFFF'],
+                     ['--duration', '20', '--ipc'], [
+        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop \(3 by a probe\)', True),
+        ('bluecaster.log', r'SoundPEATS: model code TW600-3091 is EarFun.s, nothing written.*'
+                           r'SoundPEATS: no answer of theirs to the probe, trying EarFun instead', True),
+        ('bluecaster.log', r'EarFun: the earbuds answered its probe as theirs', True),
+        ('bluecaster.log', r'EarFun: kept as the earbuds. maker', True),
+        ('bluecaster.log', r'Moondrop: control channel open', False),
+        ('sink.log', r'EarFun control: 000A/0309', True),
+        ('sink.log', r'EarFun control: 000A/031[01]', False),
+        ('sink.log', r'EarFun control: ambient setting 01', True),
+    ]),
     # Two makers on developer mode's Always, earbuds of neither: the first
     # finds no service of its own and hands over to the next, which ends
     # the same way; each tried once, and control ends with its reason
@@ -2595,8 +2615,8 @@ def logged(instance_log, pattern, timeout):
 
 
 def noise_client(instance, log):
-    """The 'sony-noise' case's client: BlueCaster's own noise control of
-    Sony headphones, asked for noise cancelling"""
+    """The 'sony-noise' and 'earfun-probe' cases' client: BlueCaster's own
+    noise control of the headphones, asked for noise cancelling"""
     failures = []
     bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
     c = IpcClient(instance, 'emu-noise/1', log)
@@ -2676,9 +2696,10 @@ def eq_client(instance, log):
 
 
 LINK_CLIENTS = {'rfcomm': rfcomm_client, 'avrcp-keys': buttons_client, 'sony-noise': noise_client,
-                'sony-noise-other-app': other_app_client, 'sony-eq': eq_client}
+                'sony-noise-other-app': other_app_client, 'sony-eq': eq_client, 'earfun-probe': noise_client}
 # The settings.json a link case starts with
-LINK_SETTINGS = {case: {'debug_mode': True} for case in ('sony-noise', 'sony-noise-other-app', 'sony-eq')}
+LINK_SETTINGS = {case: {'debug_mode': True}
+                 for case in ('sony-noise', 'sony-noise-other-app', 'sony-eq', 'earfun-probe')}
 LINK_SETTINGS['noise-always-falls-through'] = {
     'debug_mode': True, 'dev_vendors': {'sony': {'mode': 'always'}, 'google': {'mode': 'always'}}}
 
