@@ -98,15 +98,12 @@ pub(super) struct Answer {
 }
 
 impl Answer {
-    /// From a whole message, its pieces joined
+    /// From a whole message, its pieces joined. The payload is the rest of
+    /// the message: some answers state a wrong payload length of their own,
+    /// the packet's length is the one to trust.
     fn parse(message: &[u8]) -> Option<Answer> {
-        let [low, high, sequence, length_low, length_high, payload @ ..] = message else { return None };
-        let length = usize::from(u16::from_le_bytes([*length_low, *length_high]));
-        Some(Answer {
-            command: u16::from_le_bytes([*low, *high]),
-            sequence: *sequence,
-            payload: payload.get(..length)?.to_vec(),
-        })
+        let [low, high, sequence, _, _, payload @ ..] = message else { return None };
+        Some(Answer { command: u16::from_le_bytes([*low, *high]), sequence: *sequence, payload: payload.to_vec() })
     }
 }
 
@@ -141,15 +138,17 @@ impl Packets {
         }
     }
 
-    /// The message a packet ends, if it ends one
+    /// The message a packet ends, if it ends one. The low two bits of its
+    /// first byte say which piece it is; some earbuds set flags above them.
     fn message(&mut self, body: &[u8]) -> Option<Vec<u8>> {
-        match body[0] {
-            0 => return Some(body[2..].to_vec()),
+        let piece = body[0] & 3;
+        match piece {
+            0 => return Some(body.get(2..)?.to_vec()),
             1 => self.pieces.clear(),
             _ => {}
         }
         self.pieces.extend_from_slice(body.get(3..)?);
-        (body[0] == 3).then(|| std::mem::take(&mut self.pieces))
+        (piece == 3).then(|| std::mem::take(&mut self.pieces))
     }
 }
 
@@ -372,6 +371,27 @@ mod tests {
         let stream = [piece(1, &message[..4]), piece(2, &message[4..6]), piece(3, &message[6..])].concat();
         let got = Packets::default().feed(&stream);
         assert_eq!(got, [Answer { command: 0x8100, sequence: 7, payload: vec![0xA, 0xB, 0xC] }]);
+    }
+
+    #[test]
+    fn the_packet_length_counts_not_the_payload_length() {
+        // The payload length says 1 or 9 where the packet holds 3 bytes
+        for stated in [1, 9] {
+            let mut a = packet(CAPABILITIES_READ | ANSWER, 4, &[0, 0x80, 0x02]);
+            a[7] = stated;
+            let got = Packets::default().feed(&a);
+            assert_eq!(got, [Answer { command: 0x8100, sequence: 4, payload: vec![0, 0x80, 0x02] }]);
+        }
+    }
+
+    #[test]
+    fn flags_above_the_piece_bits_are_ignored() {
+        for flags in [0x04, 0x08] {
+            let mut a = packet(CAPABILITIES_READ | ANSWER, 5, &[0, 0x80]);
+            a[2] = flags;
+            let got = Packets::default().feed(&a);
+            assert_eq!(got, [Answer { command: 0x8100, sequence: 5, payload: vec![0, 0x80] }]);
+        }
     }
 
     #[test]

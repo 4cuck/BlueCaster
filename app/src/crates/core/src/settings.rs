@@ -328,6 +328,9 @@ pub struct Settings {
     /// dev_features.pc_link are on)
     #[serde(default)]
     pub pc_link: ipc::PcLinkSettings,
+    /// Developer > Tools > GAIA's choices
+    #[serde(default)]
+    pub gaia: ipc::GaiaSettings,
 
     /// Realtek chip for the firmware download: 0 = auto; a Realtek PID for
     /// OEM adapters whose VID is not Realtek's
@@ -620,6 +623,7 @@ impl Default for Settings {
             dev_debug: DevDebug::default(),
             dev_features: ipc::DevFeatures::default(),
             pc_link: ipc::PcLinkSettings::default(),
+            gaia: ipc::GaiaSettings::default(),
             bt_chip_pid: 0,
             bt_chip_fw_stem: String::new(),
             realtek_custom_firmware: false,
@@ -829,6 +833,12 @@ impl Settings {
     /// Measurements on
     pub fn measurements(&self) -> bool {
         self.debug_mode && self.dev_features.measure
+    }
+
+    /// Developer > Tools > GAIA is offered (developer mode and its feature
+    /// are on)
+    pub fn gaia(&self) -> bool {
+        self.debug_mode && self.dev_features.gaia
     }
 
     /// The PC audio link's role in force (Developer > Tools): "send" or

@@ -4,6 +4,7 @@ import type { DevFeatures } from "./DevFeatures";
 import type { DevLog } from "./DevLog";
 import type { DevOverrides } from "./DevOverrides";
 import type { DeviceModes } from "./DeviceModes";
+import type { GaiaSettings } from "./GaiaSettings";
 import type { PcLinkSettings } from "./PcLinkSettings";
 import type { SharedRadioPeer } from "./SharedRadioPeer";
 import type { VendorOverride } from "./VendorOverride";
@@ -152,6 +153,10 @@ dev_features: DevFeatures,
  * PC audio link (developer mode, DevFeatures::pc_link)
  */
 pc_link: PcLinkSettings, 
+/**
+ * Developer > Tools > GAIA (DevFeatures::gaia)
+ */
+gaia: GaiaSettings, 
 /**
  * 0 = auto, a Realtek PID, 0xFFFE = not Realtek
  */

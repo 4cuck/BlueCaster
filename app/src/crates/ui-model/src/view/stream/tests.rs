@@ -381,6 +381,7 @@ fn snapshot() -> Snapshot {
         sink: None,
         outputs: Vec::new(),
         pc_link: None,
+        gaia: None,
         service_mode: false,
         hotkeys_failed: Vec::new(),
     }

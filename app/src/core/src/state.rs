@@ -640,6 +640,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         developer_mode: s.debug_mode,
         dev_features: s.dev_features,
         pc_link: s.pc_link.clone(),
+        gaia: s.gaia.clone(),
         shared_radio_enabled: s.shared_radio_enabled,
         shared_radio_adapter: s.shared_radio_adapter.clone(),
         shared_radio_peers: s
@@ -665,6 +666,9 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             abr_extended: s.dev_overrides.abr_extended,
             controller_media_max: s.dev_overrides.controller_media_max,
             silence_behind: s.dev_overrides.silence_behind,
+            lhdcv5_bitrate_kbps: s.dev_overrides.lhdcv5_bitrate_kbps,
+            opus_bitrate_kbps: s.dev_overrides.opus_bitrate_kbps,
+            opus05_bitrate_kbps: s.dev_overrides.opus05_bitrate_kbps,
         },
         dev_vendors: s
             .dev_vendors
@@ -921,6 +925,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     let paired = std::mem::take(&mut c.pc_link.paired);
     c.pc_link.clone_from(&s.pc_link);
     c.pc_link.paired = paired;
+    c.gaia.clone_from(&s.gaia);
     c.shared_radio_enabled = s.shared_radio_enabled;
     c.shared_radio_adapter.clone_from(&s.shared_radio_adapter);
     c.shared_radio_peers = shared_radio_peers(&s.shared_radio_peers);
@@ -928,11 +933,8 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         rtp_marker: s.dev_overrides.rtp_marker,
         packet_dump: s.dev_overrides.packet_dump,
         aac_config_bitrate0: s.dev_overrides.aac_config_bitrate0,
-        // A bit rate AAC can use at all: 0 (off) or 32..=512 kbit/s
-        aac_bitrate_kbps: match s.dev_overrides.aac_bitrate_kbps {
-            0 => 0,
-            k => k.clamp(32, 512),
-        },
+        // A bit rate the encoder can use at all, or 0 (off)
+        aac_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.aac_bitrate_kbps, codec::dev::AAC_KBPS),
         aac_no_peak: s.dev_overrides.aac_no_peak,
         aac_no_afterburner: s.dev_overrides.aac_no_afterburner,
         aac_latm_v0: s.dev_overrides.aac_latm_v0,
@@ -950,6 +952,9 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         abr_extended: s.dev_overrides.abr_extended,
         controller_media_max: s.dev_overrides.controller_media_max.min(codec::dev::CONTROLLER_MEDIA_MAX),
         silence_behind: s.dev_overrides.silence_behind,
+        lhdcv5_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.lhdcv5_bitrate_kbps, codec::dev::LHDCV5_KBPS),
+        opus_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus_bitrate_kbps, codec::dev::OPUS_KBPS),
+        opus05_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus05_bitrate_kbps, codec::dev::OPUS_KBPS),
     };
     // Known vendors and options only, defaults left out
     c.dev_vendors = s
@@ -3203,6 +3208,7 @@ impl CoreState {
             sink: None,
             outputs: Vec::new(),
             pc_link: service.pc_link_status(),
+            gaia: None,
             capture: None,
             // Set by logging::init, first thing in main
             clock_ms: crate::logging::hub().clock(),
@@ -3379,6 +3385,7 @@ impl CoreState {
                 Event::Sink(v) => s.sink = v.clone(),
                 Event::Outputs(v) => s.outputs = v.clone(),
                 Event::PcLink(v) => s.pc_link = v.clone(),
+                Event::Gaia(v) => s.gaia = v.clone(),
                 Event::HotkeysFailed(v) => s.hotkeys_failed = v.clone(),
                 // Not state: no revision
                 Event::Link(_)
@@ -3386,6 +3393,8 @@ impl CoreState {
                 | Event::Receiver(_)
                 | Event::RfcommData(_)
                 | Event::RfcommClosed(_)
+                | Event::GattNotification(_)
+                | Event::GattClosed(_)
                 | Event::MediaButton(_)
                 | Event::UiClose
                 | Event::Bye => {
@@ -5046,6 +5055,15 @@ impl CoreState {
     /// stream takes it as from the window and every client gets the profiles.
     /// `mic`: a change the stream may start again for, refused while that
     /// stream connects (a tool that repeats it cannot keep it reconnecting).
+    /// Developer > Tools > GAIA with the headphones' equalizer chosen:
+    /// BlueCaster's playback EQ of `profile` turned off (nothing saved when
+    /// it is off already)
+    pub(crate) fn media_eq_off(self: &Arc<Self>, profile: &str) {
+        if let Err(e) = self.save_tool_change(Some(profile.to_owned()), false, |p| Ok(tool_media_eq(p, false))) {
+            tracing::info!("GAIA: BlueCaster's equalizer not turned off: {}", e.code);
+        }
+    }
+
     fn save_tool_change(
         self: &Arc<Self>,
         name: Option<String>,
@@ -5311,6 +5329,15 @@ impl CoreState {
                 match self.service.toggle_noise_control(mode) {
                     Some(asked) => tracing::info!("shortcut key {name}: {asked:?}"),
                     None => tracing::info!("shortcut key {name}: the earbuds take no {mode:?} now"),
+                }
+            }
+            HotkeyAction::NoiseCycle => match self.service.cycle_noise_control() {
+                Some(mode) => tracing::info!("shortcut key {name}: {mode:?}"),
+                None => tracing::info!("shortcut key {name}: no earbuds with noise control"),
+            },
+            HotkeyAction::NoiseOff => {
+                if !self.service.set_noise_control(ipc::NoiseMode::Off) {
+                    tracing::info!("shortcut key {name}: the earbuds take no Off now");
                 }
             }
         }
@@ -6784,6 +6811,21 @@ impl CoreState {
             Method::RfcommOpen { .. } | Method::RfcommSend { .. } | Method::RfcommClose { .. } => {
                 Err(err("rfcomm.no_channel", "ipc.error.rfcomm_no_channel"))
             }
+            Method::GattDevices
+            | Method::GattOpen { .. }
+            | Method::GattRead { .. }
+            | Method::GattWrite { .. }
+            | Method::GattSubscribe { .. }
+            | Method::GattClose { .. } => Err(err("gatt.no_session", "ipc.error.gatt_no_session")),
+            Method::GaiaWatch => {
+                self.developer_only()?;
+                crate::gaia::watch(self).map(|()| Value::Null)
+            }
+            Method::GaiaSetPreset { preset } => crate::gaia::set_preset(self, preset).map(|()| Value::Null),
+            Method::GaiaSetGains { gains } => crate::gaia::set_gains(self, gains).map(|()| Value::Null),
+            Method::GaiaSetUserPreset { index } => crate::gaia::set_user_preset(self, index).map(|()| Value::Null),
+            Method::GaiaSetAncMode { mode } => crate::gaia::set_anc_mode(self, mode).map(|()| Value::Null),
+            Method::GaiaSetAnc { on } => crate::gaia::set_anc(self, on).map(|()| Value::Null),
             Method::DiagCaptureStart => self.start_capture().map(Value::String),
             Method::DiagCaptureStop => Ok(json(&self.stop_capture())),
             Method::DiagInfo(params) => {

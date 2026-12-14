@@ -1590,6 +1590,14 @@ static void le_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
     }
 }
 
+/* ---- Failed checks (btstack_config.h, ENABLE_BTSTACK_ASSERT) ---- */
+
+BTSTACK_NORETURN void bluecaster_rs_assert_failed(const char *file, uint16_t line_nr);
+
+void btstack_assert_failed(const char *file, uint16_t line_nr) {
+    bluecaster_rs_assert_failed(file, line_nr);
+}
+
 /* ---- Setup ---- */
 
 static btstack_packet_callback_registration_t sm_event_registration;

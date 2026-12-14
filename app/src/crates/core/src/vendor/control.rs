@@ -8,21 +8,33 @@
 //! [`BudsStatus`] and listening modes into frames; this module owns the
 //! thread, the channel and what reaches the rest of the app.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, RfcommEvent};
+use bt_host::{BtHost, RfcommError, RfcommEvent};
 use ipc::{BudsStatus, NoiseMode};
 
-use super::channel::{Place, open_id};
+use super::channel::{Place, held, open_place, try_places};
 use crate::service::ServiceEvent;
 
 /// From the stream's start to the channel's open: the earbuds settle first
 const OPEN_DELAY: Duration = Duration::from_secs(2);
-/// Between tries to open the channel
-const RETRY_GAP: Duration = Duration::from_secs(3);
-const MAX_OPENS: u32 = 3;
+/// Between tries to open the channel, after one, two, three and more failed
+/// in a row (the maker's app may hold the service for a while): the last
+/// one repeats for as long as the stream runs
+const RETRY_GAPS: [Duration; 4] =
+    [Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(60)];
+/// A channel open this long worked: the next try after it closes is the
+/// first again
+const STEADY: Duration = Duration::from_secs(60);
+/// Opens that found no place to look at (the device's SDP records not
+/// known yet) before a maker counts as not the earbuds'
+const EMPTY_TRIES: u32 = 3;
+/// From closing a channel where nothing of the protocol answers to opening
+/// the next place, or the next maker's
+const NEXT_PLACE_GAP: Duration = Duration::from_secs(1);
 /// A wait with nothing due
 const IDLE: Duration = Duration::from_secs(3600);
 
@@ -97,6 +109,13 @@ pub trait Protocol: Send {
     /// request alone; frames it cannot place (another service, a protocol
     /// state it did not see) leave the status as it is.
     fn observe(&mut self, _data: &[u8], _from_earbuds: bool, _out: &mut Out) {}
+    /// Nothing of this protocol answers on the channel (another service at
+    /// that place, or no answer to what identifies the earbuds): the session
+    /// closes the channel and tries the other places, each once; once none
+    /// is left, the next maker whose earbuds these may be ([`Makers`])
+    fn wrong_place(&self) -> bool {
+        false
+    }
 }
 
 /// The earbuds' state as another app's traffic with them shows it
@@ -137,6 +156,13 @@ pub fn toggled_noise_mode(modes: &[NoiseMode], now: Option<NoiseMode>, mode: Noi
     if now == Some(mode) && modes.contains(&NoiseMode::Off) { Some(NoiseMode::Off) } else { Some(mode) }
 }
 
+/// The Next mode key: the mode after `now` in `modes`, round; the first one
+/// while `now` is unknown or not offered
+pub fn next_noise_mode(modes: &[NoiseMode], now: Option<NoiseMode>) -> Option<NoiseMode> {
+    let i = now.and_then(|n| modes.iter().position(|&m| m == n)).map_or(0, |i| i + 1);
+    modes.get(i % modes.len().max(1)).copied()
+}
+
 /// What the service holds while a stream to earbuds with noise control
 /// runs: AirPods' session or a [`Session`]
 pub trait Earbuds: Send {
@@ -145,6 +171,9 @@ pub trait Earbuds: Send {
     /// A mode's shortcut key: asks for `mode`, or for Off while `mode` is in
     /// force already. Returns the mode asked for; None: `mode` not offered now.
     fn toggle_noise(&self, mode: NoiseMode) -> Option<NoiseMode>;
+    /// The Next mode key: asks for the mode after the one in force. Returns
+    /// the mode asked for; None: no noise control now.
+    fn cycle_noise(&self) -> Option<NoiseMode>;
     /// Chooses an equalizer preset; false: not one the earbuds offer now
     fn set_eq_preset(&self, _preset: usize) -> bool {
         false
@@ -174,6 +203,66 @@ enum Msg {
     Stop,
 }
 
+/// The makers whose control a stream's earbuds may have, in the order
+/// tried, and the one tried now; clones share which one that is. A maker
+/// whose earbuds these are not (no service of theirs, or nothing of their
+/// protocol answers at any of their places) hands over to the next, each
+/// maker once per stream.
+#[derive(Clone)]
+pub struct Makers {
+    /// (name for the log, control)
+    list: Arc<[(&'static str, &'static Control)]>,
+    at: Arc<AtomicUsize>,
+}
+
+/// Why a maker's control is tried for the stream's earbuds
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Pick {
+    /// Their Device ID or own service tells ([`super::Vendor::claim`])
+    Claimed,
+    /// Only developer mode's Always says so
+    Always,
+}
+
+impl Makers {
+    /// The makers (name for the log, control) in the order given, those
+    /// [`Pick::Claimed`] first; None: no maker
+    pub fn new(mut list: Vec<(Pick, &'static str, &'static Control)>) -> Option<Makers> {
+        list.sort_by_key(|&(pick, ..)| pick);
+        let list: Vec<_> = list.into_iter().map(|(_, name, control)| (name, control)).collect();
+        (!list.is_empty()).then(|| Makers { list: list.into(), at: Arc::new(AtomicUsize::new(0)) })
+    }
+
+    /// The makers' names in the order tried, for the log
+    pub fn names(&self) -> Vec<&'static str> {
+        self.list.iter().map(|&(name, _)| name).collect()
+    }
+
+    fn now(&self) -> (&'static str, &'static Control) {
+        self.list[self.at.load(Ordering::Relaxed).min(self.list.len() - 1)]
+    }
+
+    /// The control of the maker tried now (or last)
+    pub fn control(&self) -> &'static Control {
+        self.now().1
+    }
+
+    /// The maker tried now, for the log
+    pub fn name(&self) -> &'static str {
+        self.now().0
+    }
+
+    /// Moves on to the next maker; false: none is left
+    fn next(&self) -> bool {
+        let at = self.at.load(Ordering::Relaxed);
+        if at + 1 >= self.list.len() {
+            return false;
+        }
+        self.at.store(at + 1, Ordering::Relaxed);
+        true
+    }
+}
+
 /// The control channel's thread while a stream runs. Dropping it ends the
 /// thread, which closes the channel.
 pub struct Session {
@@ -184,14 +273,10 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts the thread for `device`, the device being streamed to. What
-    /// it learns goes to `events` as [`ServiceEvent::Buds`].
-    pub fn start(
-        control: &'static Control,
-        host: Arc<BtHost>,
-        device: [u8; 6],
-        events: Sender<ServiceEvent>,
-    ) -> Option<Session> {
+    /// Starts the thread for `device`, the device being streamed to, from
+    /// the maker `makers` tries now. What it learns goes to `events` as
+    /// [`ServiceEvent::Buds`].
+    pub fn start(makers: Makers, host: Arc<BtHost>, device: [u8; 6], events: Sender<ServiceEvent>) -> Option<Session> {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(None));
         let thread_tx = tx.clone();
@@ -199,7 +284,7 @@ impl Session {
         let (alive, ended) = mpsc::channel::<()>();
         let spawned = std::thread::Builder::new().name("earbuds-control".into()).spawn(move || {
             let _alive = alive;
-            run(control, &host, device, &events, &rx, &thread_tx, &thread_status);
+            run(&makers, &host, device, &events, &rx, &thread_tx, &thread_status);
         });
         match spawned {
             Ok(_) => Some(Session { tx, status, ended }),
@@ -228,6 +313,12 @@ impl Earbuds for Session {
             let s = status.as_ref()?;
             toggled_noise_mode(&s.noise_modes, s.noise, mode)?
         };
+        self.tx.send(Msg::Noise(next)).ok()?;
+        Some(next)
+    }
+
+    fn cycle_noise(&self) -> Option<NoiseMode> {
+        let next = self.with_status(|s| next_noise_mode(&s.noise_modes, s.noise))?;
         self.tx.send(Msg::Noise(next)).ok()?;
         Some(next)
     }
@@ -295,13 +386,117 @@ impl Drop for Session {
     }
 }
 
+/// One maker's places during a stream: which are left to open, and how the
+/// opens went. Each open tries the places left in order (an SDP query that
+/// failed or was busy, or no answer, goes on to the next one); a place
+/// someone else holds ends that open, and the next one starts at the first
+/// place left again.
+#[derive(Default)]
+struct Tries {
+    /// Per place: the device lists no such service, or nothing of the
+    /// protocol answered there
+    gone: Vec<bool>,
+    /// The place open now, or opened last
+    at: usize,
+    /// Opens in a row that gave no channel, or one that closed soon
+    failures: u32,
+    /// Opens that found no place to look at
+    empty: u32,
+}
+
+impl Tries {
+    /// The maker's places were found: `count` of them
+    fn found(&mut self, count: usize) {
+        self.gone = vec![false; count];
+        self.empty += u32::from(count == 0);
+    }
+
+    /// Whether an open passes over the place
+    fn skip(&self, place: usize) -> bool {
+        self.gone.get(place).copied().unwrap_or(false)
+    }
+
+    /// An open found no such service at these places
+    fn missing(&mut self, places: &[usize]) {
+        for &i in places {
+            if let Some(g) = self.gone.get_mut(i) {
+                *g = true;
+            }
+        }
+    }
+
+    fn opened(&mut self, at: usize) {
+        self.at = at;
+    }
+
+    /// Nothing of the protocol answered at the place open: it is not tried
+    /// again
+    fn wrong_place(&mut self) {
+        self.missing(&[self.at]);
+    }
+
+    /// No place is left (or none was ever found): the earbuds are not the
+    /// maker's
+    fn exhausted(&self) -> bool {
+        if self.gone.is_empty() { self.empty >= EMPTY_TRIES } else { self.gone.iter().all(|&g| g) }
+    }
+
+    /// An open failed, or its channel closed soon: the wait before the next
+    fn failed(&mut self) -> Duration {
+        self.failures += 1;
+        retry_gap(self.failures)
+    }
+
+    /// A channel stayed open a while: the next failure is the first again
+    fn steady(&mut self) {
+        self.failures = 0;
+    }
+
+    /// Whether opens and closes go to the log: not while tries go on in
+    /// vain ([`logged`])
+    fn loud(&self) -> bool {
+        self.failures == 0 || logged(self.failures)
+    }
+}
+
+/// The wait after `failures` failed tries in a row ([`RETRY_GAPS`])
+fn retry_gap(failures: u32) -> Duration {
+    RETRY_GAPS[(failures.max(1) as usize - 1).min(RETRY_GAPS.len() - 1)]
+}
+
+/// Whether the `n`-th failure in a row goes to the log: the first, then
+/// every tenth (with the last gap, one line about every ten minutes)
+fn logged(n: u32) -> bool {
+    n == 1 || n.is_multiple_of(10)
+}
+
+/// The places of the maker tried now, found once a stream: found again
+/// while there are none (the device's SDP records may not have been known
+/// at the last try)
+fn places_now<'a>(places: &'a mut Vec<Place>, tries: &mut Tries, find: impl FnOnce() -> Vec<Place>) -> &'a [Place] {
+    if places.is_empty() {
+        *places = find();
+        tries.found(places.len());
+    }
+    places
+}
+
+/// Why an open gave no channel, for the log
+fn no_channel_text(error: Option<RfcommError>) -> String {
+    match error {
+        Some(e) if held(e) => format!("{e:?}, another device or app holds it"),
+        Some(e) => format!("{e:?}"),
+        None => "no control service found yet".into(),
+    }
+}
+
 /// Sends what a protocol call asked for; false: a send failed
 fn flush(host: &BtHost, id: u32, out: &mut Out) -> bool {
     std::mem::take(&mut out.frames).into_iter().all(|frame| host.rfcomm_send(id, frame).wait().is_ok())
 }
 
 fn run(
-    control: &'static Control,
+    makers: &Makers,
     host: &BtHost,
     device: [u8; 6],
     events: &Sender<ServiceEvent>,
@@ -311,12 +506,13 @@ fn run(
 ) {
     // Waits before it opens: the earbuds settle once the stream started
     let mut next_open = Some(Instant::now() + OPEN_DELAY);
-    let mut opens = 0u32;
+    let mut tries = Tries::default();
     let mut channel: Option<u32> = None;
+    let mut opened_at = Instant::now();
     let mut protocol: Option<Box<dyn Protocol>> = None;
     let mut out = Out::default();
-    let mut name = "earbuds control";
-    let mut places: Option<Vec<Place>> = None;
+    let mut name = makers.name();
+    let mut places: Vec<Place> = Vec::new();
     let mut sent: Option<BudsStatus> = None;
     let publish = |status: Option<BudsStatus>, sent: &mut Option<BudsStatus>| {
         // Nothing learnt yet: nothing shown
@@ -328,50 +524,104 @@ fn run(
         }
     };
 
-    loop {
+    let reason = loop {
         let now = Instant::now();
+        // Why the earbuds are not the maker tried now's
+        let mut not_theirs: Option<&str> = None;
         if channel.is_none()
             && let Some(at) = next_open
             && now >= at
         {
-            opens += 1;
             next_open = None;
-            let places = places.get_or_insert_with(|| (control.places)(host, device));
+            let control = makers.control();
+            let places = places_now(&mut places, &mut tries, || (control.places)(host, device));
             let mut fresh = (control.protocol)(places);
             name = fresh.name();
             let sink = || -> bt_host::RfcommSink {
                 let tx = tx.clone();
                 Box::new(move |id, e| tx.send(Msg::Channel(id, e)).is_ok())
             };
-            match open_id(host, device, name, places, true, sink) {
-                Some(id) => {
-                    tracing::info!("{name}: control channel open for noise control");
+            let tried = try_places(places, |i| tries.skip(i), true, |p| open_place(host, device, p, sink()));
+            tries.missing(&tried.missing);
+            match tried.opened {
+                Some((at, id)) => {
+                    tries.opened(at);
+                    if tries.loud() {
+                        tracing::info!("{name}: control channel open for noise control ({:?})", places[at]);
+                    }
                     out = Out::default();
                     fresh.start(&mut out);
+                    opened_at = Instant::now();
                     if flush(host, id, &mut out) {
                         channel = Some(id);
                         protocol = Some(fresh);
                     } else {
-                        tracing::info!("{name}: control channel lost at once");
-                        let _ = host.rfcomm_close(id).wait();
-                        if opens < MAX_OPENS {
-                            next_open = Some(Instant::now() + RETRY_GAP);
+                        if tries.loud() {
+                            tracing::info!("{name}: control channel lost at once");
                         }
+                        channel = Some(id);
+                        next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at);
                     }
                 }
-                None if opens < MAX_OPENS => next_open = Some(Instant::now() + RETRY_GAP),
-                None => break,
+                None if tries.exhausted() => {
+                    not_theirs = Some(if places.is_empty() {
+                        "no place to look for the control service"
+                    } else {
+                        "no control service of theirs on the earbuds"
+                    })
+                }
+                None => {
+                    let gap = tries.failed();
+                    let n = tries.failures;
+                    let why = no_channel_text(tried.error);
+                    if n == 1 {
+                        tracing::info!("{name}: no control channel ({why}), the earbuds' mode stays as it is for now");
+                    } else if logged(n) {
+                        tracing::info!(
+                            "{name}: still no control channel after {n} tries ({why}), trying again every {} s",
+                            gap.as_secs()
+                        );
+                    }
+                    next_open = Some(Instant::now() + gap);
+                }
             }
         }
         if let (Some(id), Some(p)) = (channel, protocol.as_mut())
             && p.deadline().is_some_and(|d| d <= Instant::now())
         {
             p.timer(Instant::now(), &mut out);
-            if !flush(host, id, &mut out) {
-                tracing::info!("{name}: send failed, control ended");
-                break;
+            if flush(host, id, &mut out) {
+                publish(Some(out.status.clone()), &mut sent);
+            } else {
+                tracing::info!("{name}: send failed, closing the control channel");
+                publish(None, &mut sent);
+                next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at);
             }
-            publish(Some(out.status.clone()), &mut sent);
+        }
+        if let (Some(id), Some(p)) = (channel, protocol.as_ref())
+            && p.wrong_place()
+        {
+            let _ = host.rfcomm_close(id).wait();
+            channel = None;
+            protocol = None;
+            publish(None, &mut sent);
+            tries.wrong_place();
+            if tries.exhausted() {
+                not_theirs = Some("nothing of their protocol answers at any place");
+            } else {
+                tracing::info!("{name}: nothing answers at this place, trying the next one");
+                next_open = Some(Instant::now() + NEXT_PLACE_GAP);
+            }
+        }
+        if let Some(why) = not_theirs {
+            if !makers.next() {
+                break why;
+            }
+            tracing::info!("{name}: {why}, trying {} instead", makers.name());
+            name = makers.name();
+            tries = Tries::default();
+            places.clear();
+            next_open = Some(Instant::now() + NEXT_PLACE_GAP);
         }
 
         let wake = [next_open.filter(|_| channel.is_none()), protocol.as_ref().and_then(|p| p.deadline())]
@@ -382,10 +632,10 @@ fn run(
         let msg = match rx.recv_timeout(wait) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => break "the service let it go",
         };
         match msg {
-            Msg::Stop => break,
+            Msg::Stop => break "the stream ended, or another app took the earbuds over",
             Msg::Noise(_) | Msg::EqPreset(_) | Msg::EqGains(_) | Msg::Multipoint(_) => {
                 let (Some(id), Some(p)) = (channel, protocol.as_mut()) else {
                     tracing::info!("{name}: a setting not sent, no control channel");
@@ -425,25 +675,43 @@ fn run(
                 }
             }
             Msg::Channel(id, RfcommEvent::Closed(reason)) if channel == Some(id) => {
-                tracing::info!("{name}: control channel closed ({reason:?})");
-                channel = None;
-                protocol = None;
-                publish(None, &mut sent);
-                if opens < MAX_OPENS {
-                    next_open = Some(Instant::now() + RETRY_GAP);
-                } else {
-                    break;
+                if tries.loud() || opened_at.elapsed() >= STEADY {
+                    tracing::info!("{name}: control channel closed ({reason:?})");
                 }
+                // Closed already: nothing to close
+                channel = None;
+                publish(None, &mut sent);
+                next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at);
             }
             // Of a channel closed already
             Msg::Channel(..) => {}
         }
-    }
+    };
     if let Some(id) = channel {
         let _ = host.rfcomm_close(id).wait();
     }
     publish(None, &mut sent);
-    tracing::info!("{name}: noise control ended");
+    tracing::info!("{name}: noise control ended ({reason})");
+}
+
+/// A channel that closed or failed: closed if still open, and the time of
+/// the next open, after the wait the failures so far give (a channel open
+/// since `opened_at` a while counts as none)
+fn lost(
+    host: &BtHost,
+    channel: &mut Option<u32>,
+    protocol: &mut Option<Box<dyn Protocol>>,
+    tries: &mut Tries,
+    opened_at: Instant,
+) -> Option<Instant> {
+    if let Some(id) = channel.take() {
+        let _ = host.rfcomm_close(id).wait();
+    }
+    *protocol = None;
+    if opened_at.elapsed() >= STEADY {
+        tries.steady();
+    }
+    Some(Instant::now() + tries.failed())
 }
 
 #[cfg(test)]
@@ -461,5 +729,124 @@ mod tests {
         assert_eq!(toggled_noise_mode(&modes, Some(Off), Adaptive), None);
         // No Off offered: the key keeps its mode
         assert_eq!(toggled_noise_mode(&[Anc, Transparency], Some(Anc), Anc), Some(Anc));
+    }
+
+    struct Silent;
+
+    impl Protocol for Silent {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+        fn start(&mut self, _: &mut Out) {}
+        fn received(&mut self, _: &[u8], _: &mut Out) {}
+        fn set_noise(&mut self, _: NoiseMode, _: &mut Out) {}
+    }
+
+    static A: Control = Control { places: |_, _| Vec::new(), protocol: |_| Box::new(Silent) };
+    static B: Control = Control { places: |_, _| vec![Place::Channel(1)], protocol: |_| Box::new(Silent) };
+    static C: Control = Control { places: |_, _| vec![Place::Channel(2)], protocol: |_| Box::new(Silent) };
+
+    #[test]
+    fn makers_their_earbuds_tell_come_before_those_only_always_names() {
+        // In the order of VENDORS: an Always one first, then one by its
+        // Device ID, another Always one
+        let m = Makers::new(vec![(Pick::Always, "A", &A), (Pick::Claimed, "B", &B), (Pick::Always, "C", &C)]).unwrap();
+        let shared = m.clone();
+        assert_eq!(m.name(), "B");
+        assert!(std::ptr::eq(m.control(), &B));
+        // Each once, then none left: the last stays the one shown
+        assert!(m.next());
+        assert_eq!(shared.name(), "A");
+        assert!(m.next());
+        assert_eq!(m.name(), "C");
+        assert!(!m.next());
+        assert!(!m.next());
+        assert!(std::ptr::eq(shared.control(), &C));
+        assert!(Makers::new(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn places_where_nothing_answers_or_no_service_is_are_tried_no_more() {
+        let mut t = Tries::default();
+        t.found(3);
+        // The second place lists no service, the first opens: nothing of the
+        // protocol there
+        t.missing(&[1]);
+        t.opened(0);
+        t.wrong_place();
+        assert!(t.skip(0) && t.skip(1) && !t.skip(2));
+        assert!(!t.exhausted());
+        // The third opens; nothing there either: the maker's earbuds are not
+        // these
+        t.opened(2);
+        t.wrong_place();
+        assert!(t.exhausted());
+        // A place with no service at all
+        let mut t = Tries::default();
+        t.found(1);
+        t.missing(&[0]);
+        assert!(t.exhausted());
+    }
+
+    #[test]
+    fn failed_opens_wait_longer_and_longer_and_log_now_and_then() {
+        let mut t = Tries::default();
+        let gaps: Vec<u64> = (0..6).map(|_| t.failed().as_secs()).collect();
+        assert_eq!(gaps, [3, 10, 30, 60, 60, 60]);
+        // Never more than a minute, however long the stream runs
+        assert_eq!(retry_gap(10_000), Duration::from_secs(60));
+        // A channel that worked a while: from the start again
+        t.steady();
+        assert_eq!(t.failed(), Duration::from_secs(3));
+        // The first failure and every tenth go to the log
+        let logged_ones: Vec<u32> = (1..=30).filter(|&n| logged(n)).collect();
+        assert_eq!(logged_ones, [1, 10, 20, 30]);
+        let mut t = Tries::default();
+        assert!(t.loud());
+        t.failed();
+        assert!(t.loud());
+        t.failed();
+        assert!(!t.loud());
+    }
+
+    #[test]
+    fn places_are_found_again_while_there_are_none() {
+        let mut places = Vec::new();
+        let mut t = Tries::default();
+        let mut finds = 0;
+        // The SDP records not known yet: nothing found, nothing kept
+        for _ in 0..2 {
+            assert!(
+                places_now(&mut places, &mut t, || {
+                    finds += 1;
+                    Vec::new()
+                })
+                .is_empty()
+            );
+        }
+        assert!(!t.exhausted());
+        assert_eq!(places_now(&mut places, &mut t, || vec![Place::Channel(4)]).len(), 1);
+        // Found: kept for the stream
+        places_now(&mut places, &mut t, || unreachable!());
+        assert_eq!(finds, 2);
+        assert!(!t.exhausted());
+        // None found, try after try: the maker's earbuds are not these
+        let mut places = Vec::new();
+        let mut t = Tries::default();
+        for _ in 0..EMPTY_TRIES {
+            assert!(!t.exhausted());
+            places_now(&mut places, &mut t, Vec::new);
+        }
+        assert!(t.exhausted());
+    }
+
+    #[test]
+    fn next_mode_goes_round() {
+        use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+        let modes = [Off, Anc, Transparency];
+        assert_eq!(next_noise_mode(&modes, Some(Off)), Some(Anc));
+        assert_eq!(next_noise_mode(&modes, Some(Transparency)), Some(Off));
+        assert_eq!(next_noise_mode(&modes, None), Some(Off));
+        assert_eq!(next_noise_mode(&[], Some(Off)), None);
     }
 }

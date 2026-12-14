@@ -41,6 +41,8 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .files(SOURCES.iter().map(|f| dir.join("src").join(f)))
+        // Ours: a bit rate outside the encoder's table (issue #897)
+        .file(manifest.join("shim/lhdcv5_rate.c"))
         .include(dir.join("include"))
         .include(dir.join("src"))
         // Third-party code: keep its warnings out of the build log
@@ -56,6 +58,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LHDCV5_ENC_DIR");
     rerun(&dir.join("src"));
     rerun(&dir.join("include"));
+    rerun(&manifest.join("shim"));
     // For dependents that need the header
     println!("cargo:include={}", dir.join("include").display());
 }
