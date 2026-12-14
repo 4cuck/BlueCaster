@@ -100,7 +100,7 @@
   "status.connecting_retry": "Connection failed, trying again (%d/%d)...",
   "status.asking_codec": "Asking the headphones to offer %s...",
   "status.oppo_hi_res": "Asking the earbuds for Hi-Res...",
-  "status.vivo_le_audio": "Checking the earbuds for LE Audio...",
+  "status.le_audio_check": "Checking the earbuds for LE Audio...",
   "error.connect_no_answer": "The device did not respond. Check that it is on, in range and connectable (in pairing mode if it is new).",
   "error.connect_link_lost": "The connection dropped right away. Try again, or move the adapter closer to the device.",
   "error.connect_refused": "The device ended the connection. It may be turning off, charging or connected to another device. Check it and try again.",

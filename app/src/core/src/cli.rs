@@ -1865,6 +1865,8 @@ fn stream_session(
             Ok(ServiceEvent::LeSetLearned) => {}
             // The entry moved already; profiles are the UI core's
             Ok(ServiceEvent::LeIdentityLearned(_)) => {}
+            // Saved already
+            Ok(ServiceEvent::LeSideAdded) => {}
             // Over TCP there is no USB adapter to tell
             Ok(ServiceEvent::Adapter(..)) => {}
             // Keyboards and mice have their own mode (--hid-test)

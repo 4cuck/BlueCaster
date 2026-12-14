@@ -100,7 +100,7 @@
   "status.connecting_retry": "Falha na conexão, tentando novamente (%d/%d)...",
   "status.asking_codec": "Pedindo aos fones de ouvido que ofereçam %s...",
   "status.oppo_hi_res": "Solicitando Hi-Res aos fones de ouvido...",
-  "status.vivo_le_audio": "Verificando LE Audio nos fones de ouvido...",
+  "status.le_audio_check": "Verificando LE Audio nos fones de ouvido...",
   "error.connect_no_answer": "O dispositivo não respondeu. Verifique se está ligado, ao alcance e disponível para conexão (em modo de pareamento, se for novo).",
   "error.connect_link_lost": "A conexão caiu imediatamente. Tente novamente ou aproxime o adaptador do dispositivo.",
   "error.connect_refused": "O dispositivo encerrou a conexão. Ele pode estar desligando, carregando ou conectado a outro dispositivo. Verifique e tente novamente.",
