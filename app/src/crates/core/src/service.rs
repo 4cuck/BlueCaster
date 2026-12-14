@@ -2114,18 +2114,6 @@ impl Inner {
         self.save_codecs(&known);
     }
 
-    /// vivo earbuds were looked at for LE Audio already (issue #814)
-    pub fn le_audio_asked(&self, addr: &str) -> bool {
-        let known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
-        known.get(&addr.to_uppercase()).is_some_and(|k| k.le_audio_asked)
-    }
-
-    pub fn set_le_audio_asked(&self, addr: &str) {
-        let mut known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
-        known.entry(addr.to_uppercase()).or_default().le_audio_asked = true;
-        self.save_codecs(&known);
-    }
-
     /// How the look at the device's LE side for LE Audio came out
     /// ([`stream::KnownCodecs::le_gatt`])
     pub fn le_gatt_record(&self, addr: &str) -> Option<crate::le_gatt_check::Record> {
