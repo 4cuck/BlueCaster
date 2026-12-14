@@ -6,7 +6,10 @@
 //! A vendor adds a [`Control`] to its [`super::Vendor`] entry: where its
 //! channel is, and its [`Protocol`]. The protocol only turns bytes into
 //! [`BudsStatus`] and listening modes into frames; this module owns the
-//! thread, the channel and what reaches the rest of the app.
+//! thread, the channel and what reaches the rest of the app. A place may
+//! also be a GATT service over Bluetooth LE ([`Place::Gatt`], see
+//! [`super::gatt`]): the protocol gets its notifications as the channel's
+//! data, each one whole.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -76,6 +79,9 @@ impl Out {
 pub trait Protocol: Send {
     /// For the log, as the vendor's name
     fn name(&self) -> &'static str;
+    /// The channel opened at `place` (one of [`Control::places`]); called
+    /// before [`Protocol::start`]
+    fn opened(&mut self, _place: &Place) {}
     /// The channel is open: the first requests (identification, reads)
     fn start(&mut self, out: &mut Out);
     /// Bytes from the earbuds
@@ -492,12 +498,12 @@ fn no_channel_text(error: Option<RfcommError>) -> String {
 
 /// Sends what a protocol call asked for; false: a send failed
 fn flush(host: &BtHost, id: u32, out: &mut Out) -> bool {
-    std::mem::take(&mut out.frames).into_iter().all(|frame| host.rfcomm_send(id, frame).wait().is_ok())
+    std::mem::take(&mut out.frames).into_iter().all(|frame| super::channel::send(host, id, frame))
 }
 
 fn run(
     makers: &Makers,
-    host: &BtHost,
+    host: &Arc<BtHost>,
     device: [u8; 6],
     events: &Sender<ServiceEvent>,
     rx: &Receiver<Msg>,
@@ -541,7 +547,15 @@ fn run(
                 let tx = tx.clone();
                 Box::new(move |id, e| tx.send(Msg::Channel(id, e)).is_ok())
             };
-            let tried = try_places(places, |i| tries.skip(i), true, |p| open_place(host, device, p, sink()));
+            let tried = try_places(
+                places,
+                |i| tries.skip(i),
+                true,
+                |p| match p {
+                    Place::Gatt(g) => super::gatt::open(host, device, g, sink()),
+                    _ => open_place(host, device, p, sink()),
+                },
+            );
             tries.missing(&tried.missing);
             match tried.opened {
                 Some((at, id)) => {
@@ -550,6 +564,7 @@ fn run(
                         tracing::info!("{name}: control channel open for noise control ({:?})", places[at]);
                     }
                     out = Out::default();
+                    fresh.opened(&places[at]);
                     fresh.start(&mut out);
                     opened_at = Instant::now();
                     if flush(host, id, &mut out) {
@@ -601,7 +616,7 @@ fn run(
         if let (Some(id), Some(p)) = (channel, protocol.as_ref())
             && p.wrong_place()
         {
-            let _ = host.rfcomm_close(id).wait();
+            super::channel::close(host, id);
             channel = None;
             protocol = None;
             publish(None, &mut sent);
@@ -688,7 +703,7 @@ fn run(
         }
     };
     if let Some(id) = channel {
-        let _ = host.rfcomm_close(id).wait();
+        super::channel::close(host, id);
     }
     publish(None, &mut sent);
     tracing::info!("{name}: noise control ended ({reason})");
@@ -705,7 +720,7 @@ fn lost(
     opened_at: Instant,
 ) -> Option<Instant> {
     if let Some(id) = channel.take() {
-        let _ = host.rfcomm_close(id).wait();
+        super::channel::close(host, id);
     }
     *protocol = None;
     if opened_at.elapsed() >= STEADY {

@@ -27,6 +27,7 @@ pub mod control;
 pub mod earfun;
 pub mod edifier;
 pub mod fiio;
+mod gatt;
 pub mod huawei;
 pub mod jabra;
 pub mod moondrop;

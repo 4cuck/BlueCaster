@@ -13,6 +13,9 @@ pub enum Place {
     Channel(u8),
     /// A service UUID read from the device's SDP records (big endian)
     Uuid([u8; 16]),
+    /// A GATT service of the earbuds over Bluetooth LE ([`super::gatt`]):
+    /// only the noise control session opens it
+    Gatt(super::gatt::GattPlace),
 }
 
 /// What came of waiting for data
@@ -113,6 +116,7 @@ pub(super) fn open_place(
         Place::Service(uuid) => host.rfcomm_open(addr, bt_host::parse_uuid(uuid)?, sink),
         Place::Uuid(uuid) => host.rfcomm_open(addr, uuid, sink),
         Place::Channel(channel) => host.rfcomm_open_channel(addr, channel, sink),
+        Place::Gatt(_) => return None,
     };
     Some(opened.map(|o: RfcommOpened| o.id))
 }
@@ -171,6 +175,21 @@ pub(super) fn try_places(
         }
     }
     tried
+}
+
+/// Sends on a control link, an RFCOMM channel or a GATT one; false: not
+/// sent
+pub(super) fn send(host: &BtHost, id: u32, data: Vec<u8>) -> bool {
+    if super::gatt::is_gatt(id) { super::gatt::send(host, id, data) } else { host.rfcomm_send(id, data).wait().is_ok() }
+}
+
+/// Closes a control link, an RFCOMM channel or a GATT one
+pub(super) fn close(host: &BtHost, id: u32) {
+    if super::gatt::is_gatt(id) {
+        super::gatt::disconnect(host, id);
+    } else {
+        let _ = host.rfcomm_close(id).wait();
+    }
 }
 
 impl Drop for Channel<'_> {
