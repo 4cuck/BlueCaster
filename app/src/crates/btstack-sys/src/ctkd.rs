@@ -113,12 +113,25 @@ pub struct LeKeys {
     pub ltk: Option<[u8; 16]>,
     /// The LTK's encryption key size (octets)
     pub key_size: u8,
+    /// Which new bond of the device this is: a counter, raised with each
+    /// bond its classic pairing or Windows gave (0: from before it was
+    /// kept). Nothing of the keys: a new pairing tells apart without them.
+    pub generation: u32,
 }
 
 /// Ours, beside le_device_db's bond `index`: the classic device it came from
 pub(crate) fn tag(index: usize) -> u32 {
     (u32::from(b'A') << 24) | (u32::from(b'W') << 16) | (u32::from(b'K') << 8) | (index as u32 & 0xFF)
 }
+
+/// Ours, beside the bond `index`'s note ([`tag`]): its generation
+/// ([`LeKeys::generation`]), 4 bytes little endian
+pub(crate) fn generation_tag(index: usize) -> u32 {
+    (u32::from(b'A') << 24) | (u32::from(b'W') << 16) | (u32::from(b'G') << 8) | (index as u32 & 0xFF)
+}
+
+/// Ours: the last generation given ([`generation_tag`])
+const GENERATION_COUNTER: u32 = u32::from_be_bytes(*b"AWN\0");
 
 /// Classic address, identity address type, identity address
 const MAPPING_LEN: usize = 13;
@@ -129,6 +142,26 @@ fn mapping(classic: &[u8; 6], identity_type: u8, identity: &[u8; 6]) -> [u8; MAP
     v[6] = identity_type;
     v[7..].copy_from_slice(identity);
     v
+}
+
+fn read_u32(v: Option<Vec<u8>>) -> Option<u32> {
+    v.and_then(|v| v.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+}
+
+/// Notes that the bond `index` came from the classic device `classic`, as
+/// a new generation; the note of an older bond of it goes (one bond per
+/// classic device)
+fn note_bond(stack: &Stack, classic: &[u8; 6], index: usize, identity_type: u8, identity: &[u8; 6]) {
+    for i in (0..stack.le_device_db_max_count()).filter(|&i| i != index) {
+        if stack.tlv_get(tag(i)).is_some_and(|v| v.len() == MAPPING_LEN && v[..6] == classic[..]) {
+            stack.tlv_delete(tag(i));
+            stack.tlv_delete(generation_tag(i));
+        }
+    }
+    stack.tlv_store(tag(index), &mapping(classic, identity_type, identity));
+    let generation = read_u32(stack.tlv_get(GENERATION_COUNTER)).unwrap_or(0).wrapping_add(1).max(1);
+    stack.tlv_store(GENERATION_COUNTER, &generation.to_le_bytes());
+    stack.tlv_store(generation_tag(index), &generation.to_le_bytes());
 }
 
 fn nonzero(k: [u8; 16]) -> Option<[u8; 16]> {
@@ -164,6 +197,7 @@ impl Stack {
             irk: nonzero(entry.irk),
             ltk,
             key_size: encryption.filter(|_| ltk.is_some()).map_or(0, |e| e.key_size),
+            generation: derived.and_then(|i| read_u32(self.tlv_get(generation_tag(i)))).unwrap_or(0),
         })
     }
 
@@ -180,6 +214,7 @@ impl Stack {
         };
         let entry = self.le_device_db_info(index);
         self.tlv_delete(tag(index));
+        self.tlv_delete(generation_tag(index));
         if let Some(e) = entry {
             self.le_delete_bonding(e.addr_type, &e.addr);
         }
@@ -283,12 +318,7 @@ impl Stack {
                 c_int::from(bond.secure_connection),
             );
         }
-        for i in (0..self.le_device_db_max_count()).filter(|&i| i != index) {
-            if self.tlv_get(tag(i)).is_some_and(|v| v.len() == MAPPING_LEN && v[..6] == classic[..]) {
-                self.tlv_delete(tag(i));
-            }
-        }
-        self.tlv_store(tag(index), &mapping(classic, bond.identity_addr_type, &bond.identity_addr));
+        note_bond(self, classic, index, bond.identity_addr_type, &bond.identity_addr);
         tracing::info!(
             target: "le",
             "Windows' LE keys of {} taken (identity {}, type {}, IRK {})",
@@ -382,12 +412,7 @@ fn on_identity(stack: &Stack, classic: [u8; 6], p: &[u8]) {
     let index = usize::from(u16::from_le_bytes([p[18], p[19]]));
     let Some(entry) = stack.le_device_db_info(index) else { return };
     // One bond per classic device: an older one of another identity goes
-    for i in (0..stack.le_device_db_max_count()).filter(|&i| i != index) {
-        if stack.tlv_get(tag(i)).is_some_and(|v| v.len() == MAPPING_LEN && v[..6] == classic[..]) {
-            stack.tlv_delete(tag(i));
-        }
-    }
-    stack.tlv_store(tag(index), &mapping(&classic, entry.addr_type, &entry.addr));
+    note_bond(stack, &classic, index, entry.addr_type, &entry.addr);
     tracing::info!(
         target: "le",
         "CTKD: {} gave its LE keys (identity {}, type {}, IRK {})",
@@ -660,6 +685,9 @@ mod tests {
         let v = mapping(&[1, 2, 3, 4, 5, 6], 1, &[0xC1, 2, 3, 4, 5, 6]);
         assert_eq!(v, [1, 2, 3, 4, 5, 6, 1, 0xC1, 2, 3, 4, 5, 6]);
         assert_eq!(tag(3), u32::from_be_bytes(*b"AWK\x03"));
+        assert_eq!(generation_tag(3), u32::from_be_bytes(*b"AWG\x03"));
+        assert_eq!(read_u32(Some(7u32.to_le_bytes().to_vec())), Some(7));
+        assert_eq!(read_u32(Some(vec![1])), None);
         assert_eq!(nonzero([0; 16]), None);
         assert_eq!(nonzero([1; 16]), Some([1; 16]));
     }

@@ -102,6 +102,7 @@ fn stored_le_keys(state: &CoreState, addr: &[u8; 6]) -> Option<bt_host::LeKeys> 
         irk: nonzero(b.irk),
         ltk,
         key_size: if ltk.is_some() { b.key_size } else { 0 },
+        generation: 0,
     })
 }
 
@@ -430,6 +431,7 @@ mod tests {
             irk: None,
             ltk: Some(ltk),
             key_size: 16,
+            generation: 0,
         };
         let info = le_keys_info(k);
         assert_eq!(info.long_term_key.as_deref(), Some("000000000000000000000000000000ab"));
