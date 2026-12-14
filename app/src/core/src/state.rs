@@ -666,6 +666,9 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             abr_extended: s.dev_overrides.abr_extended,
             controller_media_max: s.dev_overrides.controller_media_max,
             silence_behind: s.dev_overrides.silence_behind,
+            lhdcv5_bitrate_kbps: s.dev_overrides.lhdcv5_bitrate_kbps,
+            opus_bitrate_kbps: s.dev_overrides.opus_bitrate_kbps,
+            opus05_bitrate_kbps: s.dev_overrides.opus05_bitrate_kbps,
         },
         dev_vendors: s
             .dev_vendors
@@ -930,11 +933,8 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         rtp_marker: s.dev_overrides.rtp_marker,
         packet_dump: s.dev_overrides.packet_dump,
         aac_config_bitrate0: s.dev_overrides.aac_config_bitrate0,
-        // A bit rate AAC can use at all: 0 (off) or 32..=512 kbit/s
-        aac_bitrate_kbps: match s.dev_overrides.aac_bitrate_kbps {
-            0 => 0,
-            k => k.clamp(32, 512),
-        },
+        // A bit rate the encoder can use at all, or 0 (off)
+        aac_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.aac_bitrate_kbps, codec::dev::AAC_KBPS),
         aac_no_peak: s.dev_overrides.aac_no_peak,
         aac_no_afterburner: s.dev_overrides.aac_no_afterburner,
         aac_latm_v0: s.dev_overrides.aac_latm_v0,
@@ -952,6 +952,9 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         abr_extended: s.dev_overrides.abr_extended,
         controller_media_max: s.dev_overrides.controller_media_max.min(codec::dev::CONTROLLER_MEDIA_MAX),
         silence_behind: s.dev_overrides.silence_behind,
+        lhdcv5_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.lhdcv5_bitrate_kbps, codec::dev::LHDCV5_KBPS),
+        opus_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus_bitrate_kbps, codec::dev::OPUS_KBPS),
+        opus05_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus05_bitrate_kbps, codec::dev::OPUS_KBPS),
     };
     // Known vendors and options only, defaults left out
     c.dev_vendors = s

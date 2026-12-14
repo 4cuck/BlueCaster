@@ -78,6 +78,14 @@ On the **Stream** tab, under **Codec settings**:
   - The stall itself is not shorter: nothing is sent until the radio resumes. Only the catch-up afterwards takes less data.
   - Audio that waits longer than the send queue limit is dropped either way. Diagnostics counts the waiting audio in the send queue wait.
 
+On **Codecs**, the settings for AAC, LHDC V5, Opus and Opus (PipeWire) include **Encoder bit rate (kbit/s)** on the **Developer** tab:
+
+- The encoder uses this bit rate instead of the one from the chosen quality. Leave the field empty to use the quality's bit rate again.
+- LHDC V5 accepts any bit rate from 64 to 1000 kbit/s, not only the steps Android uses. A bit rate between two steps can fit two frames into each packet instead of one, so the headphones receive half as many packets.
+- The device's limits and the media packet size still apply. The log shows the bit rate in use. For LHDC V5, the log also shows the frames per packet.
+- Setting a bit rate turns off ABR for LHDC V5.
+- Some headphones go silent at bit rates that Android never uses.
+
 All of these are off by default and take effect when the next stream starts. While any switch is on, a banner says so. **Turn all off** resets them.
 
 ### Vendors {#developer-vendors}

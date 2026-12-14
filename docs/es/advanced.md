@@ -78,6 +78,14 @@ En la pestaña **Transmisión**, en **Ajustes de códec**:
   - El atasco en sí no se acorta: no se envía nada hasta que la radio se recupera. Solo la recuperación posterior necesita menos datos.
   - En ambos casos, el audio que espera más que el límite de la cola de envío se descarta. Diagnóstico cuenta el audio en espera como tiempo de espera en la cola de envío.
 
+En **Códecs**, la configuración de AAC, LHDC V5, Opus y Opus (PipeWire) incluye **Tasa de bits del codificador (kbit/s)** en la pestaña **Desarrollador**:
+
+- El codificador usa esta tasa de bits en lugar de la de la calidad elegida. Deje el campo vacío para volver a usar la tasa de bits de la calidad.
+- LHDC V5 acepta cualquier tasa de bits de 64 a 1000 kbit/s, no solo los pasos que usa Android. Una tasa de bits entre dos pasos puede meter dos tramas en cada paquete en lugar de una, así que los auriculares reciben la mitad de paquetes.
+- Los límites del dispositivo y el tamaño del paquete multimedia se siguen aplicando. El registro muestra la tasa de bits en uso. Para LHDC V5, también muestra las tramas por paquete.
+- Al fijar una tasa de bits, se desactiva el ABR de LHDC V5.
+- Algunos auriculares se quedan en silencio con tasas de bits que Android nunca usa.
+
 Todos estos ajustes están desactivados de forma predeterminada y se aplican al iniciarse la siguiente transmisión. Mientras alguno está activado, un aviso lo indica. **Desactivar todo** los restablece.
 
 ### Fabricantes {#developer-vendors}
