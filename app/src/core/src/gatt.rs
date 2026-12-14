@@ -279,7 +279,7 @@ impl Shared {
         Ok(host
             .le_devices()
             .into_iter()
-            .filter(|d| d.connected)
+            .filter(|d| offered(d.connected, d.addr.addr, held_by_noise_control))
             .map(|d| GattDevice {
                 address: bt_host::addr_str(&d.addr.addr),
                 name: d.name.clone(),
@@ -311,7 +311,7 @@ impl Shared {
         let device = host
             .le_devices()
             .into_iter()
-            .find(|d| d.connected && d.addr.addr == addr)
+            .find(|d| d.addr.addr == addr && offered(d.connected, d.addr.addr, held_by_noise_control))
             .map(|d| d.id)
             .ok_or_else(|| refused(not_connected()))?;
         let services = host.le_services(device);
@@ -501,6 +501,18 @@ impl Shared {
     }
 }
 
+/// Whether gatt.devices lists, and gatt.open opens, the LE device at `addr`:
+/// connected, and not on a link BlueCaster's noise control holds (`held`).
+/// That link's control service takes one client, and the link closes when
+/// noise control ends: to IPC clients the device is not there meanwhile.
+fn offered(connected: bool, addr: [u8; 6], held: impl Fn([u8; 6]) -> bool) -> bool {
+    connected && !held(addr)
+}
+
+fn held_by_noise_control(addr: [u8; 6]) -> bool {
+    bluecaster_core::vendor::gatt::holds(addr)
+}
+
 fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, ErrorInfo> {
     Ok(serde_json::to_value(v).unwrap_or(Value::Null))
 }
@@ -631,6 +643,18 @@ mod tests {
         assert!(super::claim(device, service).is_none());
         registry(|r| r.opened.remove(&u32::MAX));
         assert!(super::claim(device, service).is_some());
+    }
+
+    #[test]
+    fn noise_controls_own_le_link_is_not_offered() {
+        let (earbuds, other) = ([0x94, 0x4B, 0xF8, 1, 2, 3], [0x00, 0x11, 0x22, 3, 4, 5]);
+        let ours = |a: [u8; 6]| a == earbuds;
+        assert!(!offered(true, earbuds, ours));
+        // Every other connected device as before
+        assert!(offered(true, other, ours));
+        assert!(!offered(false, other, ours));
+        // Nothing of noise control's: the real registry holds no link here
+        assert!(offered(true, earbuds, held_by_noise_control));
     }
 
     #[test]

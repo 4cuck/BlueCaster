@@ -15,7 +15,8 @@
 //! while LE Audio holds a link to the same device, while an LE Audio device
 //! is connected, or while a broadcast runs; and it is closed when the
 //! session ends: the stream ended, the app exits or another app takes the
-//! earbuds over.
+//! earbuds over. While the link is ours, the IPC GATT passthrough does not
+//! offer the device ([`holds`]).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -54,13 +55,21 @@ const ANOTHER_CONNECT: &str = "another LE connection is being set up";
 const GATT_CLIENT_BUSY: u8 = 0x94;
 const BUSY_TRIES: u32 = 10;
 const BUSY_WAIT: Duration = Duration::from_millis(20);
+/// Link checks in a row that find no link before it counts as gone: one
+/// check can miss while the LE core is busy (`le_connected` is false when
+/// the core does not answer in time), as for the IPC GATT passthrough
+const LINK_MISSES: u32 = 3;
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(FIRST_ID);
 static LINKS: Mutex<Vec<Link>> = Mutex::new(Vec::new());
+/// Addresses whose LE link is being set up now, before it is in [`LINKS`]
+static OPENING: Mutex<Vec<[u8; 6]>> = Mutex::new(Vec::new());
 
 struct Link {
     id: u32,
     device: LeDeviceId,
+    /// The classic address the link went to
+    addr: [u8; 6],
     command: u16,
     /// Set when the link is closed by us: its thread then ends quietly
     closed: Arc<AtomicBool>,
@@ -68,6 +77,48 @@ struct Link {
 
 fn links() -> std::sync::MutexGuard<'static, Vec<Link>> {
     LINKS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn opening() -> std::sync::MutexGuard<'static, Vec<[u8; 6]>> {
+    OPENING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// An address in [`OPENING`] while this lives
+struct Opening([u8; 6]);
+
+impl Opening {
+    fn new(addr: [u8; 6]) -> Opening {
+        opening().push(addr);
+        Opening(addr)
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let mut o = opening();
+        if let Some(i) = o.iter().position(|a| *a == self.0) {
+            o.remove(i);
+        }
+    }
+}
+
+/// Whether noise control holds an LE link to the device at `addr`, or sets
+/// one up now. The IPC GATT passthrough leaves such a device out: the
+/// earbuds' control service takes one client, and the link closes when
+/// noise control ends.
+pub fn holds(addr: [u8; 6]) -> bool {
+    links().iter().any(|l| l.addr == addr) || opening().contains(&addr)
+}
+
+/// One look at the link while no notification came: whether it is gone,
+/// once [`LINK_MISSES`] looks in a row found it down (`connected` false)
+fn link_gone(misses: &mut u32, connected: bool) -> bool {
+    if connected {
+        *misses = 0;
+        return false;
+    }
+    *misses += 1;
+    *misses >= LINK_MISSES
 }
 
 /// Whether `id` is a GATT link's (open or closed)
@@ -132,6 +183,8 @@ pub(super) fn open(
         tracing::info!("earbuds control: no LE link to the earbuds now ({why})");
         return Some(Err(RfcommError::Busy));
     }
+    // Out of the IPC GATT passthrough from the start (holds)
+    let _opening = Opening::new(addr);
     let device = match host.le_connect_unsecured(LeAddr { addr, addr_type: LeAddr::PUBLIC }, "", CONNECT_TIMEOUT) {
         Ok(d) => d,
         Err(e) if e == ANOTHER_CONNECT => {
@@ -158,30 +211,43 @@ pub(super) fn open(
     };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed).max(FIRST_ID);
     let closed = Arc::new(AtomicBool::new(false));
-    links().push(Link { id, device, command, closed: closed.clone() });
+    links().push(Link { id, device, addr, command, closed: closed.clone() });
     let thread_host = host.clone();
     let mut sink = sink;
     let spawned = std::thread::Builder::new().name("earbuds-gatt".into()).spawn(move || {
         let host = thread_host;
+        let mut misses = 0;
         // Closed by us: nothing more to do
         while !closed.load(Ordering::Acquire) {
-            match notifications.recv_timeout(LINK_POLL) {
+            let gone = match notifications.recv_timeout(LINK_POLL) {
                 Ok(data) => {
+                    misses = 0;
                     // Nobody takes the data any more: the link goes
                     if !sink(id, RfcommEvent::Data(data)) {
                         disconnect(&host, id);
                         break;
                     }
+                    false
                 }
-                Err(RecvTimeoutError::Timeout) if host.le_connected(device) => {}
-                Err(_) => {
-                    if !closed.load(Ordering::Acquire) {
-                        links().retain(|l| l.id != id);
-                        tracing::info!("earbuds control: the LE link to the earbuds went");
-                        sink(id, RfcommEvent::Closed(RfcommCloseReason::Remote));
-                    }
-                    break;
+                Err(RecvTimeoutError::Timeout) => link_gone(&mut misses, host.le_connected(device)),
+                // The stack ended the subscription: the link went
+                Err(RecvTimeoutError::Disconnected) => true,
+            };
+            if gone {
+                // Taken out here unless closed by us meanwhile
+                let ours = {
+                    let mut links = links();
+                    links.iter().position(|l| l.id == id).map(|i| links.remove(i))
+                };
+                if ours.is_some() {
+                    // The LE core may only have stopped answering while
+                    // the link is up: closed, so that it does not outlive
+                    // the session (nothing happens if it is down)
+                    host.le_disconnect(device);
+                    tracing::info!("earbuds control: the LE link to the earbuds went");
+                    sink(id, RfcommEvent::Closed(RfcommCloseReason::Remote));
                 }
+                break;
             }
         }
     });
@@ -297,6 +363,37 @@ mod tests {
         ] {
             assert_eq!(find(&[service(0xB610, [0; 16], chars)], &TOZO), None);
         }
+    }
+
+    #[test]
+    fn the_link_is_gone_only_after_misses_in_a_row() {
+        let mut misses = 0;
+        // One look the LE core did not answer in time: not gone
+        for _ in 1..LINK_MISSES {
+            assert!(!link_gone(&mut misses, false));
+        }
+        // Up again: counted from the start
+        assert!(!link_gone(&mut misses, true));
+        for _ in 1..LINK_MISSES {
+            assert!(!link_gone(&mut misses, false));
+        }
+        assert!(link_gone(&mut misses, false));
+    }
+
+    #[test]
+    fn links_being_set_up_and_open_are_held() {
+        let addr = [0x94, 0x4B, 0xF8, 0xEE, 0xEE, 0x01];
+        let other = [0x94, 0x4B, 0xF8, 0xEE, 0xEE, 0x02];
+        assert!(!holds(addr));
+        let opening = Opening::new(addr);
+        assert!(holds(addr) && !holds(other));
+        // Open: held by its link once it is listed
+        let id = u32::MAX - 7;
+        links().push(Link { id, device: LeDeviceId(0xEE01), addr, command: 3, closed: Arc::default() });
+        drop(opening);
+        assert!(holds(addr) && !holds(other));
+        links().retain(|l| l.id != id);
+        assert!(!holds(addr));
     }
 
     #[test]
