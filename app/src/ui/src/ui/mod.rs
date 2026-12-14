@@ -300,6 +300,8 @@ pub fn menu_command(label: SharedString, disabled: bool) -> PopupMenuItem {
 mod page_tests;
 #[cfg(test)]
 mod select_tests;
+#[cfg(test)]
+mod tabs_tests;
 
 /// A few choices side by side, one chosen. When they do not fit on one row,
 /// they wrap into even rows of equal cells instead of scrolling
