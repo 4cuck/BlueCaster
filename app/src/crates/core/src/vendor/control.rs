@@ -8,7 +8,7 @@
 //! [`BudsStatus`] and listening modes into frames; this module owns the
 //! thread, the channel and what reaches the rest of the app.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -116,6 +116,16 @@ pub trait Protocol: Send {
     fn wrong_place(&self) -> bool {
         false
     }
+    /// Called before [`Protocol::start`] when only this protocol's answer
+    /// can tell whether the earbuds are its maker's ([`Pick::Probed`]): it
+    /// sends its identification read alone and only a few times, and
+    /// reports [`Protocol::wrong_place`] unless the answer is one only its
+    /// maker's firmware gives. Nothing else goes out before that.
+    fn probe(&mut self) {}
+    /// The earbuds answered the identification as its maker's
+    fn identified(&self) -> bool {
+        false
+    }
 }
 
 /// The earbuds' state as another app's traffic with them shows it
@@ -210,9 +220,13 @@ enum Msg {
 /// maker once per stream.
 #[derive(Clone)]
 pub struct Makers {
-    /// (name for the log, control)
-    list: Arc<[(&'static str, &'static Control)]>,
+    /// (why tried, name for the log, control)
+    list: Arc<[(Pick, &'static str, &'static Control)]>,
     at: Arc<AtomicUsize>,
+    /// The maker tried now answered its probe: its earbuds for the stream
+    found: Arc<AtomicBool>,
+    /// Told the name of a maker whose probe the earbuds answered
+    on_found: Option<Arc<dyn Fn(&'static str) + Send + Sync>>,
 }
 
 /// Why a maker's control is tried for the stream's earbuds
@@ -220,36 +234,68 @@ pub struct Makers {
 pub enum Pick {
     /// Their Device ID or own service tells ([`super::Vendor::claim`])
     Claimed,
+    /// Nothing tells, and only the answer to the maker's probe may
+    /// ([`super::probe`]): tried after those claimed, before those Always
+    /// names, with its probe only and briefly
+    Probed,
     /// Only developer mode's Always says so
     Always,
 }
 
 impl Makers {
     /// The makers (name for the log, control) in the order given, those
-    /// [`Pick::Claimed`] first; None: no maker
+    /// [`Pick::Claimed`] first, then those [`Pick::Probed`]; None: no maker
     pub fn new(mut list: Vec<(Pick, &'static str, &'static Control)>) -> Option<Makers> {
         list.sort_by_key(|&(pick, ..)| pick);
-        let list: Vec<_> = list.into_iter().map(|(_, name, control)| (name, control)).collect();
-        (!list.is_empty()).then(|| Makers { list: list.into(), at: Arc::new(AtomicUsize::new(0)) })
+        (!list.is_empty()).then(|| Makers {
+            list: list.into(),
+            at: Arc::new(AtomicUsize::new(0)),
+            found: Arc::new(AtomicBool::new(false)),
+            on_found: None,
+        })
+    }
+
+    /// `f` is told the name of a maker whose probe the earbuds answered
+    pub fn on_found(mut self, f: impl Fn(&'static str) + Send + Sync + 'static) -> Makers {
+        self.on_found = Some(Arc::new(f));
+        self
     }
 
     /// The makers' names in the order tried, for the log
     pub fn names(&self) -> Vec<&'static str> {
-        self.list.iter().map(|&(name, _)| name).collect()
+        self.list.iter().map(|&(_, name, _)| name).collect()
     }
 
-    fn now(&self) -> (&'static str, &'static Control) {
+    fn now(&self) -> (Pick, &'static str, &'static Control) {
         self.list[self.at.load(Ordering::Relaxed).min(self.list.len() - 1)]
     }
 
     /// The control of the maker tried now (or last)
     pub fn control(&self) -> &'static Control {
-        self.now().1
+        self.now().2
     }
 
     /// The maker tried now, for the log
     pub fn name(&self) -> &'static str {
-        self.now().0
+        self.now().1
+    }
+
+    /// Why the maker tried now is: [`Pick::Claimed`] once its probe was
+    /// answered
+    pub fn pick(&self) -> Pick {
+        match self.now().0 {
+            Pick::Probed if self.found.load(Ordering::Relaxed) => Pick::Claimed,
+            pick => pick,
+        }
+    }
+
+    /// The earbuds answered the probe of the maker tried now
+    fn found(&self) {
+        if !self.found.swap(true, Ordering::Relaxed)
+            && let Some(f) = &self.on_found
+        {
+            f(self.name());
+        }
     }
 
     /// Moves on to the next maker; false: none is left
@@ -258,6 +304,7 @@ impl Makers {
         if at + 1 >= self.list.len() {
             return false;
         }
+        self.found.store(false, Ordering::Relaxed);
         self.at.store(at + 1, Ordering::Relaxed);
         true
     }
@@ -402,6 +449,9 @@ struct Tries {
     failures: u32,
     /// Opens that found no place to look at
     empty: u32,
+    /// The maker is tried by its probe only ([`Pick::Probed`]): one walk
+    /// over the places, no waits for a channel that would not open
+    probing: bool,
 }
 
 impl Tries {
@@ -438,7 +488,11 @@ impl Tries {
     /// No place is left (or none was ever found): the earbuds are not the
     /// maker's
     fn exhausted(&self) -> bool {
-        if self.gone.is_empty() { self.empty >= EMPTY_TRIES } else { self.gone.iter().all(|&g| g) }
+        if self.gone.is_empty() {
+            self.empty >= if self.probing { 1 } else { EMPTY_TRIES }
+        } else {
+            self.gone.iter().all(|&g| g)
+        }
     }
 
     /// An open failed, or its channel closed soon: the wait before the next
@@ -526,6 +580,12 @@ fn run(
 
     let reason = loop {
         let now = Instant::now();
+        if makers.pick() == Pick::Probed && protocol.as_ref().is_some_and(|p| p.identified()) {
+            tracing::info!("{name}: the earbuds answered its probe as theirs");
+            makers.found();
+            tries.probing = false;
+        }
+        let probing = makers.pick() == Pick::Probed;
         // Why the earbuds are not the maker tried now's
         let mut not_theirs: Option<&str> = None;
         if channel.is_none()
@@ -534,8 +594,14 @@ fn run(
         {
             next_open = None;
             let control = makers.control();
-            let places = places_now(&mut places, &mut tries, || (control.places)(host, device));
+            tries.probing = probing;
+            let places = places_now(&mut places, &mut tries, || {
+                if probing { super::probe::places(host, device) } else { (control.places)(host, device) }
+            });
             let mut fresh = (control.protocol)(places);
+            if probing {
+                fresh.probe();
+            }
             name = fresh.name();
             let sink = || -> bt_host::RfcommSink {
                 let tx = tx.clone();
@@ -560,16 +626,19 @@ fn run(
                             tracing::info!("{name}: control channel lost at once");
                         }
                         channel = Some(id);
-                        next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at);
+                        next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at, probing);
                     }
                 }
                 None if tries.exhausted() => {
-                    not_theirs = Some(if places.is_empty() {
-                        "no place to look for the control service"
-                    } else {
-                        "no control service of theirs on the earbuds"
+                    not_theirs = Some(match (probing, places.is_empty()) {
+                        (true, true) => "no serial port to probe",
+                        (true, false) => "no answer of theirs to the probe",
+                        (false, true) => "no place to look for the control service",
+                        (false, false) => "no control service of theirs on the earbuds",
                     })
                 }
+                // Probed: no waiting for a channel someone else holds
+                None if probing => not_theirs = Some("no channel open for the probe"),
                 None => {
                     let gap = tries.failed();
                     let n = tries.failures;
@@ -595,7 +664,7 @@ fn run(
             } else {
                 tracing::info!("{name}: send failed, closing the control channel");
                 publish(None, &mut sent);
-                next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at);
+                next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at, probing);
             }
         }
         if let (Some(id), Some(p)) = (channel, protocol.as_ref())
@@ -607,7 +676,11 @@ fn run(
             publish(None, &mut sent);
             tries.wrong_place();
             if tries.exhausted() {
-                not_theirs = Some("nothing of their protocol answers at any place");
+                not_theirs = Some(if probing {
+                    "no answer of theirs to the probe"
+                } else {
+                    "nothing of their protocol answers at any place"
+                });
             } else {
                 tracing::info!("{name}: nothing answers at this place, trying the next one");
                 next_open = Some(Instant::now() + NEXT_PLACE_GAP);
@@ -681,7 +754,7 @@ fn run(
                 // Closed already: nothing to close
                 channel = None;
                 publish(None, &mut sent);
-                next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at);
+                next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at, probing);
             }
             // Of a channel closed already
             Msg::Channel(..) => {}
@@ -696,18 +769,24 @@ fn run(
 
 /// A channel that closed or failed: closed if still open, and the time of
 /// the next open, after the wait the failures so far give (a channel open
-/// since `opened_at` a while counts as none)
+/// since `opened_at` a while counts as none). While `probing`, before the
+/// earbuds answered the probe: that place is done, the next one follows.
 fn lost(
     host: &BtHost,
     channel: &mut Option<u32>,
     protocol: &mut Option<Box<dyn Protocol>>,
     tries: &mut Tries,
     opened_at: Instant,
+    probing: bool,
 ) -> Option<Instant> {
     if let Some(id) = channel.take() {
         let _ = host.rfcomm_close(id).wait();
     }
     *protocol = None;
+    if probing {
+        tries.wrong_place();
+        return Some(Instant::now() + NEXT_PLACE_GAP);
+    }
     if opened_at.elapsed() >= STEADY {
         tries.steady();
     }
@@ -763,6 +842,105 @@ mod tests {
         assert!(!m.next());
         assert!(std::ptr::eq(shared.control(), &C));
         assert!(Makers::new(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn probed_makers_come_after_claimed_ones_and_before_always() {
+        let m = Makers::new(vec![
+            (Pick::Always, "A", &A),
+            (Pick::Probed, "P1", &B),
+            (Pick::Claimed, "C", &C),
+            (Pick::Probed, "P2", &B),
+        ])
+        .unwrap();
+        assert_eq!(m.names(), ["C", "P1", "P2", "A"]);
+        assert_eq!(m.pick(), Pick::Claimed);
+        assert!(m.next());
+        assert_eq!(m.pick(), Pick::Probed);
+    }
+
+    #[test]
+    fn a_maker_whose_probe_is_answered_counts_as_claimed() {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = told.clone();
+        let m = Makers::new(vec![(Pick::Probed, "P1", &B), (Pick::Probed, "P2", &C)])
+            .unwrap()
+            .on_found(move |name| t.lock().unwrap().push(name));
+        let shared = m.clone();
+        assert_eq!(m.pick(), Pick::Probed);
+        assert!(m.next());
+        m.found();
+        m.found();
+        // Told once; a session started again (another app gone) keeps it
+        assert_eq!(*told.lock().unwrap(), ["P2"]);
+        assert_eq!(shared.pick(), Pick::Claimed);
+        assert_eq!(shared.name(), "P2");
+    }
+
+    #[test]
+    fn a_probed_maker_walks_its_places_once() {
+        // No place to look at: given up at once, not after three opens
+        let mut t = Tries { probing: true, ..Tries::default() };
+        t.found(0);
+        assert!(t.exhausted());
+        // Two places, both without an answer to the probe
+        let mut t = Tries { probing: true, ..Tries::default() };
+        t.found(2);
+        t.opened(0);
+        t.wrong_place();
+        assert!(!t.exhausted());
+        t.opened(1);
+        t.wrong_place();
+        assert!(t.exhausted());
+    }
+
+    /// A probe of `control` at one place, answered with `answer` once its
+    /// first frame went out: whether identified, whether given up, and the
+    /// frames sent
+    fn probed(control: &'static Control, answer: &[u8]) -> (bool, bool, Vec<Vec<u8>>) {
+        let mut p = (control.protocol)(&[Place::Channel(11)]);
+        p.probe();
+        let mut out = Out::default();
+        p.start(&mut out);
+        let mut sent = out.take_sent();
+        while sent.is_empty() {
+            let t = p.deadline().unwrap();
+            p.timer(t, &mut out);
+            sent.extend(out.take_sent());
+        }
+        p.received(answer, &mut out);
+        sent.extend(out.take_sent());
+        (p.identified(), p.wrong_place(), sent)
+    }
+
+    fn firmware(text: &str) -> Vec<u8> {
+        let mut p = vec![0xFF, 0x03, 0x00, (text.len() + 1) as u8, 0x00, 0x0A, 0x83, 0x09, 0x00];
+        p.extend(text.as_bytes());
+        p
+    }
+
+    #[test]
+    fn soundpeats_and_earfun_each_get_their_turn_whichever_goes_first() {
+        let soundpeats = &super::super::soundpeats::CONTROL;
+        let earfun = &super::super::earfun::CONTROL;
+        let read = vec![0xFF, 0x04, 0x00, 0x00, 0x00, 0x0A, 0x03, 0x09];
+        for (first, second, answer) in [
+            (("SoundPEATS", soundpeats), ("EarFun", earfun), firmware("TW600-3091_20250919_v0.4.1")),
+            (("EarFun", earfun), ("SoundPEATS", soundpeats), firmware("S27_20260811_v0.2.5")),
+        ] {
+            let m = Makers::new(vec![(Pick::Probed, first.0, first.1), (Pick::Probed, second.0, second.1)]).unwrap();
+            // The first gets the other's answer: its firmware read only,
+            // then the next maker
+            let (identified, given_up, sent) = probed(m.control(), &answer);
+            assert!(!identified && given_up, "{}", first.0);
+            assert_eq!(sent, std::slice::from_ref(&read), "{}", first.0);
+            assert!(m.next());
+            // The second takes it, and goes on with its own reads
+            let (identified, given_up, sent) = probed(m.control(), &answer);
+            assert!(identified && !given_up, "{}", second.0);
+            assert_eq!(sent[0], read, "{}", second.0);
+            assert_eq!(m.name(), second.0);
+        }
     }
 
     #[test]

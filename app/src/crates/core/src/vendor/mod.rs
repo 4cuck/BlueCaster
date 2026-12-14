@@ -34,6 +34,7 @@ pub mod nothing;
 pub mod onemore;
 pub mod oppo;
 pub mod pixelbuds;
+pub mod probe;
 pub mod qcy;
 pub mod realme;
 pub mod samsung;
@@ -387,9 +388,9 @@ pub const VENDORS: &[Vendor] = &[
         control: Some(pixelbuds::CONTROL),
         untested: true,
     },
-    // No Device ID and no service of their own known for these: only
-    // developer mode's "Always" uses them, and what the device answers
-    // decides whether it is theirs.
+    // No Device ID and no service of their own known for these: developer
+    // mode's "Always" uses them, and some are probed ([`probe`]); what the
+    // device answers decides whether it is theirs.
     // SoundPEATS: LDAC with the app's LDAC setting, over the serial port
     // service; the firmware string the earbuds report must have their shape
     Vendor {
@@ -694,7 +695,8 @@ impl Vendor {
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// For the earbuds whose Device ID or own service tells them
-    /// ([`Vendor::claim`])
+    /// ([`Vendor::claim`]), or, for a maker of [`probe::PROBES`], whose
+    /// answer to its probe does
     #[default]
     Auto,
     /// For any earbuds, whatever their Device ID

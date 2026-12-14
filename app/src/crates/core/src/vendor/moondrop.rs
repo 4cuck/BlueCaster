@@ -87,9 +87,13 @@
 //! after it tells. The user bands show the same way from the earbuds'
 //! answers to that app's equalizer reads, once its list held feature 5.
 //!
-//! No Device ID record or service tells Moondrop's earbuds apart yet, so only
-//! developer mode's "Always" uses the protocol. Not tried with real earbuds
-//! yet: used only in developer mode ([`super::Vendor::untested`]).
+//! No Device ID record or service tells Moondrop's earbuds apart yet:
+//! developer mode's "Always" uses the protocol, and earbuds that name no
+//! maker get a probe ([`super::probe`]): the basic feature's model name read
+//! (command 4) alone, once, taken only when the name the earbuds report
+//! starts with "MOONDROP" (the EDGE and EDGE 2 do; models whose name does not
+//! need "Always"). Not tried with real earbuds yet: used only in developer
+//! mode ([`super::Vendor::untested`]).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -126,6 +130,10 @@ pub(super) const ERROR: u8 = 3;
 pub(super) const BASIC: u8 = 0;
 pub(super) const FEATURES_FIRST: u8 = 1;
 pub(super) const FEATURES_NEXT: u8 = 2;
+/// The basic feature's read of the model name (Qualcomm's "variant")
+const MODEL: u8 = 4;
+/// The model name of Moondrop's earbuds starts so (`MOONDROP EDGE`)
+const MODEL_PREFIX: &[u8] = b"MOONDROP";
 
 const CODECS: u8 = 16;
 const LDAC_READ: u8 = 2;
@@ -744,6 +752,8 @@ fn batteries(payload: &[u8]) -> Option<[Option<BudBattery>; 3]> {
 /// packets sent while they still work on one
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
+    /// The model name: the probe
+    Model,
     FeaturesFirst,
     FeaturesNext,
     /// Asks for a feature's notices; sent once
@@ -778,6 +788,7 @@ impl Read {
 
     fn parts(self) -> (u8, u8) {
         match self {
+            Read::Model => (BASIC, MODEL),
             Read::FeaturesFirst => (BASIC, FEATURES_FIRST),
             Read::FeaturesNext => (BASIC, FEATURES_NEXT),
             Read::Notices(_) => (BASIC, NOTICES),
@@ -845,7 +856,7 @@ struct Noise {
     stopped: bool,
     /// No feature list came: the mode is read directly, and noise control
     /// goes on only once that read answers with a known mode
-    probing: bool,
+    direct: bool,
     /// Pauses taken while nothing answered ([`SETTLE_AGAIN`]), and when the
     /// list is read again
     rounds: u8,
@@ -884,6 +895,12 @@ struct Noise {
     eq_back: Option<Instant>,
     /// The user band count another app's read found
     count: Option<u8>,
+    /// Only the model name tells whether the earbuds are Moondrop's
+    /// ([`Protocol::probe`]): read alone and once, and nothing else is sent
+    /// unless it starts with [`MODEL_PREFIX`]
+    model_probe: bool,
+    /// While probing: it did
+    identified: bool,
 }
 
 impl Noise {
@@ -948,7 +965,7 @@ impl Noise {
     fn stop(&mut self, why: &str) {
         tracing::info!("Moondrop: {why}, no noise control or equalizer");
         self.stopped = true;
-        self.probing = false;
+        self.direct = false;
         self.reads.clear();
         self.pending = None;
         self.read_back = None;
@@ -959,18 +976,18 @@ impl Noise {
     }
 
     /// No feature list: the mode is read directly instead
-    fn probe(&mut self, why: &str) {
+    fn read_directly(&mut self, why: &str) {
         tracing::info!("Moondrop: {why}, reading the noise mode directly");
         self.features.clear();
         self.pages = 0;
-        self.probing = true;
+        self.direct = true;
         self.queue(Read::Noise);
     }
 
     /// The direct read of the mode went unanswered: the list is read again
     /// after a pause, until the pauses run out
     fn settle(&mut self, now: Instant) {
-        self.probing = false;
+        self.direct = false;
         match SETTLE_AGAIN.get(usize::from(self.rounds)) {
             Some(&pause) => {
                 self.rounds += 1;
@@ -986,9 +1003,9 @@ impl Noise {
 
     /// The direct read of the mode answered with a known mode: noise control
     /// goes on without the list (no equalizer or batteries: not listed)
-    fn probed(&mut self, now: Instant) {
+    fn read_directly_answered(&mut self, now: Instant) {
         tracing::info!("Moondrop: the noise mode answered without a feature list");
-        self.probing = false;
+        self.direct = false;
         self.noise = true;
         self.ready = true;
         self.queue(Read::Notices(NOISE));
@@ -1070,10 +1087,27 @@ impl Noise {
         out.status.eq = self.eq_status();
     }
 
+    /// The model name came: Moondrop's earbuds name themselves so (a
+    /// product name the earbuds report, not the one the user chose); others
+    /// are left alone
+    fn model_read(&mut self, payload: &[u8]) {
+        let name = payload.strip_suffix(&[0]).unwrap_or(payload);
+        let ours = name.get(..MODEL_PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(MODEL_PREFIX))
+            && name.len() <= 32
+            && name.iter().all(|b| b.is_ascii_graphic() || *b == b' ');
+        if !ours {
+            self.stop(&format!("the model name ({} bytes) is not Moondrop's", payload.len()));
+            return;
+        }
+        tracing::info!("Moondrop: model {}", String::from_utf8_lossy(name));
+        self.identified = true;
+        self.queue(Read::FeaturesFirst);
+    }
+
     /// A page of the feature list came
     fn features_read(&mut self, payload: &[u8], now: Instant) {
         let Some((more, page)) = feature_page(payload) else {
-            self.probe("the feature list is not in the expected form");
+            self.read_directly("the feature list is not in the expected form");
             return;
         };
         self.features.extend(page);
@@ -1167,8 +1201,9 @@ impl Noise {
             Reply::Error(status) => {
                 tracing::info!("Moondrop: {r:?} refused (status {status:?})");
                 match r {
-                    Read::FeaturesFirst | Read::FeaturesNext => self.probe("the feature list was refused"),
-                    Read::Noise if self.probing => self.stop("the noise mode read was refused"),
+                    Read::Model => self.stop("the model name read was refused"),
+                    Read::FeaturesFirst | Read::FeaturesNext => self.read_directly("the feature list was refused"),
+                    Read::Noise if self.direct => self.stop("the noise mode read was refused"),
                     Read::SetNoise(_) => self.refused_write(status),
                     Read::EqWrite => self.eq_refused(now),
                     _ => {}
@@ -1177,6 +1212,7 @@ impl Noise {
             }
         };
         match r {
+            Read::Model => self.model_read(&payload),
             Read::FeaturesFirst | Read::FeaturesNext => self.features_read(&payload, now),
             // Its answer tells nothing more
             Read::Notices(_) => {}
@@ -1193,8 +1229,8 @@ impl Noise {
             // Feature 8 answers more than the mode: its first byte only
             Read::Noise | Read::OldNoise => match payload.first() {
                 Some(&v) if v <= if self.old { OLD_NOISE_LAST } else { NOISE_LAST } => {
-                    if self.probing {
-                        self.probed(now);
+                    if self.direct {
+                        self.read_directly_answered(now);
                     }
                     if !self.offered {
                         tracing::info!("Moondrop: noise control found ({} bytes read)", payload.len());
@@ -1220,7 +1256,7 @@ impl Noise {
                 }
                 _ => {
                     tracing::info!("Moondrop: the noise mode answered {payload:02X?}");
-                    if self.probing {
+                    if self.direct {
                         self.stop("the noise mode answered with no known mode");
                     }
                 }
@@ -1355,7 +1391,7 @@ impl Protocol for Noise {
     }
 
     fn start(&mut self, out: &mut Out) {
-        self.queue(Read::FeaturesFirst);
+        self.queue(if self.model_probe { Read::Model } else { Read::FeaturesFirst });
         self.pump(Instant::now(), out);
         self.show(out);
     }
@@ -1434,6 +1470,15 @@ impl Protocol for Noise {
         self.stopped && !self.ready && !self.watching
     }
 
+    /// The model name read alone, once (2 s)
+    fn probe(&mut self) {
+        self.model_probe = true;
+    }
+
+    fn identified(&self) -> bool {
+        self.identified
+    }
+
     fn deadline(&self) -> Option<Instant> {
         let busy = self.busy_until.filter(|_| !self.reads.is_empty());
         [self.pending.map(|(_, at, _)| at + READ_WAIT), self.read_back, self.eq_back, self.refresh, self.wake, busy]
@@ -1454,15 +1499,17 @@ impl Protocol for Noise {
                     Read::EqWrite => self.eq_back = Some(now + READ_BACK),
                     _ => {}
                 }
+            } else if r == Read::Model {
+                self.stop("no answer to the model name read");
             } else if tries < CONTROL_READ_TRIES {
                 out.send(r.packet());
                 self.pending = Some((r, now, tries + 1));
             } else if !self.ready {
                 self.pending = None;
-                if self.probing {
+                if self.direct {
                     self.settle(now);
                 } else {
-                    self.probe("no answer to the feature list");
+                    self.read_directly("no answer to the feature list");
                 }
             } else {
                 tracing::info!("Moondrop: no answer to {r:?}");
@@ -2549,5 +2596,55 @@ mod tests {
         n.observe(&write, false, &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().gains, [-15, 27, 30, -29, 30]);
         assert!(out.take_sent().is_empty());
+    }
+
+    fn probing() -> (Noise, Out) {
+        let mut n = Noise::default();
+        n.probe();
+        let mut out = Out::default();
+        n.start(&mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 00 04")]);
+        (n, out)
+    }
+
+    /// The answer to the model name read
+    fn model(name: &[u8]) -> Vec<u8> {
+        let mut p = vec![0xFF, 0x04, 0x00, name.len() as u8, 0x00, 0x1D, 0x01, 0x04];
+        p.extend(name);
+        p
+    }
+
+    #[test]
+    fn a_probe_takes_only_moondrops_model_name() {
+        for name in [&b"MOONDROP EDGE"[..], b"MOONDROP EDGE 2", b"Moondrop Space Travel 2\0"] {
+            let (mut n, mut out) = probing();
+            n.received(&model(name), &mut out);
+            assert!(n.identified() && !n.wrong_place(), "{name:02X?}");
+            // Then the feature list, as without a probe
+            assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 1D 00 01")]);
+        }
+        // Other makers' earbuds on Qualcomm's chips answer with their own
+        // name; a refusal; a name too long or not text
+        let mut long = b"MOONDROP ".to_vec();
+        long.extend([b'X'; 30]);
+        for answer in [
+            model(b"QCC3091"),
+            model(b"SOUNDPEATS Air6 Pro"),
+            model(&long),
+            model(b"MOONDROP\x01"),
+            hex("FF 04 00 01 00 1D 01 84 01"),
+        ] {
+            let (mut n, mut out) = probing();
+            n.received(&answer, &mut out);
+            assert!(n.wrong_place() && !n.identified(), "{answer:02X?}");
+            assert!(out.take_sent().is_empty());
+        }
+        // No answer: once only
+        let (mut n, mut out) = probing();
+        let t = n.deadline().unwrap();
+        n.timer(t, &mut out);
+        assert!(out.take_sent().is_empty());
+        assert!(n.wrong_place());
+        assert_eq!(n.deadline(), None);
     }
 }

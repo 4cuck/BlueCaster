@@ -1627,6 +1627,34 @@ fn control_pick(
     }
 }
 
+/// Earbuds no maker's Device ID or own service claims: the makers of
+/// [`vendor::probe::PROBES`] whose earbuds these may be, added to `list` to
+/// be probed in turn ([`vendor::control::Pick::Probed`]), unless their
+/// protocol is used only in developer mode and that is off. How many were
+/// added.
+fn probe_makers(
+    inner: &Inner,
+    host: &BtHost,
+    req: &StreamRequest,
+    records: &mut Records,
+    kept: Option<&str>,
+    list: &mut Vec<(vendor::control::Pick, &'static str, &'static vendor::control::Control)>,
+) -> usize {
+    use vendor::control::Pick;
+    if list.iter().any(|&(pick, ..)| pick == Pick::Claimed) {
+        return 0;
+    }
+    let Some(records) = records.get(host, req.device) else { return 0 };
+    let mut added = 0;
+    for id in vendor::probe::candidates(records, kept) {
+        let Some(v) = vendor::vendor(id).filter(|v| inner.developer() || !v.untested) else { continue };
+        let Some(control) = v.control.as_ref() else { continue };
+        list.push((Pick::Probed, v.name, control));
+        added += 1;
+    }
+    added
+}
+
 /// Whether the device lists a codec AirPods never offer (they list SBC and AAC)
 fn lists_codec_airpods_lack(remote: &RemoteCaps) -> bool {
     CodecKind::ALL.iter().any(|&k| !matches!(k, CodecKind::Sbc | CodecKind::SbcXq | CodecKind::Aac) && remote.has(k))
@@ -2983,9 +3011,10 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     }
     // Other makers' earbuds: noise control over their own control service
     // ([`vendor::control`]), of every maker whose earbuds these may be: those
-    // their Device ID or own service tells first, then those developer
-    // mode's Always names, each tried until one answers. Makers not tried
-    // with real earbuds: developer mode only.
+    // their Device ID or own service tells first, then, when none does, those
+    // a probe may tell (vendor::probe), then those developer mode's Always
+    // names, each tried until one answers. Makers not tried with real
+    // earbuds: developer mode only.
     let makers = if airpods || stopped() {
         None
     } else {
@@ -3005,10 +3034,11 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 list.push((control_pick(&host, &req, &mut records, kept.as_deref(), v), v.name, control));
             }
         }
+        let probed = probe_makers(inner, &host, &req, &mut records, kept.as_deref(), &mut list);
         let makers = vendor::control::Makers::new(list);
         match &makers {
-            Some(m) if m.names().len() > 1 => {
-                tracing::info!("earbuds control: makers tried in turn: {}", m.names().join(", "))
+            Some(m) if m.names().len() > 1 || probed > 0 => {
+                tracing::info!("earbuds control: makers tried in turn: {} ({probed} by a probe)", m.names().join(", "))
             }
             None if asked > 0 => {
                 tracing::info!("earbuds control: not the earbuds of any of {asked} makers with noise control")

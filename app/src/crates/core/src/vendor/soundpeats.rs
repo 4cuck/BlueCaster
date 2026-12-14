@@ -43,9 +43,11 @@
 //!
 //! The vendor id 0x000A is not SoundPEATS' own: other makers' earbuds (EarFun's
 //! among them, see [`super::earfun`]) use it on the same service with commands
-//! of their own. So nothing is written unless the earbuds first answer the
-//! firmware read with a string of that shape, then the LDAC and multipoint
-//! reads with exactly a status of 0 and a value of 00 or 01.
+//! of their own, and EarFun's answer the firmware read in the same shape. So
+//! nothing is written unless the earbuds first answer the firmware read with
+//! a string of that shape whose model code is SoundPEATS' (`S<n>`, `T<n>`,
+//! `ZKLX...` or one listed; EarFun's start `TW`), then the LDAC and
+//! multipoint reads with exactly a status of 0 and a value of 00 or 01.
 //!
 //! Noise control reads the firmware string first, the same way. Off, noise
 //! cancelling and transparency are offered once the noise mode reads as one
@@ -80,9 +82,12 @@
 //! answered that app's firmware read with a string of
 //! SoundPEATS' shape: before it, the earbuds may be another maker's.
 //!
-//! No Device ID record or service of SoundPEATS' own is known: only developer
-//! mode's "Always" uses the protocol. Not tried with real earbuds yet
-//! ([`super::Vendor::untested`]); the LDAC write was never seen on the wire.
+//! No Device ID record or service of SoundPEATS' own is known: developer
+//! mode's "Always" uses the protocol, and earbuds that name no maker get a
+//! probe ([`super::probe`]): the firmware read alone, up to three times
+//! 1.5 s apart, on a serial port record SDP lists. Not tried with real
+//! earbuds yet ([`super::Vendor::untested`]); the LDAC write was never seen
+//! on the wire.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -342,17 +347,15 @@ fn switch_value(r: &Reply) -> Option<bool> {
 }
 
 /// The model code of a firmware string `<model>_<yyyymmdd>_V<x.y.z>`; None
-/// when the string is not of that shape
-fn model_code(firmware: &[u8]) -> Option<&str> {
+/// when the string is not of that shape. The model code may hold `_` and
+/// `-` itself (`T28_Pro`, EarFun's `TW500_3072`).
+pub(super) fn model_code(firmware: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(firmware).ok()?.trim_end_matches(['\0', ' ']);
-    let mut parts = text.split('_');
-    let (model, date, version) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() {
-        return None;
-    }
+    let mut parts = text.rsplitn(3, '_');
+    let (version, date, model) = (parts.next()?, parts.next()?, parts.next()?);
     let model_ok = model.len() <= 32
         && model.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-        && model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        && model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let date_ok = date.len() == 8 && digits(date) && {
         let n = |r: std::ops::Range<usize>| date[r].parse::<u32>().unwrap_or(0);
@@ -361,6 +364,116 @@ fn model_code(firmware: &[u8]) -> Option<&str> {
     let version_ok =
         version.strip_prefix(['V', 'v']).is_some_and(|v| v.split('.').count() >= 2 && v.split('.').all(digits));
     (model_ok && date_ok && version_ok).then_some(model)
+}
+
+/// Whose earbuds a firmware string's model code names. SoundPEATS' and
+/// EarFun's earbuds answer the same firmware read in the same shape: only
+/// the code tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Maker {
+    SoundPeats,
+    EarFun,
+    /// Neither code known: another maker's earbuds, or a model not known
+    Other,
+}
+
+/// SoundPEATS' model codes that follow no pattern of [`maker_of`]
+const SOUNDPEATS_CODES: [&str; 60] = [
+    "AIR4-BS590R2E",
+    "AIR4PRO-BS588R2E",
+    "Air3Pro",
+    "BS343RB",
+    "BS390RB",
+    "BS519W2D",
+    "BT5106-3040",
+    "BT5107",
+    "BT893X",
+    "BT893XPro",
+    "QCC3040",
+    "QCC3040Q30HD",
+    "QCC3046Q30HD",
+    "QCC3046Q35HD",
+    "QCC3046FORCEPRO",
+    "QCC3091AIR5",
+    "Q35HD",
+    "HILISTENING",
+    "ECHO7018",
+    "JIELILIFE3",
+    "JL6973Clear",
+    "JL6973D8C1",
+    "JL6973D8ClearPods",
+    "JEILIClearDot",
+    "JLLinkFree",
+    "JLChatFree",
+    "JLSPACELITE",
+    "R1292A7018F",
+    "TS03WINGS2",
+    "ATS3019DK12",
+    "JULI3025Lite2",
+    "JULIRUNFREE",
+    "JULIATS3025HearFit",
+    "3007AGOFREE",
+    "7034MXGOFREE",
+    "7034MXGoFree2S",
+    "NEW-WQ7034MXGoFree2",
+    "WQ7034MXGoFree2",
+    "WQT7033",
+    "WUQIAIRLITE",
+    "WUQIMINIHS",
+    "WuQi7034MXF2",
+    "WuQiEngine4",
+    "WUQIRFLite2",
+    "WUQIGoFree2J",
+    "FREELITE",
+    "RUNFREEHS",
+    "OPERA03",
+    "OPERA05",
+    "AIR3DELUXEHSW53D",
+    "CAPSULE3_PROV2",
+    "CAPSULE3_PRO",
+    "WINGS2",
+    "SPACE_PRO",
+    "AIR5_LLITE",
+    "PearClipPro_Ldac",
+    "T28Pro",
+    "T28_Pro",
+    "T57",
+    "T2",
+];
+
+/// The maker a model code names: SoundPEATS' `S<n>` and `T<n>` codes, their
+/// `ZKLX...` ones and those listed; EarFun's start `TW`, `HP1000` or
+/// `ATVEL_` ([`super::earfun`] takes only those it knows)
+pub(super) fn maker_of(code: &str) -> Maker {
+    let number_after = |prefix: char| {
+        code.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if number_after('S') || number_after('T') || code.starts_with("ZKLX") || SOUNDPEATS_CODES.contains(&code) {
+        Maker::SoundPeats
+    } else if code.starts_with("TW") || code.starts_with("HP1000") || code.starts_with("ATVEL_") {
+        Maker::EarFun
+    } else {
+        Maker::Other
+    }
+}
+
+/// The model code when a firmware string is SoundPEATS'; logs why not
+fn soundpeats_code(firmware: &[u8]) -> Option<&str> {
+    let Some(code) = model_code(firmware) else {
+        tracing::info!("SoundPEATS: the firmware string is not in SoundPEATS' format, nothing written");
+        return None;
+    };
+    match maker_of(code) {
+        Maker::SoundPeats => Some(code),
+        Maker::EarFun => {
+            tracing::info!("SoundPEATS: model code {code} is EarFun's, nothing written");
+            None
+        }
+        Maker::Other => {
+            tracing::info!("SoundPEATS: model code not known as SoundPEATS', nothing written");
+            None
+        }
+    }
 }
 
 /// What the read of LDAC and multipoint says to do for LDAC on
@@ -469,10 +582,7 @@ impl<'a> Link<'a> {
                 return Identified::No;
             }
         };
-        let Some(model) = model_code(&firmware) else {
-            tracing::info!("SoundPEATS: the firmware string is not in SoundPEATS' format, nothing written");
-            return Identified::No;
-        };
+        let Some(model) = soundpeats_code(&firmware) else { return Identified::No };
         tracing::info!("SoundPEATS: model code {model}");
         Identified::Yes
     }
@@ -776,6 +886,9 @@ struct Noise {
     rounds: u8,
     /// The firmware read found nothing of SoundPEATS' here
     wrong_place: bool,
+    /// Only the firmware read tells whether the earbuds are SoundPEATS'
+    /// ([`Protocol::probe`]): no pauses to read it again
+    probing: bool,
 }
 
 impl Noise {
@@ -975,11 +1088,11 @@ impl Noise {
         match self.phase {
             Phase::Identifying if command == FIRMWARE_READ => {
                 let model = match &r {
-                    Reply::Done(f) => model_code(f).map(str::to_owned),
+                    Reply::Done(f) => soundpeats_code(f).map(str::to_owned),
                     _ => None,
                 };
                 let Some(model) = model else {
-                    self.stop("the firmware string is not in SoundPEATS' format");
+                    self.stop("the firmware string does not name SoundPEATS' earbuds");
                     return;
                 };
                 tracing::info!("SoundPEATS: model code {model}");
@@ -1142,6 +1255,16 @@ impl Protocol for Noise {
         self.wrong_place && !self.watching
     }
 
+    /// The firmware read alone, sent up to three times 1.5 s apart, after
+    /// the moment the earbuds need once the channel opened
+    fn probe(&mut self) {
+        self.probing = true;
+    }
+
+    fn identified(&self) -> bool {
+        self.phase == Phase::Ready
+    }
+
     fn deadline(&self) -> Option<Instant> {
         [self.pending.map(|(_, at, _)| at + READ_WAIT), self.wake, self.eq_back, self.refresh, self.partial]
             .into_iter()
@@ -1165,7 +1288,7 @@ impl Protocol for Noise {
                 self.pending = Some((r, now, tries + 1));
             } else if self.phase == Phase::Identifying {
                 self.pending = None;
-                match SETTLE_AGAIN.get(usize::from(self.rounds)) {
+                match SETTLE_AGAIN.get(usize::from(self.rounds)).filter(|_| !self.probing) {
                     // Read again after a pause; a read only, never a write
                     Some(&pause) => {
                         self.rounds += 1;
@@ -2050,5 +2173,82 @@ mod tests {
         n.observe(&hex("FF 03 00 01 00 1D 0A 81 01"), true, &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, 0]);
         assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn model_codes_tell_soundpeats_from_earfun() {
+        for code in ["S5", "S27", "S2", "T2", "T57", "T28_Pro", "ZKLXT3PRO", "AIR4PRO-BS588R2E", "QCC3091AIR5"] {
+            assert_eq!(maker_of(code), Maker::SoundPeats, "{code}");
+        }
+        for code in ["TW600-3091", "TW700", "TW500_3072", "TW230", "ATVEL_TW201", "HP1000"] {
+            assert_eq!(maker_of(code), Maker::EarFun, "{code}");
+        }
+        for code in ["F3-3071", "QCC3091", "S", "SX5", "T", "Tw600", "AIR6PRO"] {
+            assert_eq!(maker_of(code), Maker::Other, "{code}");
+        }
+        // Codes with `_` in them, as EarFun's and some of SoundPEATS' have
+        assert_eq!(model_code(b"TW500_3072_20250101_v1.0.2"), Some("TW500_3072"));
+        assert_eq!(model_code(b"ATVEL_TW201_20250101_v1.0"), Some("ATVEL_TW201"));
+        assert_eq!(model_code(b"T28_Pro_20250101_V1.0"), Some("T28_Pro"));
+        assert_eq!(model_code(b"TW600-3091_20250919_v0.4.1"), Some("TW600-3091"));
+    }
+
+    #[test]
+    fn earfuns_firmware_string_is_not_soundpeats() {
+        // EarFun's Air Pro 4 answers the same read in the same shape
+        for text in ["TW600-3091_20250919_v0.4.1", "TW700_20260805_v1.3.7", "F3-3071_20240101_v1.0.0"] {
+            let (mut n, mut out) = identifying();
+            n.received(&firmware_answer(text), &mut out);
+            assert!(n.wrong_place(), "{text}");
+            assert!(!n.identified());
+            assert!(out.take_sent().is_empty(), "{text}");
+            assert!(out.status.noise_modes.is_empty());
+        }
+    }
+
+    /// A protocol probing, its firmware read sent
+    fn probing() -> (Noise, Out) {
+        let mut n = Noise::default();
+        n.probe();
+        let mut out = Out::default();
+        n.start(&mut out);
+        assert!(out.take_sent().is_empty());
+        n.timer(n.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        (n, out)
+    }
+
+    #[test]
+    fn a_probe_reads_the_firmware_three_times_at_most() {
+        let (mut n, mut out) = probing();
+        let first = n.deadline().unwrap() - READ_WAIT;
+        let mut sent = 1;
+        let mut last = first;
+        while let Some(t) = n.deadline() {
+            n.timer(t, &mut out);
+            sent += out.take_sent().len();
+            last = t;
+        }
+        // 1.5 s apart, no pauses after them: the place is given up 4.5 s
+        // after the first
+        assert_eq!(sent, 3);
+        assert_eq!(last - first, READ_WAIT * 3);
+        assert!(n.wrong_place() && !n.identified());
+        // A refusal (status 01), as stock firmware answers a command it does not have
+        let (mut n, mut out) = probing();
+        n.received(&hex("FF 03 00 01 00 0A 83 09 01"), &mut out);
+        assert!(n.wrong_place());
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn a_probe_answered_by_soundpeats_goes_on() {
+        let (mut n, mut out) = probing();
+        // Unasked frames before the answer change nothing
+        n.received(&hex("FF 03 00 02 00 0A 83 17 00 01"), &mut out);
+        assert!(out.take_sent().is_empty() && !n.identified());
+        n.received(&firmware_answer("S27_20260811_v0.2.5"), &mut out);
+        assert!(n.identified() && !n.wrong_place());
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
     }
 }
