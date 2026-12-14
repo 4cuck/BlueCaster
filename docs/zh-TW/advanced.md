@@ -97,7 +97,8 @@ nav_order: 2.3
 - Technics、Edifier、Audio-Technica、UGREEN 和 Cambridge Audio：選擇 LDAC 時，BlueCaster 會開啟耳機的 LDAC 設定。Audio-Technica 僅支援部分型號。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
 - FiiO 接收器（BTR 系列）：選擇 LDAC、aptX、aptX HD 或 AAC 時，如果接收器未提供該編解碼器，BlueCaster 會在接收器中開啟它。FiiO Control 會關閉所有未勾選的編解碼器。BlueCaster 絕不會關閉編解碼器。如果編解碼器仍未出現，BlueCaster 會還原先前的編解碼器清單。BlueCaster 只會變更已知的型號。此功能尚未在實際接收器上試過，因此只在開發人員模式下有效。
 - SoundPEATS、QCY 和 Moondrop：選擇 LDAC 時，BlueCaster 會開啟耳機的 LDAC 設定。BlueCaster 無法依製造商辨識這些耳機，因此 **自動** 永遠不會使用此功能。請改為對該廠商選擇 **一律**。這樣 BlueCaster 只會變更回應方式與該廠商耳機相同的耳機，不會動到其他裝置。SoundPEATS 耳機在開啟多點連線時不會變更。QCY 需要開啟 LE Audio 或助聽器功能，因為 BlueCaster 是透過藍牙 LE 找到 QCY 耳機。此功能尚未在實際耳機上試過，因此只在開發人員模式下有效。
-- SoundPEATS、Moondrop、1MORE 和 TOZO：若要使用噪音控制，請對該廠商選擇 **一律**，然後重新連線耳機。BlueCaster 無法依製造商辨識這些耳機。
+- SoundPEATS、EarFun、UGREEN、1MORE 和 Moondrop：設為 **自動** 時，BlueCaster 也能依回應方式辨識這些耳機並提供噪音控制。如果沒有出現噪音控制，請對該廠商選擇 **一律**，然後重新連線耳機。
+- TOZO：若要使用噪音控制，請對該廠商選擇 **一律**，然後重新連線耳機。BlueCaster 無法依製造商辨識這些耳機。
 - 如果對多個廠商選擇 **一律**，BlueCaster 會依序嘗試這些廠商來進行噪音控制，並優先嘗試耳機本身回報的廠商。
 - 變更會在下次開始串流時生效。只要有任何一項變更，就會顯示橫幅提示，**全部關閉** 可將它們全部還原。
 - 開發人員模式關閉時不會使用這些設定。
