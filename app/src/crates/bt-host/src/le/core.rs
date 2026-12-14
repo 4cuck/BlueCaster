@@ -448,6 +448,10 @@ struct ConnectAttempt {
     no_retry: bool,
     /// No pairing ([`ConnectOptions::keys_only`])
     keys_only: bool,
+    /// The link is up and being secured with the stored keys: a link that
+    /// goes down now ends it as [`super::api::LE_SECURING_CUT`], with the
+    /// HCI reason
+    securing: bool,
 }
 
 struct Timer {
@@ -1287,6 +1291,7 @@ impl<'a> LeCtx<'a> {
             retries: 0,
             no_retry,
             keys_only,
+            securing: false,
         });
         if in_progress {
             // Set up in progress: wait for it
@@ -1544,6 +1549,11 @@ impl<'a> LeCtx<'a> {
             }
             self.discover(dev, handle, None);
             return;
+        }
+        if (stored_keys || self.device(dev).is_some_and(|d| d.identity_known))
+            && let Some(c) = self.core.connect.as_mut().filter(|c| c.device == dev)
+        {
+            c.securing = true;
         }
         tracing::debug!("LE Audio: requesting security on 0x{handle:04X}");
         self.hid_pairing_io(dev);
@@ -1871,6 +1881,9 @@ impl<'a> LeCtx<'a> {
         let con = d.acl;
         tracing::debug!("LE Audio: device {} secured, GATT discovery on 0x{con:04X}", id.0);
         let hid = d.hid;
+        if let Some(c) = self.core.connect.as_mut().filter(|c| c.device == id) {
+            c.securing = false;
+        }
         self.each_module_for(id, |m, ctx| m.on_encrypted(ctx, id));
         // Kept services, when the device's Database Hash says they are
         // still its services (crate::le::gatt_cache); not of a keyboard or
@@ -2127,7 +2140,9 @@ impl<'a> LeCtx<'a> {
             {
                 if c.error.is_empty() {
                     c.reason = reason;
-                    c.error = format!("the link went down during setup (0x{reason:02x})");
+                    // The reason the link went down, not SM's status for it
+                    let what = if c.securing { super::api::LE_SECURING_CUT } else { super::api::LE_LINK_DOWN };
+                    c.error = format!("{what} (0x{reason:02x})");
                 }
                 self.finish_connect(id, false);
             }
@@ -2359,10 +2374,16 @@ impl<'a> LeCtx<'a> {
                             "LE Audio: the device refused the stored key (0x{status:02x}): pairing again, the stored bond stays until then"
                         );
                     }
-                    ReencryptionFailure::Transient => {
+                    ReencryptionFailure::Transient if status == ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION => {
                         // BTstack reports any disconnection during the
-                        // procedure as 0x13, its SM timeout as 0x08: no
-                        // word from the device on its key
+                        // procedure as 0x13: the Disconnection Complete
+                        // that follows ends the attempt with its reason
+                        tracing::info!("LE Audio: the link went down while the stored key secured it: bond kept");
+                        return;
+                    }
+                    ReencryptionFailure::Transient => {
+                        // Its SM timeout as 0x08: no word from the device on
+                        // its key
                         tracing::warn!(
                             "LE Audio: encryption with the stored key did not complete (0x{status:02x}): bond kept"
                         );
