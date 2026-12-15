@@ -805,6 +805,7 @@
   "ui.dev.auracast_rx_done": "fertig",
   "ui.dev.auracast_rx_not_found": "nicht gefunden: Lautsprecher aus- und wieder einschalten, dann „Neu verbinden“ wählen",
   "ui.dev.auracast_rx_no_bass": "kein BASS",
+  "ui.dev.auracast_rx_refused": "lehnt die Kopplung ab: in den Kopplungsmodus versetzen, dann Neu verbinden",
   "ui.dev.auracast_rx_failed": "fehlgeschlagen",
   "ui.dev.auracast_pairs_off_hint": "Front oder hinten einschalten.",
   "ui.dev.auracast_bigs_hint": "%d Übertragungen. Manche Adapter, etwa der ASUS BT600, unterstützen nur %d.",

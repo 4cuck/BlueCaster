@@ -73,6 +73,11 @@ const SMP_NEEDS_MORE_THAN_JUST_WORKS: [u8; 3] = [0x01, 0x03, 0x05];
 /// SMP Pairing Failed reason Pairing Not Supported: a device that keeps a
 /// pairing of its own turns ours down with it (HomeBuddy speakers)
 const SMP_PAIRING_NOT_SUPPORTED: u8 = 0x05;
+/// SMP Pairing Failed reasons asked again in vain: Pairing
+/// Not Supported (earbuds out of pairing mode: Xiaomi Buds 5 kept the link
+/// and left the second request unanswered until the connect timed out, 20 s
+/// each time beside a broadcast), Repeated Attempts
+const SMP_NOT_ASKED_AGAIN: [u8; 2] = [0x05, 0x09];
 /// The connection interval range of a connection attempt that asks for
 /// none (BTstack's: 10 to 30 ms, 1.25 ms units)
 const CONNECT_INTERVAL_MIN: u16 = 0x0008;
@@ -2343,7 +2348,7 @@ impl<'a> LeCtx<'a> {
                         self.core.hid_blocked.push(a);
                         end_adding(self);
                         self.fail_connect(id, format!("pairing refused (reason 0x{:02x})", c.reason));
-                    } else if d.pair_attempts < 2 {
+                    } else if d.pair_attempts < 2 && !SMP_NOT_ASKED_AGAIN.contains(&c.reason) {
                         tracing::warn!(
                             "LE Audio: {addr}: pairing failed (0x{:02x}, reason 0x{:02x}), trying again",
                             c.status,

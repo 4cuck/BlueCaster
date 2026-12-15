@@ -805,6 +805,7 @@
   "ui.dev.auracast_rx_done": "terminé",
   "ui.dev.auracast_rx_not_found": "introuvable : éteignez et rallumez le haut-parleur, puis choisissez « Reconnecter »",
   "ui.dev.auracast_rx_no_bass": "pas de BASS",
+  "ui.dev.auracast_rx_refused": "refuse l'appairage : mettez-le en mode appairage, puis Reconnecter",
   "ui.dev.auracast_rx_failed": "échec",
   "ui.dev.auracast_pairs_off_hint": "Activez l'avant ou l'arrière.",
   "ui.dev.auracast_bigs_hint": "%d diffusions. Certains adaptateurs, comme l'ASUS BT600, n'en prennent en charge que %d.",

@@ -114,7 +114,7 @@ impl Render for ReceiverList {
         let (id, live) = (self.id.clone(), self.live);
         let rows = self.rows.iter().enumerate().map(|(ix, r)| {
             let phase = r.status.as_ref().map_or("", |s| s.phase.as_str());
-            let bad = matches!(phase, "failed" | "not_found" | "no_bass");
+            let bad = matches!(phase, "failed" | "not_found" | "no_bass" | "refused");
             // Not while it is being reached already
             let busy = matches!(phase, "waiting" | "looking" | "connecting");
             let text = match &r.status {

@@ -805,6 +805,7 @@
   "ui.dev.auracast_rx_done": "terminado",
   "ui.dev.auracast_rx_not_found": "no encontrado: apague y vuelva a encender el altavoz; luego seleccione «Reconectar»",
   "ui.dev.auracast_rx_no_bass": "sin BASS",
+  "ui.dev.auracast_rx_refused": "rechaza el emparejamiento: ponlo en modo de emparejamiento y pulsa Reconectar",
   "ui.dev.auracast_rx_failed": "error",
   "ui.dev.auracast_pairs_off_hint": "Activa el frontal o el trasero.",
   "ui.dev.auracast_bigs_hint": "%d emisiones. Algunos adaptadores, como el ASUS BT600, solo admiten %d.",

@@ -255,6 +255,9 @@ pub enum Phase {
     Done,
     NotFound,
     NoBass,
+    /// It refused pairing (out of pairing mode): looked for again only when
+    /// asked ([`reconnect`])
+    Refused,
     Failed,
 }
 
@@ -272,6 +275,7 @@ impl Phase {
             Phase::Done => "done",
             Phase::NotFound => "not_found",
             Phase::NoBass => "no_bass",
+            Phase::Refused => "refused",
             Phase::Failed => "failed",
         }
     }
@@ -705,7 +709,11 @@ fn connect(
         Ok(id) => id,
         Err(e) => {
             out(&format!("Assistant {who}: cannot connect: {e}"));
-            set_phase(i, Phase::Failed, &e);
+            match e.strip_prefix(bt_host::LE_PAIRING_REFUSED) {
+                // Its phase says it: "reason 0x05" beside it
+                Some(rest) => set_phase(i, Phase::Refused, rest.trim().trim_matches(['(', ')'])),
+                None => set_phase(i, Phase::Failed, &e),
+            }
             return None;
         }
     };
@@ -921,7 +929,8 @@ fn connect_later(
             return None;
         }
         let kicked = take_kick(i);
-        let hopeless = matches!(phase_of(i), Some(Phase::NoBass));
+        // Asking again would get the same no, holding a link beside the BIG
+        let hopeless = matches!(phase_of(i), Some(Phase::NoBass | Phase::Refused));
         if kicked || (job.check && !hopeless && Instant::now() >= next) {
             out(&format!("Assistant {who}: looking for it again{}", if kicked { " (asked)" } else { "" }));
             if let Some(l) = connect(host, i, who, stopped, turn, out, None) {

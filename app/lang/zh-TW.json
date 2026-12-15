@@ -805,6 +805,7 @@
   "ui.dev.auracast_rx_done": "已完成",
   "ui.dev.auracast_rx_not_found": "找不到：請將喇叭關機再開機，然後按「重新連線」",
   "ui.dev.auracast_rx_no_bass": "無 BASS",
+  "ui.dev.auracast_rx_refused": "拒絕配對：請讓它進入配對模式，然後重新連線",
   "ui.dev.auracast_rx_failed": "失敗",
   "ui.dev.auracast_pairs_off_hint": "請開啟前置或後置。",
   "ui.dev.auracast_bigs_hint": "%d 個廣播。部分介面卡（如 ASUS BT600）最多支援 %d 個。",

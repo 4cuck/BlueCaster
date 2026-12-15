@@ -805,6 +805,7 @@
   "ui.dev.auracast_rx_done": "завершено",
   "ui.dev.auracast_rx_not_found": "не знайдено: вимкніть і ввімкніть колонку, потім виберіть «Підключити знову»",
   "ui.dev.auracast_rx_no_bass": "немає BASS",
+  "ui.dev.auracast_rx_refused": "відмовляє в сполученні: увімкніть на ньому режим сполучення і натисніть «Підключити знову»",
   "ui.dev.auracast_rx_failed": "помилка",
   "ui.dev.auracast_pairs_off_hint": "Увімкніть фронт або тил.",
   "ui.dev.auracast_bigs_hint": "Трансляцій: %d. Деякі адаптери, як-от ASUS BT600, підтримують лише %d.",

@@ -2653,6 +2653,14 @@ fn missing_members(
 
 /// The other members of `device`'s coordinated set (the other earbud), not
 /// in `devices` already: either one may be the earbud out of its case
+/// Every try was cut while the stored key secured the link: the device
+/// forgot the pairing (JBL Tour Pro 3, Airoha: it lets the encryption time
+/// out instead of saying it has no key; it said "PIN or Key Missing" over
+/// classic the same minute). A cut now and then is a busy device.
+fn forgot_pairing(securing_cuts: u32) -> bool {
+    securing_cuts >= LINK_TRIES
+}
+
 fn other_set_members(inner: &Inner, host: &BtHost, device: [u8; 6], devices: &[[u8; 6]]) -> Vec<[u8; 6]> {
     let sets = inner.known_le_sets(Some(host));
     let Some(group) = sets.group_of(&bt_host::addr_str(&device)) else { return Vec::new() };
@@ -2717,6 +2725,9 @@ fn connect_devices(
         // Addresses that were seen and gave no answer: another one first
         let mut silent: Vec<[u8; 6]> = Vec::new();
         let mut advert = String::new();
+        let mut classic_released = false;
+        // Tries cut while the stored key secured the link
+        let mut securing_cuts: u32 = 0;
         for attempt in 1..=LINK_TRIES {
             let mut seen = false;
             // One connected already (the earbud that played on, one connected
@@ -2778,6 +2789,18 @@ fn connect_devices(
                 }
                 Err(e) => {
                     tracing::debug!("le connect: {target} failed after {} ms: {e}", t.elapsed().as_millis());
+                    // The classic link of a stream that ended (kept, issue
+                    // #270) keeps some earbuds from answering over LE:
+                    // closed, and the same earbud tried again
+                    if e == bt_host::LE_NO_LINK
+                        && !classic_released
+                        && attempt < LINK_TRIES
+                        && !stopped()
+                        && host.release_classic_link(addr)
+                    {
+                        classic_released = true;
+                        continue;
+                    }
                     if e == bt_host::LE_NO_LINK && seen {
                         tracing::info!("LE Audio: {target} was seen and gave no answer, its advert: {advert}");
                         silent.push(target.addr);
@@ -2789,12 +2812,15 @@ fn connect_devices(
                     // Cut while the stored key secured it (the device busy
                     // closing its classic link, a lost link): the key is
                     // fine, once more
-                    if e.starts_with(bt_host::LE_SECURING_CUT) && attempt < LINK_TRIES && !stopped() {
-                        continue;
+                    if e.starts_with(bt_host::LE_SECURING_CUT) {
+                        securing_cuts += 1;
+                        if attempt < LINK_TRIES && !stopped() {
+                            continue;
+                        }
                     }
                     // The device does not take the saved keys (paired with
                     // another adapter, or reset): pairing again is the way
-                    let key = if e.starts_with("encryption failed") {
+                    let key = if e.starts_with("encryption failed") || forgot_pairing(securing_cuts) {
                         "error.le_audio_pairing_lost"
                     } else if e.starts_with(bt_host::LE_PAIRING_REFUSED) {
                         // It keeps an old pairing: pairing mode, not "Pair again"
@@ -2813,6 +2839,12 @@ fn connect_devices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_every_try_cut_while_securing_means_a_forgotten_pairing() {
+        assert!(!forgot_pairing(LINK_TRIES - 1));
+        assert!(forgot_pairing(LINK_TRIES));
+    }
 
     /// Three reports in a row with 50 late SDUs out of 200 sent across two
     /// sinks (25 % loss); 300 sets and 150 late SDUs from there

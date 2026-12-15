@@ -805,6 +805,7 @@
   "ui.dev.auracast_rx_done": "завершено",
   "ui.dev.auracast_rx_not_found": "не найден: выключите и включите колонку, затем выберите «Подключить снова»",
   "ui.dev.auracast_rx_no_bass": "нет BASS",
+  "ui.dev.auracast_rx_refused": "отказывает в сопряжении: включите на нём режим сопряжения и нажмите «Подключить снова»",
   "ui.dev.auracast_rx_failed": "ошибка",
   "ui.dev.auracast_pairs_off_hint": "Включите фронт или тыл.",
   "ui.dev.auracast_bigs_hint": "Трансляций: %d. Некоторые адаптеры, например ASUS BT600, поддерживают только %d.",
