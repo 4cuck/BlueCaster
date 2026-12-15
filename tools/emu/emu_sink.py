@@ -1682,7 +1682,7 @@ async def main(args):
     }
     if args.hfp:
         from hfp_audio import HfSide
-        HfSide(device, args.hfp, sink_controller)
+        HfSide(device, args.hfp, sink_controller, early_at=args.hfp_early_at)
     if args.avrcp_keys:
         AvrcpKeys(device, args.avrcp_keys, args.avrcp_key)
     huawei = None
@@ -2436,6 +2436,9 @@ if __name__ == '__main__':
     parser.add_argument('--hfp', nargs='?', const='cvsd', choices=['cvsd', 'msbc', 'lc3swb'],
                         help='also an HFP hands-free unit with these codecs (cvsd: no codec negotiation), '
                              'SCO carried between the controllers (hfp_audio.py)')
+    parser.add_argument('--hfp-early-at', action='store_true',
+                        help='with --hfp, send AT+BRSF in the frame with the first credits, before the AG '
+                             'granted any (issue #899)')
     parser.add_argument('--ctkd-silent', action='store_true', help='with --ctkd, list SMP over BR/EDR, answer nothing')
     parser.add_argument('--le-link-key', choices=['on', 'off'],
                         help='LE pairing gives the public address as identity and LinkKey in its key '

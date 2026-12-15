@@ -1957,6 +1957,19 @@ LINK_CASES = {
                            r'.*rfcomm\.c\.\d+: channel closed cid.*dropping the ACL link.*Connecting again', True),
         ('bluecaster.log', r'not confirmed|suspend not answered', False),
     ]),
+    # The hands-free unit sends AT+BRSF in the frame with its first credits,
+    # before BlueCaster's credits went out, so before BlueCaster's RFCOMM
+    # channel counts as open (a vivo TWS 5 Pro, #899): the command reaches
+    # its HFP connection and is answered once the channel is open. It is
+    # neither a failed check nor a channel closed for having no connection.
+    'hfp-early-at': (['--hfp', '--hfp-early-at'], ['--duration', '6'], [
+        ('sink.log', r'HFP: AT\+BRSF=\d+ sent with \d+ credits, 0 credits from the AG', True),
+        ('bluecaster.log', r"HFP_AG_RX: 'AT\+BRSF=.*RFCOMM_EVENT_CHANNEL_OPENED status 0x0 "
+                           r'.*HFP: service level connection established', True),
+        ('sink.log', r'HFP: battery sent with AT\+XAPL: OK OK', True),
+        ('bluecaster.log', r'check failed|without an HFP connection|service level connection failed', False),
+        ('sink.log', r'HFP-HF protocol failed', False),
+    ]),
     # The device opens RFCOMM the moment the link is encrypted, and its
     # request reaches BlueCaster before BlueCaster's own Encryption Change
     # (USB endpoints, #602): held until BTstack knows the key size, not
