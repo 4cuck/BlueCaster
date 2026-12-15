@@ -69,6 +69,8 @@ nav_order: 2.5
 | EDIFIER W820NB (dual gold label) | CSR8510 A10 | ✅ SBC · ❓ LDAC | Виправлення LDAC ще не підтверджено | 1.0.16 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | ROSESELSA Ceramics Ultra | UGREEN Bluetooth 5.4 / 6.0 | ✅ LDAC · ⚠️ LHDC V5 · ✅ AAC · ✅ SBC | LDAC працював найстабільніше. LHDC V5 може випадково перериватися | 2.0.1 | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 | FiiO LC-BT2 | Не вказано | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
+| beyerdynamic Free BYRD | Не вказано | ✅ Працює (кодек не вказано) | Керування шумом у BlueCaster недоступне | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| FiiO FW5 | Не вказано | ✅ LDAC · ❌ LHDC V3 | Усі інші кодеки теж працюють. Для LDAC потрібна бета-прошивка FiiO. LHDC V3 немає: кодувальника з відкритим кодом не існує | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 
 ## Ще не перевірено
 

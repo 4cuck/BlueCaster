@@ -69,6 +69,8 @@ BlueCaster yerleşik bir bağdaştırıcıyı kullanırken Windows'ta Bluetooth 
 | EDIFIER W820NB (çift altın etiketli) | CSR8510 A10 | ✅ SBC · ❓ LDAC | LDAC düzeltmesi henüz doğrulanmadı | 1.0.16 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | ROSESELSA Ceramics Ultra | UGREEN Bluetooth 5.4 / 6.0 | ✅ LDAC · ⚠️ LHDC V5 · ✅ AAC · ✅ SBC | En kararlı codec LDAC oldu. LHDC V5'te rastgele ses kesintileri olabilir | 2.0.1 | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 | FiiO LC-BT2 | Belirtilmedi | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
+| beyerdynamic Free BYRD | Belirtilmedi | ✅ Çalışıyor (codec belirtilmedi) | BlueCaster'da gürültü denetimi yok | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| FiiO FW5 | Belirtilmedi | ✅ LDAC · ❌ LHDC V3 | Diğer tüm codec'ler de çalışır. LDAC için FiiO'nun beta yazılımı gerekir. Açık kaynaklı kodlayıcı olmadığından LHDC V3 yok | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 
 ## Henüz doğrulanmayanlar
 
