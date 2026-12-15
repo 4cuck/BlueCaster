@@ -12,6 +12,10 @@ ignore = [
     # Unmaintained, with no fixed release and no vulnerability. gpui-pre
     # depends on it, so dropping it from ui-model would not remove it.
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; gpui-pre depends on it" },
+    # curve25519-dalek 4.x (through spake2 0.4, the PC audio link's pairing)
+    # is affected only when built with nightly Rust; we build with stable.
+    # There is no fixed 4.x release, and spake2 has no stable release on 5.x.
+    { id = "RUSTSEC-2026-0620", reason = "affects nightly builds only; we build with stable" },
 ]
 
 [licenses]

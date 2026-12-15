@@ -23,3 +23,9 @@ one-at-a-time = { max-threads = 1 }
 [[profile.ci.overrides]]
 filter = 'binary(session_agent)'
 test-group = 'one-at-a-time'
+
+# The PC audio link tests check real-time audio over loopback. With other
+# tests running beside them, CI's runner drops blocks: they run alone.
+[[profile.ci.overrides]]
+filter = 'binary(pc_link)'
+threads-required = 'num-test-threads'
