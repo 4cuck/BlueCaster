@@ -37,6 +37,7 @@ BlueCaster で使われたアダプターとヘッドホンの一覧です。メ
 | ASUS USB-BT600 | Realtek | 0B05:1D70 | USB ドングル | ✅ | LE Audio と Auracast（同時ブロードキャストは 2 つまで） | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | ASUS USB-BT540 | Realtek | 0B05:1BEF | USB ドングル | ✅ | LE Audio（マイクも使える） | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | 「Realtek Bluetooth 6.0」ドングル | Realtek RTL8761B | 0BDA:A760 | USB ドングル | ✅ | まだ自動では認識しない。LE Audio は不可 | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | USB ドングル | ✅ | ファームウェアのファイルは不要。LE Audio と Auracast（確認したのは公開ブロードキャストのみ） | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | CSR8510 A10 ドングル | CSR8510 | 0A12:0001 | USB ドングル | ✅ | ファームウェアのファイルは不要 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | 内蔵 | ✅ | AAC と LDAC。ファームウェアは linux-firmware の `intel/` の `ibt-0180-0041` または `ibt-1040-0041`（ファイル名はログに出る） | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261)、[#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | 内蔵 | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
@@ -71,6 +72,10 @@ BlueCaster が内蔵アダプターを使っている間は、Windows の Blueto
 | FiiO LC-BT2 | 不明 | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
 | beyerdynamic Free BYRD | 不明 | ✅ 再生可（コーデック不明） | BlueCaster ではノイズコントロール非対応 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | FiiO FW5 | 不明 | ✅ LDAC · ❌ LHDC V3 | ほかのコーデックもすべて動作。LDAC には FiiO のベータ版ファームウェアが必要。LHDC V3 はオープンソースのエンコーダーがないため非対応 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| Moondrop Pudding | Edimax Bluetooth 5.4 Nano | ✅ LHDC | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio | LC3 LL でのみ接続できる | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Moondrop Pills (ZZZ edition) | Edimax Bluetooth 5.4 Nano | ⚠️ LE Audio | イヤホン側で LE Audio をオンにする。短い途切れあり。このイヤホンの LE Audio 自体が不安定 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 
 ## まだ検証していないもの {#not-verified-yet}
 

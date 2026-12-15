@@ -37,6 +37,7 @@ nav_order: 2.5
 | ASUS USB-BT600 | Realtek | 0B05:1D70 | USB-донгл | ✅ | LE Audio і Auracast (до двох трансляцій одночасно) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | ASUS USB-BT540 | Realtek | 0B05:1BEF | USB-донгл | ✅ | LE Audio, разом із мікрофоном | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | Донгл «Realtek Bluetooth 6.0» | Realtek RTL8761B | 0BDA:A760 | USB-донгл | ✅ | Поки що не визначається автоматично. Без LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | USB-донгл | ✅ | Файли мікропрограми не потрібні. LE Audio і Auracast (перевірено лише відкриті трансляції) | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | Донгл CSR8510 A10 | CSR8510 | 0A12:0001 | USB-донгл | ✅ | Файли мікропрограми не потрібні | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | Вбудований | ✅ | AAC і LDAC. Мікропрограма `ibt-0180-0041` або `ibt-1040-0041` з linux-firmware `intel/` (назву вказано в журналі) | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261), [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | Вбудований | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
@@ -71,6 +72,10 @@ nav_order: 2.5
 | FiiO LC-BT2 | Не вказано | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
 | beyerdynamic Free BYRD | Не вказано | ✅ Працює (кодек не вказано) | Керування шумом у BlueCaster недоступне | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | FiiO FW5 | Не вказано | ✅ LDAC · ❌ LHDC V3 | Усі інші кодеки теж працюють. Для LDAC потрібна бета-прошивка FiiO. LHDC V3 немає: кодувальника з відкритим кодом не існує | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| Moondrop Pudding | Edimax Bluetooth 5.4 Nano | ✅ LHDC | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio | Підключаються лише з LC3 LL | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Moondrop Pills (ZZZ edition) | Edimax Bluetooth 5.4 Nano | ⚠️ LE Audio | Увімкніть LE Audio на навушниках. Звук ненадовго переривається. LE Audio цих навушників загалом працює нестабільно | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 
 ## Ще не перевірено
 
