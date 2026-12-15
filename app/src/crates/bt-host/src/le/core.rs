@@ -189,6 +189,9 @@ pub struct LeDevice {
     /// SM pairing in progress
     pub pairing: bool,
     pub pair_attempts: u32,
+    /// The SMP reason of the last pairing it turned down in this attempt
+    /// (0: none): a link it then closes is told as that refusal
+    pub pair_refused: u8,
     /// Security done, discovery started
     pub secured: bool,
     /// GATT cache + PACS + ASCS read
@@ -239,6 +242,7 @@ impl LeDevice {
             encrypted: false,
             pairing: false,
             pair_attempts: 0,
+            pair_refused: 0,
             secured: false,
             gatt_ready: false,
             services_kept: false,
@@ -1269,6 +1273,7 @@ impl<'a> LeCtx<'a> {
         );
         if !in_progress {
             d.pair_attempts = 0;
+            d.pair_refused = 0;
             d.last_error = 0;
             if target != addr || d.addr != addr {
                 tracing::info!(
@@ -2115,6 +2120,7 @@ impl<'a> LeCtx<'a> {
 
     fn on_disconnected(&mut self, handle: u16, reason: u8) {
         if let Some(id) = self.device_by_handle(handle).map(|d| d.id) {
+            let refused = self.device(id).map_or(0, |d| d.pair_refused);
             self.core.gatt.detach(handle);
             self.core.server.on_disconnected(handle);
             self.core.sink_pacs_by_char.retain(|(c, _), _| *c != handle);
@@ -2141,8 +2147,14 @@ impl<'a> LeCtx<'a> {
                 if c.error.is_empty() {
                     c.reason = reason;
                     // The reason the link went down, not SM's status for it
-                    let what = if c.securing { super::api::LE_SECURING_CUT } else { super::api::LE_LINK_DOWN };
-                    c.error = format!("{what} (0x{reason:02x})");
+                    c.error = if refused != 0 {
+                        // HomeBuddy speakers answer 0x05 and close the link
+                        // while they keep a pairing of their own
+                        format!("{} (reason 0x{refused:02x}, link 0x{reason:02x})", super::api::LE_PAIRING_REFUSED)
+                    } else {
+                        let what = if c.securing { super::api::LE_SECURING_CUT } else { super::api::LE_LINK_DOWN };
+                        format!("{what} (0x{reason:02x})")
+                    };
                 }
                 self.finish_connect(id, false);
             }
@@ -2306,6 +2318,7 @@ impl<'a> LeCtx<'a> {
                     self.maybe_secured(id);
                 } else {
                     d.pair_attempts += 1;
+                    d.pair_refused = c.reason;
                     if hid && SMP_NEEDS_MORE_THAN_JUST_WORKS.contains(&c.reason) {
                         // A wrong number typed, a device that wants a
                         // passkey while it is not being added (it lost its
@@ -2339,7 +2352,10 @@ impl<'a> LeCtx<'a> {
                             self.core.hid_blocked.push(a);
                         }
                         end_adding(self);
-                        self.fail_connect(id, format!("pairing failed (0x{:02x})", c.status));
+                        self.fail_connect(
+                            id,
+                            format!("{} (reason 0x{:02x})", super::api::LE_PAIRING_REFUSED, c.reason),
+                        );
                     }
                 }
             }
