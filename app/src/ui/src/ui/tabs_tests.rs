@@ -1,7 +1,7 @@
 //! Tabs that wrapped when the window narrowed join one row again when it
 //! grows, as Tools' tabs on a display scaled to 150 %
 
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Render, TestAppContext, size};
 
 use super::*;
@@ -46,11 +46,20 @@ fn rows(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle) -> usize {
     })
 }
 
+/// The next frame as the platform delivers it: what a bar asked to redraw
+/// runs before it is drawn
+fn frame(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle) {
+    h.on(cx, w, |window, cx| {
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+    });
+}
+
 fn resize(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, width: f32) {
     cx.simulate_window_resize(w, size(px(width), px(900.)));
     // A bar decides from what it measured in the frame before
     for _ in 0..6 {
-        h.on(cx, w, |_, _| ());
+        frame(h, cx, w);
     }
 }
 
@@ -70,5 +79,27 @@ fn wrapped_tabs_join_one_row_when_the_window_is_maximized(cx: &mut TestAppContex
         // Maximized: straight back to the full width
         resize(&mut h, cx, w, 2560.);
         assert_eq!(rows(&mut h, cx, w), 1, "maximized again after {narrow}: one row");
+    }
+}
+
+#[gpui_kit::test]
+fn tabs_settle_on_one_layout_at_a_fractional_scale(cx: &mut TestAppContext) {
+    let mut h = Harness::start(cx, snapshot());
+    let (w, _) = h.open_sized(cx, (2560., 900.), |_, cx| cx.new(|_| Tools));
+    cx.simulate_window_scale_factor_change(w, 1.75);
+    // Narrowing and widening across where one row stops fitting, in steps
+    // that are not whole device pixels
+    let widths: Vec<f32> = (0..120).map(|i| 600. + 7.3 * i as f32).collect();
+    // The sum a pixel or two over the bar's own layout, and under it
+    for off in [2., -2.] {
+        ONE_ROW_OFF.set(off);
+        for width in widths.iter().chain(widths.iter().rev()) {
+            resize(&mut h, cx, w, *width);
+            let settled = rows(&mut h, cx, w);
+            for _ in 0..3 {
+                frame(&mut h, cx, w);
+                assert_eq!(rows(&mut h, cx, w), settled, "at {width}, off by {off}: the tabs stay as they are");
+            }
+        }
     }
 }
