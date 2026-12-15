@@ -836,10 +836,10 @@ def vivo_packet(version, vendor, command, payload):
 class VivoEarbuds:
     """The control service of vivo TWS earbuds: game mode as given. They ask
     for the time after the handshake, as real ones do. drop: the earbuds end
-    the link at a write."""
+    the link at a write. on_game: called with each game mode written."""
 
-    def __init__(self, device, game, drop):
-        self.game, self.drop = int(game), drop
+    def __init__(self, device, game, drop, on_game=None):
+        self.game, self.drop, self.on_game = int(game), drop, on_game
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -871,6 +871,8 @@ class VivoEarbuds:
                 dlc.write(vivo_packet(3, 0x001B, 0x8251, bytes([0, self.game])))
             elif command == 0x0151:
                 self.game = payload[0]
+                if self.on_game:
+                    self.on_game(self.game)
                 if self.drop:
                     asyncio.ensure_future(self.connection.disconnect())
                 else:
@@ -1609,6 +1611,17 @@ async def advertise_le_audio_gatt(device, name):
     print('LE GATT: advertising without LE Audio', flush=True)
 
 
+async def advertise_le_audio(device, name):
+    """Over LE at the classic address: a CAS general announcement and the
+    name (in place of what it advertised)"""
+    await device.stop_advertising()
+    name = name.encode()[:21]
+    data = bytes([2, 0x01, 0x06, 4, 0x16, 0x53, 0x18, 0x00, len(name) + 1, 0x09]) + name
+    await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC, auto_restart=True,
+                                   advertising_data=data)
+    print('advertising LE Audio (CAS)', flush=True)
+
+
 async def advertise_tozo(device):
     """TOZO earbuds advertise connectable at their classic address, with
     their manufacturer data: that address, a model mark and "WR" """
@@ -1714,7 +1727,13 @@ async def main(args):
         oppo = OppoEarbuds(device, args.oppo == 'on', args.oppo_drop, args.oppo_product, args.oppo_no_change,
                            args.oppo_spatial, args.oppo_codec_write, args.oppo_no_write)
     if args.vivo:
-        VivoEarbuds(device, args.vivo == 'on', args.vivo_drop)
+        on_game = None
+        if args.vivo_le_audio_adv:
+            # LE Audio in their adverts once game mode is on
+            def on_game(game):
+                if game == 1:
+                    asyncio.ensure_future(advertise_le_audio(device, args.name))
+        VivoEarbuds(device, args.vivo == 'on', args.vivo_drop, on_game)
     sony = None
     if args.sony:
         sony = SonyHeadphones(device, args.sony_generation, args.sony == 'on', args.sony_silent, args.sony_no_ldac,
@@ -2398,6 +2417,8 @@ if __name__ == '__main__':
     parser.add_argument('--vivo', choices=['off', 'on'],
                         help='serve the control channel of vivo TWS earbuds, game mode as given')
     parser.add_argument('--vivo-drop', action='store_true', help='end the link at a game mode write')
+    parser.add_argument('--vivo-le-audio-adv', action='store_true',
+                        help='with --vivo and --le-audio-gatt, advertise LE Audio once game mode is on')
     parser.add_argument('--sony', choices=['off', 'on'],
                         help='serve the control channel of Sony headphones, sound quality mode as given')
     parser.add_argument('--sony-generation', choices=['v1', 'v2'], default='v2', help='the protocol generation')

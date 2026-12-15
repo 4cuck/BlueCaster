@@ -1523,6 +1523,11 @@ impl Records {
         }
     }
 
+    /// Whether the records were asked for and came
+    fn known(&self) -> bool {
+        matches!(self, Records::Known(Some(_)))
+    }
+
     /// The records known now, taken (for the services thread)
     fn take_known(&mut self) -> Option<Vec<SdpRecord>> {
         match std::mem::replace(self, Records::NotAsked) {
@@ -1551,8 +1556,9 @@ fn ask_records(host: &BtHost, device: [u8; 6]) -> Option<Vec<SdpRecord>> {
     None
 }
 
-/// The device's LE keys and their bond's generation
-/// ([`bt_host::LeKeys::generation`]) when its LE side is due a look for LE
+/// The device's LE keys (None: its pairing gave none) and their bond's
+/// generation ([`bt_host::LeKeys::generation`], else
+/// [`crate::le_gatt_check::NO_KEYS`]) when its LE side is due a look for LE
 /// Audio; None, with why at debug,
 /// when not. `again`: whatever its record says (developer mode).
 fn le_check_due(
@@ -1562,8 +1568,8 @@ fn le_check_due(
     remote: &RemoteCaps,
     again: bool,
     stopped: &dyn Fn() -> bool,
-) -> Option<(bt_host::LeKeys, u32)> {
-    use crate::le_gatt_check::{Gates, due};
+) -> Option<(Option<bt_host::LeKeys>, u32)> {
+    use crate::le_gatt_check::{Gates, NO_KEYS, due};
     let addr = bt_host::addr_str(&req.device);
     let mut gates = Gates {
         le_ready: host.le_ready(),
@@ -1589,18 +1595,18 @@ fn le_check_due(
             }
             None => None,
         };
-        let bond = keys.as_ref().map(|k| k.generation);
-        gates.keys = keys.is_some();
+        let bond = keys.as_ref().map_or(NO_KEYS, |k| k.generation);
+        // Without keys: only the adverts of vivo earbuds (le_gatt_check::step)
         gates.other_identity = keys.as_ref().is_some_and(|k| k.identity_addr != req.device);
         gates.le_side_saved = inner.le_side_saved(&addr);
-        gates.due = again || bond.is_some_and(|b| due(inner.le_gatt_record(&addr).as_ref(), b));
+        gates.due = again || due(inner.le_gatt_record(&addr).as_ref(), bond);
         gates.le_busy = host.le_devices().iter().any(|d| d.connected) || host.le_broadcast_streaming();
     }
     if let Some(why) = gates.blocked() {
         tracing::debug!("LE Audio check: not done: {why}");
         return None;
     }
-    keys.map(|k| (k, k.generation))
+    Some((keys, keys.as_ref().map_or(NO_KEYS, |k| k.generation)))
 }
 
 /// The record of a look at the device's LE side, and its LE Audio side saved
@@ -2543,15 +2549,20 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let forced =
         if due.is_none() && vivo_again { le_check_due(inner, &host, &req, &remote, true, &stopped) } else { None };
     let check = due.or(forced);
-    let step = crate::le_gatt_check::step(due.is_some(), forced.is_some(), || {
+    let keys = check.as_ref().is_some_and(|(k, _)| k.is_some());
+    let step = crate::le_gatt_check::step(due.is_some(), forced.is_some(), keys, || {
         vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::VIVO)
     });
-    if let (crate::le_gatt_check::Step::Vivo, Some((keys, bond))) = (step, check) {
+    use crate::le_gatt_check::{NO_KEYS, Outcome, Step};
+    if let (Step::Vivo | Step::VivoAdverts, Some((keys, bond))) = (step, check) {
         other_vendor = true;
         inner.notify(StreamState::Connecting, Msg::new("status.le_audio_check"));
-        let looked = vendor::vivo::look_for_le_audio(&host, req.device, Some(&keys), &stopped);
+        // Without keys only their adverts: game mode stays on when they show
+        // LE Audio, which then lists them as any LE Audio device (a failed
+        // try all the same; keys from a later pairing start anew)
+        let looked = vendor::vivo::look_for_le_audio(&host, req.device, keys.as_ref(), &stopped);
         // Earbuds that did not answer: a failed try
-        let outcome = looked.and_then(|l| l.checked).unwrap_or(crate::le_gatt_check::Outcome::Failed);
+        let outcome = looked.and_then(|l| l.checked).unwrap_or(Outcome::Failed);
         le_gatt_checked(inner, &addr, &req.device_name, bond, outcome);
         if let Some(looked) = looked {
             // Game mode set back off on the new connection, when the earbuds
@@ -2570,10 +2581,16 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     std::mem::take(&mut set_back) && vendor::vivo::set_game_off(&host, req.device).unwrap_or(false);
             }
         }
-    } else if let (crate::le_gatt_check::Step::General, Some((keys, bond))) = (step, check) {
+    } else if let (Step::General, Some((Some(keys), bond))) = (step, check) {
         inner.notify(StreamState::Connecting, Msg::new("status.le_audio_check"));
         let outcome = crate::le_gatt_check::look(&host, &keys, None, &stopped);
         le_gatt_checked(inner, &addr, &req.device_name, bond, outcome);
+    } else if let (Step::None, Some((None, NO_KEYS))) = (step, due) {
+        // Not vivo's, no keys: nothing to look at, and their records are
+        // not asked for this again on every connection
+        if records.known() {
+            le_gatt_checked(inner, &addr, &req.device_name, NO_KEYS, Outcome::NoLeAudio);
+        }
     }
     // A maker's setting that makes the headphones offer the codec asked for
     // (vendor::CodecSwitch), not for Auto: read, written when it is not as

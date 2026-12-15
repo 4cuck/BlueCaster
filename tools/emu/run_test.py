@@ -333,6 +333,9 @@ TOZO_ADDRESS = '94:4B:F8:00:00:02'
 # the services, issue #814), and over LE services without LE Audio
 VIVO_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'vivo TWS 5 Pro', '--ctkd',
              '--ctkd-public-identity', '--dual-mode', '--le-audio-gatt', 'no-ascs']
+# The same without LE keys from the pairing (Secure Connections off)
+VIVO_NO_KEYS = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'vivo TWS 5 Pro', '--dual-mode',
+                '--le-audio-gatt', 'no-ascs']
 VIVO_NAME = ['--device-name', 'vivo TWS 5 Pro']
 SONY_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'WH-1000XM5']
 SONY_NAME = ['--device-name', 'WH-1000XM5', '--fallback']
@@ -696,6 +699,11 @@ NEGOTIATION = {
     'le-gatt-vivo-beta1': ('sbc', VIVO_SINK + ['--vivo', 'off'] + LE_GATT_SINK[2:] + ['on'], 'sbc',
                            VIVO_NAME + ['--sessions', '2']),
     'le-gatt-retry': ('sbc', LE_GATT_SINK + ['on', '--le-drop-first', '08'], 'sbc', ['--sessions', '2']),
+    # vivo earbuds that gave no LE keys: game mode on, their adverts looked
+    # at (never an LE connection); back off when they show no LE Audio, left
+    # on when they do; a failed try each time
+    'vivo-adverts-only': ('sbc', VIVO_NO_KEYS + ['--vivo', 'off'], 'sbc', VIVO_NAME),
+    'vivo-adverts-le-audio': ('sbc', VIVO_NO_KEYS + ['--vivo', 'off', '--vivo-le-audio-adv'], 'sbc', VIVO_NAME),
     'le-gatt-retry-3e': ('sbc', LE_GATT_SINK + ['on', '--le-drop-first', '3e'], 'sbc', ['--sessions', '2']),
     # The capture in the session agent (--session-agent, or its first name
     # --capture-agent: the test tone made there, its PCM through shared
@@ -759,7 +767,8 @@ DEV_SETTINGS = {
     'ctkd-developer-off': {'debug_mode': False, 'le_audio_experimental': True},
     **{case: {'le_audio_experimental': True} for case in ('le-gatt-found', 'le-gatt-no-ascs', 'le-gatt-no-keys',
                                                           'le-gatt-vivo', 'le-gatt-vivo-beta1', 'le-gatt-retry',
-                                                          'le-gatt-retry-3e')},
+                                                          'le-gatt-retry-3e', 'vivo-adverts-only',
+                                                          'vivo-adverts-le-audio')},
     # Sony's protocol is developer mode only until tried with real headphones
     **{case: {'debug_mode': True} for case in ('sony-ldac', 'sony-ldac-v1', 'sony-ldac-mode-on', 'sony-restart',
                                                 'sony-no-mode', 'sony-no-ldac', 'sony-already-set',
@@ -1069,6 +1078,13 @@ LOG_CHECKS = {
                       ('bluecaster.log', f'LE Audio check: no LE link ({LE_CUT} (0x08)), connecting again (1 of 3)', 1),
                       ('bluecaster.log', 'ms: LeAudio', 1), ('bluecaster.log', LE_SIDE_SAVED, 1),
                       ('bluecaster.log', f'{LE_CUT} (0x13)', False), ('bluecaster.log', LE_PAIRED, False)],
+    'vivo-adverts-only': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('sink.log', LE_GATT_LINK, False),
+                          ('bluecaster.log', 'vivo: no LE keys from their pairing', 1),
+                          ('bluecaster.log', 'LE Audio check: 1 of 3 tries failed', 1)],
+    'vivo-adverts-le-audio': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, False),
+                              ('sink.log', 'advertising LE Audio (CAS)', 1), ('sink.log', LE_GATT_LINK, False),
+                              ('bluecaster.log', 'vivo: LE Audio found with game mode on (Advertised)', 1),
+                              ('bluecaster.log', 'LE Audio check: 1 of 3 tries failed', 1)],
     'le-gatt-retry-3e': [('sink.log', 'LE GATT: dropping the first LE link (0x3E)', 1), ('sink.log', LE_GATT_LINK, 2),
                          ('bluecaster.log', 'the link failed to be established, connecting again (1 of', 1),
                          ('bluecaster.log', 'ms: LeAudio', 1), ('bluecaster.log', LE_SIDE_SAVED, 1),
@@ -1083,11 +1099,13 @@ CTKD_CASES = {'ctkd', 'ctkd-next-connection', 'ctkd-developer-off'}
 LE_GATT_FILES = {
     'le-gatt-found': (True, 'done'),
     'le-gatt-no-ascs': (False, 'done'),
-    'le-gatt-no-keys': (False, None),
+    'le-gatt-no-keys': (False, 'done'),
     'le-gatt-vivo': (True, 'done'),
     'le-gatt-vivo-beta1': (True, 'done'),
     'le-gatt-retry': (True, 'done'),
     'le-gatt-retry-3e': (True, 'done'),
+    'vivo-adverts-only': (False, 'tried'),
+    'vivo-adverts-le-audio': (False, 'tried'),
 }
 # device_codecs.json a case starts with
 SEED_CODECS = {'le-gatt-vivo-beta1': {SINK_ADDRESS: {'keys': ['sbc', 'aac'], 'vivo_checked': True}}}
@@ -1482,6 +1500,8 @@ def le_gatt_files(out, le_side, record):
         got = None
     if record == 'done' and not (got or {}).get('done'):
         failures.append(f'device_codecs.json: le_gatt_checked {got}, expected done')
+    elif record == 'tried' and (got or {}).get('tries') != 1:
+        failures.append(f'device_codecs.json: le_gatt_checked {got}, expected one failed try')
     elif record is None and got is not None:
         failures.append(f'device_codecs.json: le_gatt_checked {got}, expected none')
     return failures
