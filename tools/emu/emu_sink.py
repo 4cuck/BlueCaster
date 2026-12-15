@@ -22,7 +22,7 @@ import struct
 import time
 
 import bumble.logging
-from bumble import hci
+from bumble import hci, ll
 from bumble.a2dp import (
     A2DP_MPEG_2_4_AAC_CODEC_TYPE,
     A2DP_NON_A2DP_CODEC_TYPE,
@@ -292,6 +292,23 @@ class EmuController(Controller):
     # Called once each time the host stops an LE scan (emu_asha.py
     # --new-address-after-scan)
     scan_stopped_hooks = ()
+
+    # --le-drop-first: BlueCaster's first LE link goes down with this HCI
+    # reason (0x3E or 0x08) while its encryption is pending, as an Intel AX211
+    # lost 3 of 4 links to vivo earbuds (issue #814)
+    le_drop_first = None
+
+    def on_hci_le_enable_encryption_command(self, command):
+        connection = self.find_le_connection_by_handle(command.connection_handle)
+        reason = self.le_drop_first
+        if reason is None or connection is None:
+            return super().on_hci_le_enable_encryption_command(command)
+        self.le_drop_first = None
+        self._send_hci_command_status(hci.HCI_COMMAND_STATUS_PENDING, command.op_code)
+        print(f'LE GATT: dropping the first LE link (0x{reason:02X})', flush=True)
+        connection.send_ll_control_pdu(ll.TerminateInd(reason))
+        self.on_le_disconnected(connection, reason)
+        return None
 
     def on_hci_le_create_connection_cancel_command(self, _command):
         # Bumble's keeps the attempt pending, and every later connection
@@ -1643,6 +1660,7 @@ async def main(args):
         public_address=BLUECASTER_ADDRESS,
     )
     bluecaster_controller.disconnect_delay = args.disconnect_delay
+    bluecaster_controller.le_drop_first = args.le_drop_first and int(args.le_drop_first, 16)
     bluecaster_controller.encryption_change_delay = args.encryption_change_delay
     bluecaster_controller.silent_remote_version = args.silent_remote_version
     # --phone: BTstack makes the PC discoverable (inquiry scan) only on a
@@ -2322,6 +2340,8 @@ if __name__ == '__main__':
     parser.add_argument('--le-audio-gatt', choices=['on', 'no-ascs'],
                         help='LE Audio in the GATT services only (on; no-ascs: the Battery Service alone), '
                              'advertised connectable without LE Audio UUIDs (issue #814)')
+    parser.add_argument('--le-drop-first', choices=['3e', '08'],
+                        help="drop BlueCaster's first LE link with this reason while its encryption is pending")
     parser.add_argument('--le-audio-adv', action='store_true',
                         help='also advertise over LE as an LE Audio device (CAS announcement, the classic address)')
     parser.add_argument('--in-use', nargs='*', default=[], choices=CODEC_NAMES, metavar='CODEC',

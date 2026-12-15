@@ -45,6 +45,11 @@ pub const LE_SECURING_CUT: &str = "the link went down while it was being secured
 pub const LE_PAIRING_NOT_ASKED: &str = "the device wanted to pair, which was not asked for";
 /// [`BtHost::le_connect`]: BTstack sets up one LE connection at a time
 pub const LE_CONNECT_BUSY: &str = "another LE connection is being set up";
+/// [`BtHost::le_connect`]: the link went down before it was secured or
+/// ready, with the HCI reason after it ("(0x3e)")
+pub const LE_LINK_DOWN: &str = "the link went down during setup";
+/// [`BtHost::le_connect`]: nothing ended the attempt before its timeout
+pub const LE_CONNECT_TIMED_OUT: &str = "no answer (timeout)";
 /// [`BtHost::le_read`]: the device is gone or gave no answer (not an ATT
 /// error)
 pub const LE_NO_ANSWER: u8 = 0xFF;
@@ -372,7 +377,7 @@ impl BtHost {
                 } else if no_link {
                     LE_NO_LINK.into()
                 } else {
-                    "no answer (timeout)".into()
+                    LE_CONNECT_TIMED_OUT.into()
                 };
                 tracing::warn!("LE Audio: connecting to {addr} failed: {error}");
                 // Abandon the attempt: cancel the connect or drop the link

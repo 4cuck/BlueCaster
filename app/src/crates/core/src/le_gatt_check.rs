@@ -8,7 +8,9 @@
 //! as before. Once per device and bond: the record keeps the outcome
 //! ([`Record`]), and a few failed tries end them. A device not seen
 //! advertising is not connected to: a few seconds, not more, for a device
-//! that gives LE keys but does not use LE.
+//! that gives LE keys but does not use LE. A link that goes down while it is
+//! set up is connected again, a few times within one look (issue #814: an
+//! Intel AX211 lost 3 of 4 links to vivo earbuds that way).
 //!
 //! Never without stored keys, and never a pairing: a connection without keys
 //! would pair over LE, and the link key derived from that pairing could
@@ -23,6 +25,14 @@ use bt_host::{BtHost, LeAddr, LeKeys};
 const FIND_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long the LE link and its service discovery may take
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Connections within one look, when the link goes down as it is set up
+const CONNECT_ATTEMPTS: u32 = 3;
+/// The wait before connecting again
+const RECONNECT_PAUSE: Duration = Duration::from_secs(1);
+/// The whole look, at most (a connection started later has too little time)
+const TOTAL: Duration = Duration::from_secs(20);
+/// A connection is not started with less time left than this
+const CONNECT_MIN: Duration = Duration::from_secs(2);
 /// Tries that failed (no advert, no link, no encryption) before the device
 /// is no longer looked at
 pub const MAX_TRIES: u8 = 3;
@@ -135,6 +145,40 @@ impl Gates {
     }
 }
 
+/// A failed connection worth another within the look: the link did not come
+/// up, or went down while it was set up or secured. Never a device that
+/// wants to pair or refuses the stored key.
+pub fn retryable(error: &str) -> bool {
+    [bt_host::LE_SECURING_CUT, bt_host::LE_LINK_DOWN, bt_host::LE_NO_LINK, bt_host::LE_CONNECT_TIMED_OUT]
+        .iter()
+        .any(|e| error.starts_with(e))
+}
+
+/// Which look a device gets now
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    None,
+    /// vivo's: game mode on first ([`crate::vendor::vivo`])
+    Vivo,
+    /// The look alone
+    General,
+}
+
+/// The look a device gets: `due` by its record, `forced` (developer mode's
+/// option for vivo earbuds; theirs only), `vivo`: they are vivo's earbuds
+/// (asked only when a look may run). vivo earbuds get the look only after
+/// game mode, so none records "no LE Audio" without it.
+pub fn step(due: bool, forced: bool, vivo: impl FnOnce() -> bool) -> Step {
+    if !due && !forced {
+        return Step::None;
+    }
+    match (vivo(), due) {
+        (true, _) => Step::Vivo,
+        (false, true) => Step::General,
+        (false, false) => Step::None,
+    }
+}
+
 /// The outcome of the GATT services read (16-bit UUIDs)
 pub fn outcome_of(services: &[u16]) -> Outcome {
     if services.is_empty() {
@@ -149,7 +193,9 @@ pub fn outcome_of(services: &[u16]) -> Outcome {
 /// Connects to the device over LE with the stored keys and reads its
 /// services. `seen`: the address it advertises with, when a scan just saw it;
 /// else it is looked for first, and not connected to when it does not
-/// advertise (a failed try).
+/// advertise (a failed try). A link that goes down as it is set up is
+/// connected again ([`retryable`]), [`CONNECT_ATTEMPTS`] times at most
+/// within [`TOTAL`]: one try for the record however many.
 pub fn look(host: &BtHost, keys: &LeKeys, seen: Option<LeAddr>, stopped: &dyn Fn() -> bool) -> Outcome {
     let start = Instant::now();
     let at = match seen {
@@ -163,18 +209,34 @@ pub fn look(host: &BtHost, keys: &LeKeys, seen: Option<LeAddr>, stopped: &dyn Fn
             }
         },
     };
-    if stopped() {
-        return Outcome::Skipped;
-    }
-    let device = match host.le_connect_with_keys(at, CONNECT_TIMEOUT) {
-        Ok(d) => d,
-        Err(e) if stopped() || e == bt_host::LE_CONNECT_BUSY => {
-            tracing::info!("LE Audio check: not done ({e})");
+    let mut attempt = 0;
+    let device = loop {
+        attempt += 1;
+        if stopped() {
             return Outcome::Skipped;
         }
-        Err(e) => {
-            tracing::info!("LE Audio check: no LE link to read the services ({e})");
-            return Outcome::Failed;
+        let left = TOTAL.saturating_sub(start.elapsed());
+        match host.le_connect_with_keys(at, CONNECT_TIMEOUT.min(left)) {
+            Ok(d) => break d,
+            Err(e) if stopped() || e == bt_host::LE_CONNECT_BUSY => {
+                tracing::info!("LE Audio check: not done ({e})");
+                return Outcome::Skipped;
+            }
+            Err(e)
+                if retryable(&e)
+                    && attempt < CONNECT_ATTEMPTS
+                    && TOTAL.saturating_sub(start.elapsed()) >= RECONNECT_PAUSE + CONNECT_MIN =>
+            {
+                tracing::info!("LE Audio check: no LE link ({e}), connecting again ({attempt} of {CONNECT_ATTEMPTS})");
+                let until = Instant::now() + RECONNECT_PAUSE;
+                while Instant::now() < until && !stopped() {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            Err(e) => {
+                tracing::info!("LE Audio check: no LE link to read the services ({e}, attempt {attempt})");
+                return Outcome::Failed;
+            }
         }
     };
     let services: Vec<u16> = host.le_services(device).iter().map(|s| s.uuid16).filter(|&u| u != 0).collect();
@@ -262,6 +324,40 @@ mod tests {
             close(&mut g);
             assert_eq!(g.blocked(), Some(why));
         }
+    }
+
+    #[test]
+    fn a_link_lost_while_set_up_is_connected_again_a_refusal_is_not() {
+        assert!(retryable(&format!("{} (0x3e)", bt_host::LE_SECURING_CUT)));
+        assert!(retryable(&format!("{} (0x08)", bt_host::LE_LINK_DOWN)));
+        assert!(retryable(bt_host::LE_NO_LINK));
+        assert!(retryable(bt_host::LE_CONNECT_TIMED_OUT));
+        assert!(!retryable(bt_host::LE_PAIRING_NOT_ASKED));
+        assert!(!retryable(&format!("{} (0x06)", bt_host::LE_PAIRING_NOT_ASKED)));
+        assert!(!retryable("encryption failed (0x05)"));
+        assert!(!retryable(bt_host::LE_CONNECT_BUSY));
+    }
+
+    #[test]
+    fn vivo_earbuds_get_game_mode_first_never_the_look_alone() {
+        assert_eq!(step(true, false, || true), Step::Vivo);
+        assert_eq!(step(true, false, || false), Step::General);
+        // Developer mode's option: vivo earbuds only
+        assert_eq!(step(false, true, || true), Step::Vivo);
+        assert_eq!(step(false, true, || false), Step::None);
+        // Not due: whose earbuds they are is not asked
+        assert_eq!(step(false, false, || panic!("asked")), Step::None);
+    }
+
+    #[test]
+    fn earbuds_marked_by_beta_1_are_looked_at_again_with_game_mode() {
+        // 3.1.7-beta.1 marked them after a failed look, with no record of
+        // its own
+        let old: crate::stream::KnownCodecs = serde_json::from_str(r#"{"keys":["sbc"],"vivo_checked":true}"#).unwrap();
+        assert!(old.le_audio_asked && old.le_gatt.is_none());
+        let due = due(old.le_gatt.as_ref(), 1);
+        assert!(due);
+        assert_eq!(step(due, false, || true), Step::Vivo);
     }
 
     #[test]

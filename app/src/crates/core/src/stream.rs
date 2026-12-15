@@ -507,7 +507,8 @@ pub struct KnownCodecs {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hi_res_asked: bool,
     /// Looked at once whether vivo's game mode brings LE Audio, or found not
-    /// to be vivo earbuds: not again until this record is cleared (issue #814).
+    /// to be vivo earbuds (issue #814). No longer read: the look's own record
+    /// ([`KnownCodecs::le_gatt`]) decides, also vivo's game mode.
     /// Kept under a key of its own: 3.1.5-beta.2's "le_audio_asked" took the
     /// TWS 5 Pro for another maker's earbuds (their Device ID names their
     /// chip's maker), and is not read, so such earbuds are looked at again.
@@ -1522,11 +1523,6 @@ impl Records {
         }
     }
 
-    /// Whether the records were asked for and came
-    fn known(&self) -> bool {
-        matches!(self, Records::Known(Some(_)))
-    }
-
     /// The records known now, taken (for the services thread)
     fn take_known(&mut self) -> Option<Vec<SdpRecord>> {
         match std::mem::replace(self, Records::NotAsked) {
@@ -2535,36 +2531,29 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             }
         }
     }
-    // vivo earbuds that advertise no LE Audio: game mode turned on, then
-    // looked whether LE Audio shows (issue #814). Only with an adapter that
-    // can stream LE Audio, and once per device: kept with its record, also
-    // for a device found not to be vivo's (its SDP records, asked before the
-    // stream for this, are not waited for again).
-    // Their services are looked at as every device's below: not twice.
-    let mut le_checked = false;
+    // A classic device whose pairing gave LE keys: its LE side looked at
+    // for LE Audio it does not advertise, before the stream starts (issue
+    // #814), while its record says so (crate::le_gatt_check). vivo earbuds
+    // first get game mode on, which their LE Audio seems to come with, then
+    // the same look: never the look alone, which could record "no LE Audio"
+    // without game mode. Their old once-only mark (vivo_checked) no longer
+    // counts: a look that failed with 3.1.7-beta.1 is made again.
     let vivo_again = vendor::option(vendor::VIVO, vendor::VIVO_EVERY_CONNECTION);
-    let vivo_candidate = host.le_ready()
-        && host.le_iso_buffers().1 > 0
-        && remote.audio_sinks_in_use == 0
-        && (vivo_again || !inner.le_audio_asked(&addr))
-        && !stopped();
-    if vivo_candidate && !vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::VIVO) {
-        if records.known() {
-            inner.set_le_audio_asked(&addr);
-        }
-    } else if vivo_candidate {
+    let due = le_check_due(inner, &host, &req, &remote, false, &stopped);
+    let forced =
+        if due.is_none() && vivo_again { le_check_due(inner, &host, &req, &remote, true, &stopped) } else { None };
+    let check = due.or(forced);
+    let step = crate::le_gatt_check::step(due.is_some(), forced.is_some(), || {
+        vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::VIVO)
+    });
+    if let (crate::le_gatt_check::Step::Vivo, Some((keys, bond))) = (step, check) {
         other_vendor = true;
         inner.notify(StreamState::Connecting, Msg::new("status.le_audio_check"));
-        // Earbuds that do not answer are not asked again either
-        inner.set_le_audio_asked(&addr);
-        let check = le_check_due(inner, &host, &req, &remote, vivo_again, &stopped);
-        if let Some(looked) =
-            vendor::vivo::look_for_le_audio(&host, req.device, check.as_ref().map(|(k, _)| k), &stopped)
-        {
-            if let (Some((_, bond)), Some(outcome)) = (check, looked.checked) {
-                le_checked = true;
-                le_gatt_checked(inner, &addr, &req.device_name, bond, outcome);
-            }
+        let looked = vendor::vivo::look_for_le_audio(&host, req.device, Some(&keys), &stopped);
+        // Earbuds that did not answer: a failed try
+        let outcome = looked.and_then(|l| l.checked).unwrap_or(crate::le_gatt_check::Outcome::Failed);
+        le_gatt_checked(inner, &addr, &req.device_name, bond, outcome);
+        if let Some(looked) = looked {
             // Game mode set back off on the new connection, when the earbuds
             // ended the link before that: one more connection when they end
             // it for that write too
@@ -2581,11 +2570,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     std::mem::take(&mut set_back) && vendor::vivo::set_game_off(&host, req.device).unwrap_or(false);
             }
         }
-    }
-    // Any device whose classic pairing gave LE keys: its LE side looked at
-    // for LE Audio it does not advertise, before the stream starts (issue
-    // #814). Once per device and bond, a few seconds.
-    if !le_checked && let Some((keys, bond)) = le_check_due(inner, &host, &req, &remote, false, &stopped) {
+    } else if let (crate::le_gatt_check::Step::General, Some((keys, bond))) = (step, check) {
         inner.notify(StreamState::Connecting, Msg::new("status.le_audio_check"));
         let outcome = crate::le_gatt_check::look(&host, &keys, None, &stopped);
         le_gatt_checked(inner, &addr, &req.device_name, bond, outcome);
