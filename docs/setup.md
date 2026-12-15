@@ -231,7 +231,7 @@ The **Bluetooth Chip** list on **Adapters** decides whether BlueCaster uploads R
 | **Auto** (default) | Picks the chip for known Realtek adapters. Other adapters get no Realtek firmware |
 | **Not Realtek** | Never upload Realtek firmware |
 | **RTL8761BU**, **RTL8822CU**, ... | For a Realtek adapter that Auto does not recognize, such as an OEM product |
-| **Custom** | Uses `custom_fw.bin` and `custom_config.bin` from the firmware folder |
+| **Custom** | Uploads `custom_fw.bin` and `custom_config.bin` from the firmware folder instead of the chip's own files. Works only for Realtek adapters that Auto recognizes |
 
 {: .warning }
 Don't choose a Realtek chip or **Custom** for a non-Realtek adapter. The adapter may fail to start.

@@ -84,6 +84,8 @@ pub(crate) struct Setup {
     pub realtek_files: Option<(String, String)>,
     /// HostConfig::realtek_firmware_file
     pub realtek_firmware_file: Option<PathBuf>,
+    /// HostConfig::realtek_config_file
+    pub realtek_config_file: Option<PathBuf>,
     pub broadcom_ids: Vec<(u16, u16)>,
     /// HostConfig::broadcom_marks
     pub broadcom_marks: Option<std::sync::Arc<dyn broadcom::PatchMarks>>,
@@ -870,14 +872,25 @@ impl HostApp {
                 remove_alias(&self.setup.firmware_dir, &cfg);
             }
             let driver_fw = self.setup.realtek_firmware_file.as_ref().map(|p| p.to_string_lossy().into_owned());
-            if let Some(p) = &self.setup.realtek_firmware_file {
-                tracing::info!(
-                    "Realtek firmware from Realtek's Windows driver ({}, {} bytes)",
-                    p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                    std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
-                );
+            // Realtek's Windows driver's firmware, or the custom files
+            for (kind, p) in
+                [("firmware", &self.setup.realtek_firmware_file), ("config", &self.setup.realtek_config_file)]
+            {
+                if let Some(p) = p {
+                    tracing::info!(
+                        "Realtek {kind}: {} ({} bytes) instead of the chip's file in the firmware folder",
+                        p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                        std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+                    );
+                }
             }
-            stack.realtek_setup(pid, &self.setup.firmware_dir.to_string_lossy(), driver_fw.as_deref());
+            let own_cfg = self.setup.realtek_config_file.as_ref().map(|p| p.to_string_lossy().into_owned());
+            stack.realtek_setup(
+                pid,
+                &self.setup.firmware_dir.to_string_lossy(),
+                driver_fw.as_deref(),
+                own_cfg.as_deref(),
+            );
             stack.set_chipset_realtek();
         } else {
             tracing::info!("no Realtek PID configured, skipping the Realtek chipset init");
@@ -983,8 +996,9 @@ impl HostApp {
             return Vec::new();
         };
         let dir = &self.setup.firmware_dir;
-        // Realtek's Windows driver's file stands in for the firmware
-        let fw = self.setup.realtek_firmware_file.is_none().then_some(fw);
+        // Realtek's Windows driver's file stands in for the firmware (the
+        // custom firmware's is the folder's own: checked as one)
+        let fw = (!self.setup.realtek_firmware_file.as_ref().is_some_and(|p| p.is_file())).then_some(fw);
         [fw, with_config.then_some(cfg)]
             .into_iter()
             .flatten()

@@ -232,7 +232,7 @@ La liste **Puce Bluetooth** de l'écran **Adaptateur** détermine si BlueCaster 
 | **Auto** (par défaut) | Choisit la puce des adaptateurs Realtek connus. Les autres adaptateurs ne reçoivent pas de firmware Realtek |
 | **Pas Realtek** | N'envoie jamais de firmware Realtek |
 | **RTL8761BU**, **RTL8822CU**, ... | Pour un adaptateur Realtek qu'Auto ne reconnaît pas, comme un produit OEM |
-| **Custom** | Utilise `custom_fw.bin` et `custom_config.bin` du dossier du firmware |
+| **Custom** | Envoie `custom_fw.bin` et `custom_config.bin` du dossier du firmware à la place des fichiers propres à la puce. Uniquement pour les adaptateurs Realtek que reconnaît Auto |
 
 {: .warning }
 Ne choisissez pas une puce Realtek ni **Custom** pour un adaptateur non Realtek. L'adaptateur pourrait ne pas démarrer.

@@ -327,8 +327,11 @@ pub struct HostConfig {
     /// ("rtl8761bu_fw", "rtl8761bu_config")
     pub realtek_files: Option<(String, String)>,
     /// A Realtek firmware file loaded instead of the folder's (Realtek's
-    /// Windows driver's, Developer > Debug: issue #427)
+    /// Windows driver's, Developer > Debug: issue #427; custom_fw.bin)
     pub realtek_firmware_file: Option<PathBuf>,
+    /// A Realtek config file loaded instead of the folder's one of the
+    /// chip (custom_config.bin)
+    pub realtek_config_file: Option<PathBuf>,
     /// Run the Intel bootloader firmware download first
     pub intel_loader: bool,
     /// Run the MediaTek MT79xx firmware download first
@@ -428,6 +431,7 @@ impl HostConfig {
             realtek_pid: 0,
             realtek_files: None,
             realtek_firmware_file: None,
+            realtek_config_file: None,
             intel_loader: false,
             mediatek_loader: false,
             qualcomm_loader: false,
@@ -908,6 +912,7 @@ impl BtHost {
                         realtek_pid,
                         realtek_files,
                         realtek_firmware_file,
+                        realtek_config_file,
                         intel_loader,
                         mediatek_loader,
                         qualcomm_loader,
@@ -1003,6 +1008,7 @@ impl BtHost {
                             realtek_pid: if virtual_controller { 0 } else { realtek_pid },
                             realtek_files,
                             realtek_firmware_file,
+                            realtek_config_file,
                             broadcom_ids,
                             broadcom_marks,
                             battery,
