@@ -69,6 +69,8 @@ BlueCaster が内蔵アダプターを使っている間は、Windows の Blueto
 | EDIFIER W820NB（デュアルゴールドラベル） | CSR8510 A10 | ✅ SBC · ❓ LDAC | LDAC の修正は未確認 | 1.0.16 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | ROSESELSA Ceramics Ultra | UGREEN Bluetooth 5.4 / 6.0 | ✅ LDAC · ⚠️ LHDC V5 · ✅ AAC · ✅ SBC | 最も安定していたのは LDAC。LHDC V5 はランダムに途切れることがある | 2.0.1 | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 | FiiO LC-BT2 | 不明 | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
+| beyerdynamic Free BYRD | 不明 | ✅ 再生可（コーデック不明） | BlueCaster ではノイズコントロール非対応 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| FiiO FW5 | 不明 | ✅ LDAC · ❌ LHDC V3 | ほかのコーデックもすべて動作。LDAC には FiiO のベータ版ファームウェアが必要。LHDC V3 はオープンソースのエンコーダーがないため非対応 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 
 ## まだ検証していないもの {#not-verified-yet}
 

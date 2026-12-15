@@ -69,6 +69,8 @@ BlueCaster 使用內建介面卡時，Windows 無法使用藍牙。Qualcomm 介�
 | EDIFIER W820NB（雙金標） | CSR8510 A10 | ✅ SBC · ❓ LDAC | LDAC 的修正尚未確認 | 1.0.16 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | ROSESELSA Ceramics Ultra | UGREEN 藍牙 5.4 / 6.0 | ✅ LDAC · ⚠️ LHDC V5 · ✅ AAC · ✅ SBC | LDAC 最穩定。LHDC V5 偶爾會斷音 | 2.0.1 | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 | FiiO LC-BT2 | 未提供 | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
+| beyerdynamic Free BYRD | 未提供 | ✅ 可正常播放（未提供編解碼器） | BlueCaster 不支援噪音控制 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| FiiO FW5 | 未提供 | ✅ LDAC · ❌ LHDC V3 | 其他編解碼器也都能正常使用。LDAC 需要 FiiO 的測試版韌體。由於沒有開放原始碼編碼器，不支援 LHDC V3 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 
 ## 尚未驗證
 
