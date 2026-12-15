@@ -987,6 +987,16 @@ fn patched_hfp(btstack: &Path) -> PathBuf {
 /// the start of such a command line on are kept and parsed once OK or ERROR
 /// for the previous command has been sent. A line that started before (or
 /// more than the buffer holds) gets the ERROR as before.
+///
+/// Also an audio connection requested while another HCI command is pending
+/// (issue #944). Once the codec is agreed, the AG goes straight to Setup
+/// Synchronous Connection. If the controller can't accept a command, the AG
+/// skips the setup, and nothing runs the AG again to retry it. On a
+/// controller with one command slot (CSR), the Write Link Policy Settings
+/// sent when A2DP suspends took that slot. As a result, no audio connection
+/// after the first ever opened (10 s timeout, then "the headphones did not
+/// open their microphone"). The AG now waits for the next Command Complete,
+/// as it already does for its vendor commands.
 fn patched_hfp_ag(btstack: &Path) -> PathBuf {
     const FILE: &str = "hfp_ag.c";
     // LF patterns: a checkout with core.autocrlf (CI) has CRLF
@@ -1079,6 +1089,23 @@ static void hfp_ag_run_for_context(hfp_connection_t *hfp_connection){
         FILE,
         "hfp_connection = get_hfp_connection_context_for_rfcomm_cid(rfcomm_cid);\n                btstack_assert(hfp_connection != NULL);\n",
         "hfp_connection = get_hfp_connection_context_for_rfcomm_cid(rfcomm_cid);\n                if (hfp_connection == NULL) return;\n",
+    );
+    // Audio connection with the controller busy (issue #944): run again on
+    // the next Command Complete instead of never
+    replace_once(
+        &mut source,
+        FILE,
+        "    if (hci_can_send_command_packet_now() == false) return 0;\n    if (hfp_connection->establish_audio_connection){\n",
+        r#"    if (hci_can_send_command_packet_now() == false){
+        /* BlueCaster: patched by btstack-sys build.rs (patched_hfp_ag) */
+        if (hfp_connection->establish_audio_connection){
+            log_info("HFP AG: audio connection waits for the controller to take a command");
+            hfp_set_ag_hci_command_pending();
+        }
+        return 0;
+    }
+    if (hfp_connection->establish_audio_connection){
+"#,
     );
     let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
     std::fs::write(&path, source).unwrap();

@@ -102,6 +102,11 @@ mSBC / LC3-SWB as frames encoded by BlueCaster's codecs, voice_frames.py):
 cvsd-roundtrip: headset mode on 3 s after streaming starts and off at 6 s
 (--headset-mic-toggle 3,6); also A2DP media after the voice link closed and
 the test tone in the last second the sink decoded.
+msbc-reopen: headset mode on and off twice (--headset-mic-toggle 3,6,9,12),
+the emulated adapter answering Write Link Policy Settings 50 ms late (sent as
+A2DP suspends): the second mSBC link comes too, the codec already agreed on
+the first one (issue #944); also cvsd-roundtrip's A2DP checks after the last
+voice link.
 cvsd-auto: --headset-mic auto; a WAV output counts as recorded from, so the
 checks are cvsd's, plus Auto's "an application records" in the log.
 lc3swb-msbc / lc3swb-cvsd: the hands-free unit offers LC3-SWB, BlueCaster is
@@ -2965,6 +2970,7 @@ VOICE_CASES = {
     'msbc': ('mSBC', 8000 / 60),
     'lc3swb': ('LC3-SWB', 8000 / 60),
     'cvsd-roundtrip': ('CVSD', 16000 / 60),
+    'msbc-reopen': ('mSBC', 8000 / 60),
     'cvsd-auto': ('CVSD', 16000 / 60),
     'lc3swb-msbc': ('mSBC', 8000 / 60),
     'lc3swb-cvsd': ('CVSD', 16000 / 60),
@@ -2995,6 +3001,10 @@ VOICE_CHOSEN = {'lc3swb-msbc': ('msbc', 'msbc'), 'lc3swb-cvsd': ('cvsd', 'cvsd')
 MIC_TONE = (1500.0, 8000 / 32768)
 # cvsd-roundtrip: headset mode on / off at these seconds of the stream
 ROUNDTRIP_TOGGLE = (3, 6)
+# msbc-reopen: headset mode on / off twice; the second link opens without
+# codec negotiation (issue #944)
+REOPEN_TOGGLE = (3, 6, 9, 12)
+REOPEN_LINK_POLICY_DELAY = 0.05
 
 
 def pklg_records(path):
@@ -3073,17 +3083,18 @@ def run_voice_case(args, case, port):
     """bluecaster-core --headset-mic against emu_sink.py --hfp <codec>"""
     codec, rate = VOICE_CASES[case]
     hf_case = case.split('-')[0]
-    roundtrip = case.endswith('-roundtrip')
+    reopen = case.endswith('-reopen')
+    roundtrip = case.endswith('-roundtrip') or reopen
     out = os.path.join(args.out, 'voice-' + case)
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     failures = []
-    duration = max(args.duration, 10 if roundtrip or case in VOICE_AGENT_KILL else 6)
+    duration = max(args.duration, 15 if reopen else 10 if roundtrip or case in VOICE_AGENT_KILL else 6)
     port = free_port(port)
     src_capture, sink_capture = os.path.join(out, 'bluecaster.pklg'), os.path.join(out, 'sink.pklg')
     mic_wav = os.path.join(out, 'mic.wav')
     auto = case.endswith('-auto')
-    headset = (['--headset-mic-toggle', ','.join(map(str, ROUNDTRIP_TOGGLE))] if roundtrip
+    headset = (['--headset-mic-toggle', ','.join(map(str, REOPEN_TOGGLE if reopen else ROUNDTRIP_TOGGLE))] if roundtrip
                else ['--headset-mic', 'auto'] if auto else ['--headset-mic'])
     # The codec the link negotiates (hfp_audio.py's name), the one chosen
     chosen, negotiated = VOICE_CHOSEN.get(case, (None, hf_case))
@@ -3101,7 +3112,10 @@ def run_voice_case(args, case, port):
     source, sender, sender_detail = ['--test-tone'], None, []
     if pc_link:
         sender, source = start_pc_link_sender(args, out, port, agent=agent)
-    sink = start_sink(port, sink_capture, os.path.join(out, 'sink.log'), extra=['--hfp', hf_case])
+    sink_extra = ['--hfp', hf_case]
+    if reopen:
+        sink_extra += ['--link-policy-delay', str(REOPEN_LINK_POLICY_DELAY)]
+    sink = start_sink(port, sink_capture, os.path.join(out, 'sink.log'), extra=sink_extra)
     try:
         env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'), BLUECASTER_LOG='debug')
         if agent or pc_link:
@@ -3175,6 +3189,11 @@ def run_voice_case(args, case, port):
         failures.append(f"bluecaster.log: the microphone's gain of {gain} dB never applied")
     if auto and 'voice: auto: an application records' not in bc_log:
         failures.append('bluecaster.log: Auto never saw the WAV output as recorded from')
+    if reopen:
+        links = len(re.findall(r'HFP: audio connection established', bc_log))
+        detail.append(f'{links} voice link(s)')
+        if links < 2:
+            failures.append(f'bluecaster.log: {links} audio connection(s), not 2 (the second never came)')
     if roundtrip:
         failures += roundtrip_checks(args, out, sink_capture, bc_log, detail)
     if agent:
