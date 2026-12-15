@@ -66,6 +66,7 @@ pub struct Flyout {
     seen: Option<(StreamState, String)>,
     /// While an Auracast broadcast runs: its receivers (auracast.receivers)
     receivers: Vec<ipc::AuracastReceiverStatus>,
+    rx_list: Entity<crate::ui::receivers::ReceiverList>,
     _poll: gpui_kit::Task<()>,
 }
 
@@ -146,6 +147,7 @@ impl Flyout {
             req_error: None,
             seen,
             receivers: Vec::new(),
+            rx_list: cx.new(|_| crate::ui::receivers::ReceiverList::new("fly-rx", true)),
             _poll: poll,
         }
     }
@@ -460,10 +462,9 @@ impl Render for Flyout {
                 body.push(self.actions(cx).into_any_element());
                 // A broadcast's receivers: what each does, its channels, Reconnect
                 if !self.receivers.is_empty() && broadcasting(self.core.read(cx)) {
-                    body.push(
-                        crate::ui::receivers::receiver_rows(&self.receivers, true, true, "fly-rx", cx)
-                            .into_any_element(),
-                    );
+                    let rows = self.receivers.iter().map(|r| crate::ui::receivers::RxRow::live(r, None)).collect();
+                    self.rx_list.update(cx, |l, cx| l.set(rows, true, cx));
+                    body.push(self.rx_list.clone().into_any_element());
                 }
             } else {
                 body.push(ui::muted(t("profile.empty"), cx).into_any_element());

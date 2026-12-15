@@ -28,6 +28,7 @@ use crate::app;
 use crate::core::Core;
 use crate::screens::auracast_mixer::AuracastMixer;
 use crate::theme::{self, ActivePalette as _};
+use crate::ui::receivers::{ReceiverList, RxRow};
 use crate::ui::stream::VolumeControl;
 use crate::ui::{self, ButtonKind, Choice, IconName, icon};
 
@@ -98,6 +99,9 @@ pub struct Auracast {
     /// broadcast's receivers do (auracast.receivers, read every second)
     candidates: Vec<AuracastReceiverCandidate>,
     live_receivers: Vec<AuracastReceiverStatus>,
+    /// The receivers chosen, or those of the broadcast running: state,
+    /// outputs, own volume, Reconnect
+    rx_list: Entity<ReceiverList>,
     _poll: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -184,6 +188,7 @@ impl Auracast {
             seen_source: None,
             candidates: Vec::new(),
             live_receivers: Vec::new(),
+            rx_list: cx.new(|_| ReceiverList::new("auracast-rx", false)),
             _poll: poll,
             _subs: subs,
         };
@@ -550,6 +555,26 @@ impl Render for Auracast {
         };
         let live = s.live(&st);
         let locked = s.locked(&st);
+        // The receivers: those of the broadcast running, else those chosen
+        // (their volume settable ahead)
+        let kept = |a: &str| self.candidates.iter().find(|x| x.address.eq_ignore_ascii_case(a)).and_then(|x| x.volume);
+        let rows: Vec<RxRow> = if live && !self.live_receivers.is_empty() {
+            self.live_receivers.iter().map(|r| RxRow::live(r, kept(&r.address))).collect()
+        } else {
+            c.slots()
+                .iter()
+                .filter_map(|slot| {
+                    c.receiver_of(slot).map(|pick| RxRow {
+                        address: pick.address.clone(),
+                        name: pick.name.clone(),
+                        channels: slot.channels.iter().map(|x| (*x).to_owned()).collect(),
+                        status: None,
+                        volume: kept(&pick.address),
+                    })
+                })
+                .collect()
+        };
+        self.rx_list.update(cx, |l, cx| l.set(rows, live, cx));
         let (name_error, code_error) = (c.name_error(), c.code_error());
         let session = self.session.downgrade();
         let set = move |patch: Box<dyn FnOnce(&mut Choices)>, cx: &mut App| {
@@ -801,7 +826,7 @@ impl Render for Auracast {
             )
             .children(status);
 
-        let receivers = self.receivers_section(&c, locked, &snap.settings.dev_debug, live, &set, cx);
+        let receivers = self.receivers_section(&c, locked, &snap.settings.dev_debug, &set, cx);
 
         let mixer = c.mixed().then(|| {
             let bigs = c.bigs();
@@ -904,7 +929,6 @@ impl Auracast {
         c: &Choices,
         locked: bool,
         debug: &ipc::DevDebug,
-        live: bool,
         set: &std::rc::Rc<impl Fn(Box<dyn FnOnce(&mut Choices)>, &mut App) + 'static>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1014,14 +1038,8 @@ impl Auracast {
             },
             cx,
         ));
-        if !self.live_receivers.is_empty() {
-            section = section.child(crate::ui::receivers::receiver_rows(
-                &self.live_receivers,
-                live,
-                false,
-                "auracast-rx",
-                cx,
-            ));
+        if !self.rx_list.read(cx).is_empty() {
+            section = section.child(self.rx_list.clone());
         }
         section.into_any_element()
     }

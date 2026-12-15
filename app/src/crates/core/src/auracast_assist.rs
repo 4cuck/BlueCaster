@@ -118,6 +118,8 @@ const LATE_RETRY_EVERY: Duration = Duration::from_secs(20);
 /// With [`Job::check`] and [`Job::leave`]: how often a receiver whose link
 /// was closed is connected to see that it still plays
 const CHECK_EVERY: Duration = Duration::from_secs(60);
+/// Reconnect asked again within this long after the last is left alone
+const KICK_AGAIN: Duration = Duration::from_secs(5);
 /// Connected again to a receiver whose link was closed: closed again after
 /// this long if it does not play (looked at again later)
 const REJOIN_FOR: Duration = Duration::from_secs(30);
@@ -568,6 +570,8 @@ struct Link {
     kept: Vec<(u16, Vec<u8>)>,
     /// Its Volume Control Service: Volume State and Volume Control Point
     vcs: Option<(u16, u16)>,
+    /// Notifications of its Volume State: its own buttons change it
+    volume_watch: Option<mpsc::Receiver<Vec<u8>>>,
 }
 
 /// The receiver's own volume read through `vcs` (shown with its state)
@@ -605,7 +609,9 @@ fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: 
             let counter = read_volume(host, i, link.id, vcs).map_or(s.change_counter, |n| n.change_counter);
             let _ = host.le_write(link.id, vcs.1, cp_simple(OP_UNMUTE, counter).to_vec());
         }
-        read_volume(host, i, link.id, vcs);
+        // No read back: each GATT operation takes a connection event beside
+        // the BIG; the Volume State notification tells the new volume
+        update(i, |r| r.volume = Some(setting));
         return;
     }
     out(&format!("Assistant {who}: volume not set (the change counter kept moving)"));
@@ -735,7 +741,8 @@ fn connect(
         let of = |uuid: u16| s.chars.iter().find(|c| c.uuid16 == uuid).map(|c| c.value_handle);
         Some((of(le_audio::vcp_scale::UUID_VOLUME_STATE)?, of(le_audio::vcp_scale::UUID_VOLUME_CONTROL_POINT)?))
     });
-    let link = Link { id, cp, watches, kept, vcs };
+    let volume_watch = vcs.and_then(|(state, _)| host.le_watch(id, state).ok());
+    let link = Link { id, cp, watches, kept, vcs, volume_watch };
     link.show_changes(who, out);
     out(&format!("Assistant {who}: ready"));
     set_phase(i, Phase::Ready, "");
@@ -985,10 +992,18 @@ fn assist(
     let mut readd_now = false;
     // A volume asked while its link was closed: connected to for it
     let mut volume_look = false;
+    // The last Reconnect acted on: another within KICK_AGAIN is left (each
+    // one takes the source off and on again: silence on that speaker)
+    let mut last_kick: Option<Instant> = None;
     while !stopped() {
         let mut idle = true;
-        let kicked = take_kick(i);
+        let mut kicked = take_kick(i);
+        if kicked && last_kick.is_some_and(|t| t.elapsed() < KICK_AGAIN) {
+            out(&format!("Assistant {who}: asked to reach it again too soon after the last; left"));
+            kicked = false;
+        }
         if kicked {
+            last_kick = Some(Instant::now());
             out(&format!("Assistant {who}: asked to reach it again"));
             if !left {
                 if host.le_connected(id) {
@@ -1031,6 +1046,14 @@ fn assist(
                 }
             }
             continue;
+        }
+        // Its volume changed on the speaker (or by a write): shown as it is
+        if let Some(rx) = &link.volume_watch {
+            while let Ok(v) = rx.try_recv() {
+                if let Some(s) = VolumeState::parse(&v) {
+                    update(i, |r| r.volume = Some(s.setting));
+                }
+            }
         }
         let mut got = std::mem::take(&mut read);
         for (h, rx) in &link.watches {

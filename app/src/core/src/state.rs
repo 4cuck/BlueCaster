@@ -2234,9 +2234,16 @@ fn volume_setting(percent: u8) -> u8 {
     ((u32::from(percent.min(100)) * 255 + 50) / 100) as u8
 }
 
-/// auracast.receivers; `candidates` as read from the saved devices
-fn auracast_receivers(candidates: Vec<ipc::AuracastReceiverCandidate>) -> ipc::AuracastReceivers {
+/// auracast.receivers; `candidates` as read from the saved devices, each
+/// with its own volume as `saved` keeps it (VCP Volume_Setting by address)
+fn auracast_receivers(
+    mut candidates: Vec<ipc::AuracastReceiverCandidate>,
+    saved: &std::collections::BTreeMap<String, u8>,
+) -> ipc::AuracastReceivers {
     use bluecaster_core::auracast_assist as assist;
+    for c in &mut candidates {
+        c.volume = saved.get(&c.address.to_ascii_uppercase()).copied().map(volume_percent);
+    }
     ipc::AuracastReceivers {
         candidates,
         live: assist::receivers()
@@ -4714,7 +4721,7 @@ impl CoreState {
         }
         let list: Vec<_> = bluecaster_core::auracast_assist::candidates(&self.config_dir())
             .into_iter()
-            .map(|c| ipc::AuracastReceiverCandidate { address: c.address, name: c.name, bass: c.bass })
+            .map(|c| ipc::AuracastReceiverCandidate { address: c.address, name: c.name, bass: c.bass, volume: None })
             .collect();
         *kept = Some((Instant::now(), list.clone()));
         list
@@ -6286,7 +6293,21 @@ impl CoreState {
             Method::MeasureMicPutBack => self.measure_mic_put_back(None),
             Method::AuracastReceivers => {
                 self.developer_only()?;
-                Ok(json(&auracast_receivers(self.receiver_candidates())))
+                use bluecaster_core::auracast_assist as assist;
+                let config = self.config_dir();
+                let mut saved = assist::saved_volumes(&config);
+                // A volume changed on the speaker itself is kept as its own
+                for r in assist::receivers() {
+                    if let Some(v) = r.volume
+                        && saved.get(&r.address).copied() != Some(v)
+                    {
+                        if let Err(e) = assist::save_volume(&config, &r.address, v) {
+                            tracing::warn!("Auracast: a receiver's volume not saved ({e})");
+                        }
+                        saved.insert(r.address.clone(), v);
+                    }
+                }
+                Ok(json(&auracast_receivers(self.receiver_candidates(), &saved)))
             }
             Method::AuracastMixGet { channels, rear, sub } => {
                 self.developer_only()?;

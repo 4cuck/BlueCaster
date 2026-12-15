@@ -1430,6 +1430,11 @@ pub struct AuracastReceiverCandidate {
     /// It has BASS (a connection found it), not (found none), or None:
     /// not known yet (never connected)
     pub bass: Option<bool>,
+    /// Its own volume (0-100 %) kept for its broadcasts
+    /// (auracast.set_receiver_volume, or as it was last read from it);
+    /// absent: none kept
+    #[serde(default)]
+    pub volume: Option<u8>,
 }
 
 /// A receiver of the broadcast running (or of the last one) and what it
