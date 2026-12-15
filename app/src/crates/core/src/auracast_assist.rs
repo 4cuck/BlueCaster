@@ -29,6 +29,7 @@ use bt_host::{BtHost, LeDeviceId};
 use le_audio::bass;
 use le_audio::broadcast::{BroadcastGroup, BroadcastLayout};
 use le_audio::plan::ChannelSource;
+use le_audio::vcp_scale::VolumeState;
 
 /// How long a receiver is looked for
 const FIND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -53,6 +54,12 @@ pub struct Job {
     pub broadcast: usize,
     /// BIS indexes (1-based) in that broadcast's BIG; empty: the receiver picks
     pub bis: Vec<u8>,
+    /// The outputs it plays, as the API names them ("FL", "RR"; empty: not
+    /// named), each one's BIS in `bis` order
+    pub channels: Vec<String>,
+    /// Its own volume (VCP Volume_Setting 0-255), set each time it is
+    /// connected; None: left as it is
+    pub volume: Option<u8>,
     pub code: Option<String>,
     /// Close the link once the receiver plays (it keeps the broadcast; the
     /// source is not taken off at the stop): no LE connection beside the
@@ -215,6 +222,8 @@ pub fn job_for(
         code,
         leave: false,
         check: false,
+        channels: channels.iter().map(|c| c.trim().to_ascii_uppercase()).collect(),
+        volume: None,
     })
 }
 
@@ -266,6 +275,11 @@ pub struct Receiver {
     pub name: String,
     /// The BIS asked for (1-based, in its broadcast)
     pub asked: Vec<u8>,
+    /// The outputs it plays ([`Job::channels`])
+    pub channels: Vec<String>,
+    /// Its own volume (VCP Volume_Setting 0-255) as last read or set; None:
+    /// not known (no Volume Control Service, or not connected yet)
+    pub volume: Option<u8>,
     pub phase: Phase,
     /// The BIS it reports synchronized to
     pub bis: Vec<u8>,
@@ -306,6 +320,77 @@ pub fn reconnect(address: &str) -> bool {
         kicks.1.push(index);
     }
     true
+}
+
+/// The volume each receiver of a start is to have (VCP Volume_Setting) and
+/// whether it changed since its assistant last looked ([`set_volume`])
+static VOLUMES: Mutex<(u64, Vec<WantedVolume>)> = Mutex::new((0, Vec::new()));
+
+/// A receiver's volume to set (None: as it is), and whether it changed
+/// since its assistant last looked
+type WantedVolume = (Option<u8>, bool);
+
+/// Sets the own volume (VCP Volume_Setting 0-255) of the receiver at
+/// `address` of the running broadcast: written now if its link is up,
+/// else it is connected to for it; kept for each connection after. False:
+/// no such receiver.
+pub fn set_volume(address: &str, setting: u8) -> bool {
+    let (run, index) = {
+        let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = list.1.iter().position(|r| r.address.eq_ignore_ascii_case(address.trim())) else {
+            return false;
+        };
+        (list.0, index)
+    };
+    let mut v = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+    if v.0 != run {
+        return false;
+    }
+    if let Some(slot) = v.1.get_mut(index) {
+        *slot = (Some(setting), true);
+    }
+    true
+}
+
+/// The file of the receivers' own volumes ([`saved_volumes`])
+const VOLUMES_FILE: &str = "auracast_volumes.json";
+
+/// The own volume (VCP Volume_Setting 0-255) last set for each receiver,
+/// by its address: set again each time it is connected for a broadcast, so
+/// that the speakers keep their balance
+pub fn saved_volumes(config: &std::path::Path) -> std::collections::BTreeMap<String, u8> {
+    std::fs::read_to_string(config.join(VOLUMES_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Keeps `setting` as the own volume of the receiver at `address`
+pub fn save_volume(config: &std::path::Path, address: &str, setting: u8) -> std::io::Result<()> {
+    let mut all = saved_volumes(config);
+    all.insert(address.trim().to_ascii_uppercase(), setting);
+    let text = serde_json::to_string_pretty(&all).map_err(std::io::Error::other)?;
+    std::fs::write(config.join(VOLUMES_FILE), text)
+}
+
+/// The volume the receiver at `i` is to have
+fn wanted_volume(i: At) -> Option<u8> {
+    let v = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+    if v.0 != i.run { None } else { v.1.get(i.index).and_then(|s| s.0) }
+}
+
+/// A volume [`set_volume`] asked for the receiver at `i` since the last look
+fn take_volume(i: At) -> Option<u8> {
+    let mut v = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+    if v.0 != i.run {
+        return None;
+    }
+    let slot = v.1.get_mut(i.index)?;
+    if !slot.1 {
+        return None;
+    }
+    slot.1 = false;
+    slot.0
 }
 
 /// [`reconnect`] asked for the receiver at `i` (once)
@@ -389,12 +474,16 @@ impl Assistants {
                     address: j.address.clone(),
                     name: j.name.clone(),
                     asked: j.bis.clone(),
+                    channels: j.channels.clone(),
+                    volume: None,
                     phase: Phase::Waiting,
                     bis: Vec::new(),
                     detail: String::new(),
                     battery: None,
                 })
                 .collect();
+            *VOLUMES.lock().unwrap_or_else(|e| e.into_inner()) =
+                (list.0, jobs.iter().map(|j| (j.volume, false)).collect());
             list.0
         };
         if jobs.is_empty() {
@@ -477,6 +566,61 @@ struct Link {
     /// Connected again (`keep`): the receive states with that broadcast,
     /// as read
     kept: Vec<(u16, Vec<u8>)>,
+    /// Its Volume Control Service: Volume State and Volume Control Point
+    vcs: Option<(u16, u16)>,
+}
+
+/// The receiver's own volume read through `vcs` (shown with its state)
+fn read_volume(host: &BtHost, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Option<VolumeState> {
+    let s = host.le_read(id, vcs.0).ok().and_then(|v| VolumeState::parse(&v))?;
+    update(i, |r| r.volume = Some(s.setting));
+    Some(s)
+}
+
+/// Sets the receiver's own volume (and unmutes it above 0): Set Absolute
+/// Volume with the Change_Counter just read, once more after an Invalid
+/// Change Counter (it moved meanwhile)
+fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: &dyn Fn(&str)) {
+    use le_audio::vcp_scale::{ATT_ERROR_INVALID_CHANGE_COUNTER, OP_UNMUTE, cp_set_absolute_volume, cp_simple};
+    let Some(vcs) = link.vcs else {
+        out(&format!("Assistant {who}: no Volume Control Service; its volume stays"));
+        return;
+    };
+    for _ in 0..2 {
+        let Some(s) = read_volume(host, i, link.id, vcs) else { return };
+        if s.setting == setting && (!s.mute || setting == 0) {
+            return;
+        }
+        if s.setting != setting {
+            match host.le_write(link.id, vcs.1, cp_set_absolute_volume(s.change_counter, setting).to_vec()) {
+                Err(ATT_ERROR_INVALID_CHANGE_COUNTER) => continue,
+                Err(e) => {
+                    out(&format!("Assistant {who}: volume not set (0x{e:02X})"));
+                    return;
+                }
+                Ok(()) => out(&format!("Assistant {who}: volume {} -> {setting} of 255", s.setting)),
+            }
+        }
+        if s.mute && setting > 0 {
+            let counter = read_volume(host, i, link.id, vcs).map_or(s.change_counter, |n| n.change_counter);
+            let _ = host.le_write(link.id, vcs.1, cp_simple(OP_UNMUTE, counter).to_vec());
+        }
+        read_volume(host, i, link.id, vcs);
+        return;
+    }
+    out(&format!("Assistant {who}: volume not set (the change counter kept moving)"));
+}
+
+/// On each connection: the volume asked for, else the one it has, read
+fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str)) {
+    match wanted_volume(i) {
+        Some(v) => write_volume(host, i, link, v, who, out),
+        None => {
+            if let Some(vcs) = link.vcs {
+                read_volume(host, i, link.id, vcs);
+            }
+        }
+    }
 }
 
 /// A Broadcast Receive State told; the state when it has a source
@@ -587,7 +731,11 @@ fn connect(
             take_off(host, id, cp, old.source_id, old.subgroups.len(), who, out);
         }
     }
-    let link = Link { id, cp, watches, kept };
+    let vcs = services.iter().find(|s| s.uuid16 == le_audio::defs::UUID_SERVICE_VCS).and_then(|s| {
+        let of = |uuid: u16| s.chars.iter().find(|c| c.uuid16 == uuid).map(|c| c.value_handle);
+        Some((of(le_audio::vcp_scale::UUID_VOLUME_STATE)?, of(le_audio::vcp_scale::UUID_VOLUME_CONTROL_POINT)?))
+    });
+    let link = Link { id, cp, watches, kept, vcs };
     link.show_changes(who, out);
     out(&format!("Assistant {who}: ready"));
     set_phase(i, Phase::Ready, "");
@@ -787,6 +935,8 @@ fn assist(
         }
     };
     let (mut id, mut cp) = (link.id, link.cp);
+    // Its own volume before it plays
+    settle_volume(host, i, &link, who, out);
     link.show_changes(who, out);
     out(&format!(
         "Assistant {who}: Add Source \"{}\" (Broadcast_ID 0x{:06X}, SID {}, {} address, BIS_Sync {:08X?})",
@@ -833,6 +983,8 @@ fn assist(
     let mut rejoined: Option<Instant> = None;
     // [`reconnect`] asked while connected: the source is told again at once
     let mut readd_now = false;
+    // A volume asked while its link was closed: connected to for it
+    let mut volume_look = false;
     while !stopped() {
         let mut idle = true;
         let kicked = take_kick(i);
@@ -846,13 +998,23 @@ fn assist(
                 }
             }
         }
-        if left && (kicked || (job.check && last_look.elapsed() >= CHECK_EVERY)) {
+        if let Some(v) = take_volume(i) {
+            if !left && host.le_connected(id) {
+                write_volume(host, i, &link, v, who, out);
+            } else if left {
+                volume_look = true;
+            }
+            // A link down (not closed on purpose): set when connected again
+        }
+        if left && (kicked || volume_look || (job.check && last_look.elapsed() >= CHECK_EVERY)) {
             last_look = Instant::now();
+            volume_look = false;
             out(&format!("Assistant {who}: connecting again to see that it plays"));
             if let Some(mut l) = connect(host, i, who, stopped, turn, out, Some(g.broadcast_id)) {
                 read = std::mem::take(&mut l.kept);
                 (id, cp) = (l.id, l.cp);
                 link = l;
+                settle_volume(host, i, &link, who, out);
                 left = false;
                 rejoined = Some(Instant::now());
                 (down_checks, reconnect_at) = (0, None);
@@ -976,6 +1138,7 @@ fn assist(
                     read = std::mem::take(&mut l.kept);
                     (id, cp) = (l.id, l.cp);
                     link = l;
+                    settle_volume(host, i, &link, who, out);
                     (down_checks, reconnect_at) = (0, None);
                     (lost_since, resyncs, last_resync) = (None, 0, None);
                     // Slowed again once it plays

@@ -599,6 +599,59 @@ pub fn mono() -> bool {
     MONO.load(Ordering::Relaxed)
 }
 
+/// Speech played on one output in place of its audio: an Auracast
+/// receiver says the channel it plays ([`announce`])
+struct Announce {
+    source: ChannelSource,
+    samples: Arc<Vec<i16>>,
+    rate: u32,
+    /// The SDU set it started at (the first one encoded after it came)
+    started: Option<u64>,
+}
+
+static ANNOUNCES: Mutex<Vec<Announce>> = Mutex::new(Vec::new());
+/// Any [`ANNOUNCES`]: the encode thread looks at the list only then
+static ANNOUNCING: AtomicBool = AtomicBool::new(false);
+
+/// Plays `samples` (mono, `rate` Hz) once on the outputs of `source` of the
+/// stream that runs, in place of their audio; one asked again for the same
+/// output starts over
+pub fn announce(source: ChannelSource, samples: Vec<i16>, rate: u32) {
+    if samples.is_empty() || rate == 0 {
+        return;
+    }
+    let mut list = ANNOUNCES.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|a| a.source != source);
+    list.push(Announce { source, samples: Arc::new(samples), rate, started: None });
+    ANNOUNCING.store(true, Ordering::Release);
+}
+
+/// The speech of [`announce`] for `source` over `pcm` (one frame at
+/// `out_rate`) in SDU set `set`; false when none plays there
+fn overlay_announce(source: ChannelSource, set: u64, pcm: &mut [i16], out_rate: u32) -> bool {
+    if !ANNOUNCING.load(Ordering::Acquire) || out_rate == 0 {
+        return false;
+    }
+    // Never waits on the encode thread: a frame without it is fine
+    let Ok(mut list) = ANNOUNCES.try_lock() else { return false };
+    let Some(a) = list.iter_mut().find(|a| a.source == source) else { return false };
+    let start = *a.started.get_or_insert(set);
+    let n = pcm.len() as u64;
+    let step = f64::from(a.rate) / f64::from(out_rate);
+    let first = (set.saturating_sub(start) * n) as f64;
+    let mut played = false;
+    for (i, s) in pcm.iter_mut().enumerate() {
+        let at = ((first + i as f64) * step) as usize;
+        *s = a.samples.get(at).copied().unwrap_or(0);
+        played |= at < a.samples.len();
+    }
+    if !played {
+        list.retain(|x| x.source != source);
+        ANNOUNCING.store(!list.is_empty(), Ordering::Release);
+    }
+    played
+}
+
 /// What a channel shift delays: the left and the right channel (us)
 fn shift_delays(us: i32) -> [u32; 2] {
     [us.max(0).unsigned_abs(), us.min(0).unsigned_abs()]
@@ -735,7 +788,7 @@ impl FrameEncoder {
         let ns = self.layout.frame_samples;
         let alone = self.alone.load(Ordering::Relaxed);
         let channels = self.channels.get();
-        let Self { layout, encoders, rates, lanes, mono, pcm16, errors, .. } = self;
+        let Self { layout, encoders, rates, lanes, mono, pcm16, errors, sets, .. } = self;
         for ((slot, enc), rate) in layout.channels.iter().zip(encoders.iter_mut()).zip(rates.iter_mut()) {
             let [l, r, rl, rr] = &*lanes;
             let source = channels.source(slot.source, alone);
@@ -764,6 +817,7 @@ impl FrameEncoder {
                 Some(d) => d.process(&lane[..ns], pcm),
                 None => pcm.iter_mut().zip(lane).for_each(|(s, &x)| *s = to_i16(x)),
             }
+            overlay_announce(slot.source, *sets, pcm, slot.params.sample_rate);
             let octets = usize::from(slot.params.octets);
             let out = &mut set[slot.cis][slot.offset..slot.offset + octets];
             if let Err(e) = enc.encode(pcm, out) {
@@ -1427,6 +1481,24 @@ fn le_encode_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_announcement_plays_once_on_its_output_only() {
+        // 4 samples at 8 kHz onto 8-sample frames at 16 kHz: each twice
+        announce(ChannelSource::RearRight, vec![10, 20, 30, 40], 8000);
+        let mut other = [7i16; 8];
+        assert!(!overlay_announce(ChannelSource::Left, 100, &mut other, 16000));
+        assert_eq!(other, [7; 8]);
+        let mut pcm = [7i16; 8];
+        assert!(overlay_announce(ChannelSource::RearRight, 100, &mut pcm, 16000));
+        assert_eq!(pcm, [10, 10, 20, 20, 30, 30, 40, 40]);
+        // Past its end: silence, then gone (the output's audio again)
+        let mut pcm = [7i16; 8];
+        assert!(!overlay_announce(ChannelSource::RearRight, 101, &mut pcm, 16000));
+        let mut pcm = [7i16; 8];
+        assert!(!overlay_announce(ChannelSource::RearRight, 102, &mut pcm, 16000));
+        assert_eq!(pcm, [7; 8]);
+    }
     use le_audio::defs::{LOCATION_FRONT_LEFT, LOCATION_FRONT_RIGHT};
     use le_audio::plan::{ChannelPlan, CisPlan};
     use le_audio::presets::StreamPreset;

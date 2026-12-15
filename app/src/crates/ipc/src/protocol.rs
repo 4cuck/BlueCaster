@@ -1440,6 +1440,14 @@ pub struct AuracastReceiverStatus {
     pub name: String,
     /// The BIS asked for (1-based, in its broadcast)
     pub asked: Vec<u8>,
+    /// The outputs it plays ("FL", "FR", "RL", "RR", "C", "M", as
+    /// stream.start_broadcast's receivers name them)
+    #[serde(default)]
+    pub channels: Vec<String>,
+    /// Its own volume (0-100 %, its Volume Control Service) as last read
+    /// or set; absent: not known
+    #[serde(default)]
+    pub volume: Option<u8>,
     /// "waiting", "looking", "connecting", "ready", "added", "synced",
     /// "playing", "done", "not_found", "no_bass" or "failed"
     pub phase: String,
@@ -3684,6 +3692,20 @@ pub enum Method {
     /// one of them (auracast.receivers shows what it does next)
     #[serde(rename = "auracast.reconnect_receiver")]
     AuracastReconnectReceiver { address: String },
+    /// -> bool: the own volume (0-100 %, VCP) of the receiver at `address`:
+    /// kept for it and set each time it is connected for a broadcast; while
+    /// one runs it is set now (its link connected again for it if it was
+    /// closed). false: it is not a receiver of the running broadcast (the
+    /// volume is still kept for its next one)
+    #[serde(rename = "auracast.set_receiver_volume")]
+    AuracastSetReceiverVolume { address: String, volume: u8 },
+    /// -> bool: the running broadcast plays `pcm` (mono 16-bit samples,
+    /// little-endian, base64; `rate` Hz, at most 10 s) once on the output
+    /// `channel` ("FL", "RR", as a receiver's channels) in place of its
+    /// audio: the receiver of that output says it; false: no broadcast
+    /// streams. Error stream.bad_receiver for another channel.
+    #[serde(rename = "auracast.announce")]
+    AuracastAnnounce { channel: String, rate: u32, pcm: String },
     #[serde(rename = "auracast.set_quality")]
     AuracastSetQuality {
         quality: String,

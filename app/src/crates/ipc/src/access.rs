@@ -104,6 +104,8 @@ pub fn access(m: &Method) -> Access {
         | Method::AuracastSetSource { .. }
         | Method::AuracastSetQuality { .. }
         | Method::AuracastReconnectReceiver { .. }
+        | Method::AuracastSetReceiverVolume { .. }
+        | Method::AuracastAnnounce { .. }
         | Method::AuracastSetFollowVolume { .. }
         | Method::AuracastFollowVolume
         | Method::AuracastLastStart

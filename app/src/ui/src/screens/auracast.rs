@@ -8,8 +8,8 @@
 
 use std::time::Duration;
 
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, AsyncApp, AsyncWindowContext, Context, Entity, EntityId, Global, IntoElement,
@@ -21,7 +21,7 @@ use ui_model::t;
 use ui_model::view::auracast::{
     Arrangement, Channels, Choices, DeviceNames, Latency, MAX_BIGS, PairMode, Quality, ReceiverPick, SOURCE_SETTLE_MS,
     Session, SingleLayout, Source, SourceParams, arrangements, auracast_adapter_choices, followable, receiver_options,
-    receiver_status_text, settled_source, show_adapter, source_of_info, source_options, source_params,
+    settled_source, show_adapter, source_of_info, source_options, source_params,
 };
 
 use crate::app;
@@ -1015,33 +1015,13 @@ impl Auracast {
             cx,
         ));
         if !self.live_receivers.is_empty() {
-            let lines = self.live_receivers.iter().enumerate().map(|(ix, r)| {
-                let bad = matches!(r.phase.as_str(), "failed" | "not_found" | "no_bass");
-                let address = r.address.clone();
-                // Not while it is being reached already
-                let busy = matches!(r.phase.as_str(), "waiting" | "looking" | "connecting");
-                let again = ui::button(
-                    SharedString::from(format!("auracast-rx-again-{ix}")),
-                    t("ui.dev.auracast_rx_again"),
-                    ButtonKind::Subtle,
-                )
-                .small()
-                .disabled(!live || busy)
-                .tooltip(t("ui.dev.auracast_rx_again_hint"))
-                .on_click(move |_, _, cx| {
-                    let m = ipc::Method::AuracastReconnectReceiver { address: address.clone() };
-                    app::run(app::request::<bool>(m, cx), cx).detach();
-                });
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme::S2)
-                    .child(
-                        div().flex_1().min_w_0().when(bad, |d| d.text_color(p.bad_text)).child(receiver_status_text(r)),
-                    )
-                    .child(div().flex_none().child(again))
-            });
-            section = section.child(div().flex().flex_col().gap(theme::S1).text_size(theme::FS_SMALL).children(lines));
+            section = section.child(crate::ui::receivers::receiver_rows(
+                &self.live_receivers,
+                live,
+                false,
+                "auracast-rx",
+                cx,
+            ));
         }
         section.into_any_element()
     }

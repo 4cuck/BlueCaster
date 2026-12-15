@@ -28,6 +28,7 @@ pub mod mixer;
 pub mod paired_devices;
 pub mod pairing_dialog;
 pub mod quick_chips;
+pub mod receivers;
 pub mod signal_chain;
 pub mod stream;
 
