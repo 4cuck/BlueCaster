@@ -37,7 +37,7 @@ Vous avez essayé un autre matériel ? Dites-le-nous dans une [issue](https://gi
 | ASUS USB-BT600 | Realtek | 0B05:1D70 | Dongle USB | ✅ | LE Audio et Auracast (jusqu'à deux diffusions simultanées) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | ASUS USB-BT540 | Realtek | 0B05:1BEF | Dongle USB | ✅ | LE Audio, micro compris | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | Dongle « Realtek Bluetooth 6.0 » | Realtek RTL8761B | 0BDA:A760 | Dongle USB | ✅ | Pas encore détecté automatiquement. Pas de LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
-| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | Dongle USB | ✅ | Aucun fichier de firmware nécessaire | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | Dongle USB | ✅ | Aucun fichier de firmware nécessaire. LE Audio et Auracast (testé uniquement avec des diffusions publiques) | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | Dongle CSR8510 A10 | CSR8510 | 0A12:0001 | Dongle USB | ✅ | Aucun fichier de firmware nécessaire | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | Intégré | ✅ | AAC et LDAC. Firmware `ibt-0180-0041` ou `ibt-1040-0041`, issu de `intel/` dans linux-firmware (le journal indique lequel) | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261), [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | Intégré | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
@@ -72,6 +72,10 @@ Tant que BlueCaster utilise un adaptateur intégré, Windows n'a plus de Bluetoo
 | FiiO LC-BT2 | Non indiqué | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
 | beyerdynamic Free BYRD | Non indiqué | ✅ Fonctionne (codec non indiqué) | Pas de contrôle du bruit dans BlueCaster | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | FiiO FW5 | Non indiqué | ✅ LDAC · ❌ LHDC V3 | Tous les autres codecs fonctionnent aussi. LDAC nécessite le firmware bêta de FiiO. Pas de LHDC V3, faute d'encodeur open source | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| Moondrop Pudding | Edimax Bluetooth 5.4 Nano | ✅ LHDC | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio | Se connecte uniquement en LC3 LL | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Moondrop Pills (ZZZ edition) | Edimax Bluetooth 5.4 Nano | ⚠️ LE Audio | Activez LE Audio sur les écouteurs. Brèves coupures. Le LE Audio de ces écouteurs est instable en général | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 
 ## Pas encore vérifié
 
