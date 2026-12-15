@@ -344,16 +344,33 @@ impl TabsLook {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How far the summed one-row width is off, as on a display at a
+    /// fractional scale (the test platform measures text exactly)
+    static ONE_ROW_OFF: Cell<f32> = const { Cell::new(0.) };
+}
+
 /// What a [`WrapTabs`] measured in the frame before: its own width, and
 /// each tab's width on one row
 #[derive(Default)]
 struct TabsFit {
     width: Cell<Pixels>,
     items: RefCell<Vec<Pixels>>,
+    /// The one-row bar's scrolling: how far its tabs reach past its end
+    scroll: ScrollHandle,
+    /// The width the one-row bar needed when its tabs last did not fit, as
+    /// the bar itself laid them out. Kept while the tabs are wrapped, to
+    /// join them again only once they fit
+    overflow: Cell<Option<Pixels>>,
+    /// The tabs were wrapped in the frame before
+    wrapped: Cell<bool>,
 }
 
 impl TabsFit {
-    /// The width all tabs need on one row
+    /// The width all tabs need on one row, summed from each tab's width. At
+    /// a fractional display scale this can be a pixel or two off the bar's
+    /// own layout, so it only decides when the bar has not measured itself
     fn one_row(&self, look: TabsLook) -> Option<Pixels> {
         let items = self.items.borrow();
         if items.is_empty() || items.iter().any(|w| *w <= px(0.)) {
@@ -361,7 +378,11 @@ impl TabsFit {
         }
         let (pad, gap) = look.spacing();
         let sum: f32 = items.iter().map(|w| f32::from(*w)).sum();
-        Some(px(sum + 2. * pad + gap * (items.len() as f32 - 1.)))
+        #[cfg(not(test))]
+        let off = 0.;
+        #[cfg(test)]
+        let off = ONE_ROW_OFF.get();
+        Some(px(sum + 2. * pad + gap * (items.len() as f32 - 1.) + off))
     }
 
     fn widest(&self) -> Pixels {
@@ -422,7 +443,10 @@ impl RenderOnce for WrapTabs {
         let fit: Rc<TabsFit> =
             window.use_keyed_state(format!("{}-fit", self.id), cx, |_, _| Rc::new(TabsFit::default())).read(cx).clone();
         let n = self.items.len();
-        fit.items.borrow_mut().resize(n, px(0.));
+        if fit.items.borrow().len() != n {
+            fit.items.borrow_mut().resize(n, px(0.));
+            fit.overflow.set(None);
+        }
         // A refresh asked for while drawing is lost: draw the view again next frame
         let view = window.current_view();
         let redraw = move |window: &mut Window| window.on_next_frame(move |_, cx| cx.notify(view));
@@ -458,22 +482,43 @@ impl RenderOnce for WrapTabs {
                         let mut items = fit.items.borrow_mut();
                         if items.get(ix).is_some_and(|w| (*w - bounds.size.width).abs() > px(0.5)) {
                             items[ix] = bounds.size.width;
+                            // Other tabs (language, display scale): what the bar measured is out of date
+                            fit.overflow.set(None);
                             redraw(window);
                         }
                     })
             }));
+        // On one row the tabs wrap once the bar's own layout runs past its end.
+        // Wrapped, they join again once one row fits: as the bar measured
+        // when it ran past, or else as summed. One row, the bar is only as
+        // wide as its tabs, so a sum a pixel over that would wrap and join
+        // them again every frame
+        let width = fit.width.get();
+        let row = if fit.wrapped.get() { fit.overflow.get().or_else(|| fit.one_row(look)) } else { fit.overflow.get() };
+        let wrap = n > 1 && width > px(0.) && row.is_some_and(|row| width + px(0.5) < row);
+        fit.wrapped.set(wrap);
         let record_width = {
             let fit = fit.clone();
             move |bounds: gpui_kit::Bounds<Pixels>, window: &mut Window, _: &mut App| {
-                if (fit.width.get() - bounds.size.width).abs() > px(0.5) {
-                    fit.width.set(bounds.size.width);
+                let now = bounds.size.width;
+                if !wrap {
+                    let past = fit.scroll.max_offset().x;
+                    let overflow = (past > px(0.5)).then(|| now + past);
+                    let changed = match (fit.overflow.get(), overflow) {
+                        (Some(was), Some(is)) => (was - is).abs() > px(0.5),
+                        (was, is) => was.is_some() != is.is_some(),
+                    };
+                    fit.overflow.set(overflow);
+                    if changed {
+                        redraw(window);
+                    }
+                }
+                if (fit.width.get() - now).abs() > px(0.5) {
+                    fit.width.set(now);
                     redraw(window);
                 }
             }
         };
-
-        let width = fit.width.get();
-        let wrap = n > 1 && width > px(0.) && fit.one_row(look).is_some_and(|row| width + px(1.) < row);
         let on_click = self.on_click.clone();
         let base = div().relative().min_w_0().max_w_full();
 
@@ -488,6 +533,7 @@ impl RenderOnce for WrapTabs {
                 .min_w_0()
                 .max_w_full()
                 .when(look == TabsLook::Underline, |b| b.flex_1())
+                .track_scroll(&fit.scroll)
                 .selected_index(self.selected)
                 .children(self.items.into_iter().map(|(label, i, disabled)| {
                     let tab = Tab::new().label(label).disabled(disabled);
