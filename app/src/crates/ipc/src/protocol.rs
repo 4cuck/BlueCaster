@@ -2007,6 +2007,12 @@ pub struct DevDebug {
     /// Auracast BIG: interleaved BIS packing (the BIS take turns instead
     /// of one after the other)
     pub auracast_big_interleaved: bool,
+    /// Auracast: a BIG that sends slowly while LE links are up beside it
+    /// is not set up again
+    pub auracast_keep_big_with_links: bool,
+    /// Auracast assistant: receivers not reached, not playing or with a
+    /// closed link are looked at again while the broadcast runs
+    pub auracast_check_receivers: bool,
     /// LE Audio jitter buffer: frames over the prefill base at the
     /// start (0..=7); None: the default (3)
     #[ts(optional = nullable)]
@@ -3671,6 +3677,13 @@ pub enum Method {
     /// again with the new configuration (receivers synchronized to it pick
     /// the new BIG up); false: none streams. Errors stream.bad_quality,
     /// stream.bad_latency.
+    /// -> bool: the assistant of the receiver at `address` (one of the
+    /// running broadcast's receivers) reaches it again now, without a stop:
+    /// looked for if it was not reached, connected to if its link was
+    /// closed, told the source again if it does not play; false: it is not
+    /// one of them (auracast.receivers shows what it does next)
+    #[serde(rename = "auracast.reconnect_receiver")]
+    AuracastReconnectReceiver { address: String },
     #[serde(rename = "auracast.set_quality")]
     AuracastSetQuality {
         quality: String,

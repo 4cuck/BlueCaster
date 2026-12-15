@@ -709,6 +709,8 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             le_rtn_p_to_c: s.dev_debug.le_rtn_p_to_c,
             le_interleaved: s.dev_debug.le_interleaved,
             auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
+            auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
+            auracast_check_receivers: s.dev_debug.auracast_check_receivers,
             le_buffer_margin: s.dev_debug.le_buffer_margin,
             le_buffer_trim: s.dev_debug.le_buffer_trim,
             le_send_lead: s.dev_debug.le_send_lead,
@@ -812,6 +814,8 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.le_rtn_p_to_c = b.le_rtn_p_to_c;
     d.le_interleaved = b.le_interleaved;
     d.auracast_big_interleaved = b.auracast_big_interleaved;
+    d.auracast_keep_big_with_links = b.auracast_keep_big_with_links;
+    d.auracast_check_receivers = b.auracast_check_receivers;
     d.le_buffer_margin = b.le_buffer_margin;
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
@@ -1003,6 +1007,8 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         le_rtn_p_to_c: s.dev_debug.le_rtn_p_to_c.map(|r| r.min(15)),
         le_interleaved: s.dev_debug.le_interleaved,
         auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
+        auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
+        auracast_check_receivers: s.dev_debug.auracast_check_receivers,
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_buffer_trim: s.dev_debug.le_buffer_trim,
         le_send_lead: s.dev_debug.le_send_lead.min(bt_host::SEND_LEAD_MAX),
@@ -4661,7 +4667,11 @@ impl CoreState {
         self.developer_only()?;
         let settings = self.service.settings();
         let mut req = broadcast_request(b, settings.legacy_max_media_payload())?;
-        let jobs = assistant_jobs(b, &req)?;
+        let check = settings.dev_debug.auracast_check_receivers;
+        let jobs: Vec<_> = assistant_jobs(b, &req)?
+            .into_iter()
+            .map(|j| bluecaster_core::auracast_assist::Job { check, ..j })
+            .collect();
         req.source = settings.received_source(req.source);
         req.mute_output = settings.mutes_output();
         if let Some(level) = b.volume {
@@ -6062,6 +6072,15 @@ impl CoreState {
                     });
                 }
                 Ok(Value::Bool(taken))
+            }
+            Method::AuracastReconnectReceiver { address } => {
+                self.developer_only()?;
+                let asked = bluecaster_core::auracast_assist::reconnect(&address);
+                tracing::info!(
+                    "IPC: auracast.reconnect_receiver: {}",
+                    if asked { "asked" } else { "not a receiver of the broadcast" }
+                );
+                Ok(Value::Bool(asked))
             }
             Method::AuracastSetQuality { quality, rear_quality, latency } => {
                 self.developer_only()?;

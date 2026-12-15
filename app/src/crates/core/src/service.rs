@@ -2611,6 +2611,7 @@ fn apply_dev_overrides(settings: &Settings) {
     bt_host::set_realign_off(debug.le_realign_off);
     // Auracast, read when a BIG is created (also when set up again)
     bt_host::set_big_interleaved(debug.auracast_big_interleaved);
+    bt_host::set_keep_big_with_links(debug.auracast_keep_big_with_links);
     // Developer > Debug like the switch above: on outside developer mode
     bt_host::set_fast_realign(!settings.debug_mode || settings.le_fast_realign);
     bt_host::set_mic_game_any_chip(debug.le_mic_game_any_chip);

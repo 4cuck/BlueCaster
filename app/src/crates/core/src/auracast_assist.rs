@@ -58,6 +58,13 @@ pub struct Job {
     /// source is not taken off at the stop): no LE connection beside the
     /// BIG while it runs
     pub leave: bool,
+    /// While the broadcast runs, look at the receiver again: one not
+    /// reached at the start is looked for again ([`LATE_RETRY_EVERY`]), one
+    /// whose link was closed ([`Job::leave`]) is connected to see that it
+    /// still plays ([`CHECK_EVERY`]), and one that keeps not playing is
+    /// told again past [`RESYNC_TRIES`] ([`RESYNC_LATER`]). Each look opens
+    /// an LE link beside the BIG for a few seconds.
+    pub check: bool,
 }
 
 /// With [`Job::leave`]: how long a receiver plays all the BIS it was asked
@@ -93,8 +100,20 @@ fn slow_link_off() -> bool {
 /// keeps the periodic advertising: told again after this long without BIS,
 /// and again as long after each try
 const RESYNC_AFTER: Duration = Duration::from_secs(3);
-/// Tries per loss (see [`Resync`]); then it is left as it is
+/// Tries per loss (see [`Resync`]); then it is left as it is, or with
+/// [`Job::check`] told again (Remove and Add Source) every [`RESYNC_LATER`]
 const RESYNC_TRIES: u32 = 3;
+/// With [`Job::check`]: after [`RESYNC_TRIES`], how long between the next tries
+const RESYNC_LATER: Duration = Duration::from_secs(30);
+/// With [`Job::check`]: a receiver not reached at the start is looked for
+/// again after this long, and again as long after each miss
+const LATE_RETRY_EVERY: Duration = Duration::from_secs(20);
+/// With [`Job::check`] and [`Job::leave`]: how often a receiver whose link
+/// was closed is connected to see that it still plays
+const CHECK_EVERY: Duration = Duration::from_secs(60);
+/// Connected again to a receiver whose link was closed: closed again after
+/// this long if it does not play (looked at again later)
+const REJOIN_FOR: Duration = Duration::from_secs(30);
 
 /// How often a receiver's link is checked while the broadcast runs; down at
 /// two checks in a row, it is connected again
@@ -122,8 +141,12 @@ enum Resync {
 
 /// The try due for a receiver without BIS for `lost_for`, `tries` made for
 /// this loss, the last `since_try` ago; None: nothing (yet)
-fn resync_due(lost_for: Duration, tries: u32, since_try: Option<Duration>) -> Option<Resync> {
-    if lost_for < RESYNC_AFTER || tries >= RESYNC_TRIES || since_try.is_some_and(|t| t < RESYNC_AFTER) {
+/// (`more`: [`Job::check`], past [`RESYNC_TRIES`] every [`RESYNC_LATER`])
+fn resync_due(lost_for: Duration, tries: u32, since_try: Option<Duration>, more: bool) -> Option<Resync> {
+    if tries >= RESYNC_TRIES {
+        return (more && since_try.is_none_or(|t| t >= RESYNC_LATER)).then_some(Resync::ReAdd);
+    }
+    if lost_for < RESYNC_AFTER || since_try.is_some_and(|t| t < RESYNC_AFTER) {
         return None;
     }
     Some(match tries {
@@ -184,7 +207,15 @@ pub fn job_for(
     }
     let Some(broadcast) = broadcast else { return Err("no channel".into()) };
     bis.sort_unstable();
-    Ok(Job { address: address.trim().to_ascii_uppercase(), name: name.to_string(), broadcast, bis, code, leave: false })
+    Ok(Job {
+        address: address.trim().to_ascii_uppercase(),
+        name: name.to_string(),
+        broadcast,
+        bis,
+        code,
+        leave: false,
+        check: false,
+    })
 }
 
 /// What a receiver does now
@@ -250,6 +281,43 @@ pub struct Receiver {
 /// for one that looks for its receiver), and their receivers are no longer
 /// these
 static RECEIVERS: Mutex<(u64, Vec<Receiver>)> = Mutex::new((0, Vec::new()));
+
+/// Receivers asked to be connected again ([`reconnect`]): the start they
+/// belong to and their indexes
+static KICKS: Mutex<(u64, Vec<usize>)> = Mutex::new((0, Vec::new()));
+
+/// Asks the assistant of the receiver at `address` (of the broadcast
+/// running) to reach it again now: looked for if it was not reached,
+/// connected to if its link was closed, and told the source again if it
+/// does not play. False: no such receiver.
+pub fn reconnect(address: &str) -> bool {
+    let (run, index) = {
+        let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = list.1.iter().position(|r| r.address.eq_ignore_ascii_case(address.trim())) else {
+            return false;
+        };
+        (list.0, index)
+    };
+    let mut kicks = KICKS.lock().unwrap_or_else(|e| e.into_inner());
+    if kicks.0 != run {
+        *kicks = (run, Vec::new());
+    }
+    if !kicks.1.contains(&index) {
+        kicks.1.push(index);
+    }
+    true
+}
+
+/// [`reconnect`] asked for the receiver at `i` (once)
+fn take_kick(i: At) -> bool {
+    let mut kicks = KICKS.lock().unwrap_or_else(|e| e.into_inner());
+    if kicks.0 != i.run {
+        return false;
+    }
+    let before = kicks.1.len();
+    kicks.1.retain(|&x| x != i.index);
+    kicks.1.len() != before
+}
 
 /// The receivers of the broadcast running (or of the last one)
 pub fn receivers() -> Vec<Receiver> {
@@ -644,6 +712,43 @@ fn plays_all_asked(asked: &[u8], synced: &[u8]) -> bool {
     !synced.is_empty() && asked.iter().all(|b| synced.contains(b))
 }
 
+/// The phase of the receiver at `i` now
+fn phase_of(i: At) -> Option<Phase> {
+    let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+    (list.0 == i.run).then(|| list.1.get(i.index).map(|r| r.phase)).flatten()
+}
+
+/// A receiver not reached with the others: looked for again while the
+/// broadcast runs, every [`LATE_RETRY_EVERY`] with [`Job::check`] (not one
+/// without BASS: it never will be) and at once when [`reconnect`] asks.
+/// None: the broadcast stopped first.
+fn connect_later(
+    host: &BtHost,
+    i: At,
+    job: &Job,
+    stopped: &dyn Fn() -> bool,
+    turn: &Mutex<()>,
+    out: &dyn Fn(&str),
+) -> Option<Link> {
+    let who = job.address.as_str();
+    let mut next = Instant::now() + LATE_RETRY_EVERY;
+    loop {
+        if stopped() || host.le_broadcast_groups().is_empty() || superseded(i.run) {
+            return None;
+        }
+        let kicked = take_kick(i);
+        let hopeless = matches!(phase_of(i), Some(Phase::NoBass));
+        if kicked || (job.check && !hopeless && Instant::now() >= next) {
+            out(&format!("Assistant {who}: looking for it again{}", if kicked { " (asked)" } else { "" }));
+            if let Some(l) = connect(host, i, who, stopped, turn, out, None) {
+                return Some(l);
+            }
+            next = Instant::now() + LATE_RETRY_EVERY;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// One receiver from connection to stop (see the module's description)
 fn assist(
     host: &BtHost,
@@ -655,10 +760,18 @@ fn assist(
     out: &dyn Fn(&str),
 ) {
     let who = job.address.as_str();
-    let link = connect(host, i, who, stopped, turn, out, None);
-    let plan = link.as_ref().map(|_| source_of(host, job, stopped));
+    let first = connect(host, i, who, stopped, turn, out, None);
+    let mut plan = first.as_ref().map(|_| source_of(host, job, stopped));
     start.wait();
-    let Some(mut link) = link else { return };
+    let mut link = match first {
+        Some(l) => l,
+        None => {
+            // Not reached with the others: joins while the broadcast runs
+            let Some(l) = connect_later(host, i, job, stopped, turn, out) else { return };
+            plan = Some(source_of(host, job, stopped));
+            l
+        }
+    };
     let (g, source) = match plan {
         Some(Ok(p)) if !stopped() => p,
         other => {
@@ -713,8 +826,50 @@ fn assist(
     let mut reconnect_at: Option<Instant> = None;
     // Receive states read when it was connected again
     let mut read: Vec<(u16, Vec<u8>)> = Vec::new();
+    // [`Job::check`] with [`Job::leave`]: when its closed link was last
+    // looked at; connected again to look, since when (closed again after
+    // [`REJOIN_FOR`] if it does not play)
+    let mut last_look = Instant::now();
+    let mut rejoined: Option<Instant> = None;
+    // [`reconnect`] asked while connected: the source is told again at once
+    let mut readd_now = false;
     while !stopped() {
         let mut idle = true;
+        let kicked = take_kick(i);
+        if kicked {
+            out(&format!("Assistant {who}: asked to reach it again"));
+            if !left {
+                if host.le_connected(id) {
+                    readd_now = true;
+                } else {
+                    (down_checks, reconnect_at) = (down_checks.max(2), None);
+                }
+            }
+        }
+        if left && (kicked || (job.check && last_look.elapsed() >= CHECK_EVERY)) {
+            last_look = Instant::now();
+            out(&format!("Assistant {who}: connecting again to see that it plays"));
+            if let Some(mut l) = connect(host, i, who, stopped, turn, out, Some(g.broadcast_id)) {
+                read = std::mem::take(&mut l.kept);
+                (id, cp) = (l.id, l.cp);
+                link = l;
+                left = false;
+                rejoined = Some(Instant::now());
+                (down_checks, reconnect_at) = (0, None);
+                (lost_since, resyncs, last_resync) = (None, 0, None);
+                (slowed, slow_check, playing_since) = (false, None, None);
+                // It played: without BIS now it is told again
+                played = true;
+                if read.is_empty() {
+                    out(&format!("Assistant {who}: it has no source of the broadcast; Add Source again"));
+                    if let Err(e) = host.le_write(id, cp, bass::add_source(&source)) {
+                        out(&format!("Assistant {who}: Add Source refused (0x{e:02X})"));
+                    }
+                    (source_id, code_sent) = (None, false);
+                }
+            }
+            continue;
+        }
         let mut got = std::mem::take(&mut read);
         for (h, rx) in &link.watches {
             while let Ok(v) = rx.try_recv() {
@@ -838,18 +993,44 @@ fn assist(
             }
             continue;
         }
-        if !left
-            && down_checks == 0
-            && let (Some(lost), Some(sid)) = (lost_since, source_id)
-            && let Some(how) = resync_due(lost.elapsed(), resyncs, last_resync.map(|t| t.elapsed()))
-        {
+        // Connected again to look and still not playing: closed again,
+        // looked at later
+        if let Some(t) = rejoined {
+            if left || playing_since.is_some() {
+                rejoined = None;
+            } else if t.elapsed() >= REJOIN_FOR {
+                out(&format!("Assistant {who}: it does not play; closing the link, looked at again later"));
+                set_phase(i, Phase::Failed, "does not play");
+                set_bis(i, Vec::new());
+                host.le_disconnect(id);
+                (left, rejoined) = (true, None);
+                continue;
+            }
+        }
+        let due = match (lost_since, source_id) {
+            _ if left || down_checks != 0 => None,
+            (_, None) => None,
+            (_, Some(_)) if readd_now => Some(Resync::ReAdd),
+            (Some(lost), Some(_)) => resync_due(lost.elapsed(), resyncs, last_resync.map(|t| t.elapsed()), job.check),
+            (None, Some(_)) => None,
+        };
+        if let (Some(how), Some(sid)) = (due, source_id) {
+            readd_now = false;
             resyncs += 1;
             last_resync = Some(Instant::now());
-            out(&format!(
-                "Assistant {who}: no BIS for {} ms (PA {}): {how:?} ({resyncs} of {RESYNC_TRIES})",
-                lost.elapsed().as_millis(),
-                if lost_pa { "lost" } else { "kept" }
-            ));
+            let tries = if resyncs <= RESYNC_TRIES {
+                format!("{resyncs} of {RESYNC_TRIES}")
+            } else {
+                format!("try {resyncs}, every {} s", RESYNC_LATER.as_secs())
+            };
+            match lost_since {
+                Some(lost) => out(&format!(
+                    "Assistant {who}: no BIS for {} ms (PA {}): {how:?} ({tries})",
+                    lost.elapsed().as_millis(),
+                    if lost_pa { "lost" } else { "kept" }
+                )),
+                None => out(&format!("Assistant {who}: told the source again as asked: {how:?}")),
+            }
             let modify = |bis: &[u32]| {
                 let m = bass::modify_source(sid, source.pa_sync, source.pa_interval, bis);
                 if let Err(e) = host.le_write(id, cp, m) {
@@ -982,14 +1163,18 @@ mod tests {
     fn a_receiver_that_lost_its_bis_is_told_again_three_ways() {
         let s = Duration::from_secs;
         // Not before RESYNC_AFTER without BIS
-        assert_eq!(resync_due(s(2), 0, None), None);
-        assert_eq!(resync_due(s(3), 0, None), Some(Resync::Modify));
+        assert_eq!(resync_due(s(2), 0, None, false), None);
+        assert_eq!(resync_due(s(3), 0, None, false), Some(Resync::Modify));
         // Each try waits as long after the last
-        assert_eq!(resync_due(s(4), 1, Some(s(1))), None);
-        assert_eq!(resync_due(s(6), 1, Some(s(3))), Some(Resync::Toggle));
-        assert_eq!(resync_due(s(9), 2, Some(s(3))), Some(Resync::ReAdd));
+        assert_eq!(resync_due(s(4), 1, Some(s(1)), false), None);
+        assert_eq!(resync_due(s(6), 1, Some(s(3)), false), Some(Resync::Toggle));
+        assert_eq!(resync_due(s(9), 2, Some(s(3)), false), Some(Resync::ReAdd));
         // Then it is left as it is
-        assert_eq!(resync_due(s(60), 3, Some(s(30))), None);
+        assert_eq!(resync_due(s(60), 3, Some(s(30)), false), None);
+        // Or, looked at again (Job::check), told again every RESYNC_LATER
+        assert_eq!(resync_due(s(20), 3, Some(s(10)), true), None);
+        assert_eq!(resync_due(s(40), 3, Some(s(30)), true), Some(Resync::ReAdd));
+        assert_eq!(resync_due(s(400), 12, Some(s(30)), true), Some(Resync::ReAdd));
     }
 
     #[test]

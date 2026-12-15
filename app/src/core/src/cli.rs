@@ -2934,6 +2934,7 @@ fn le_broadcast(a: &Args, service: &Service, rx: &mpsc::Receiver<ServiceEvent>, 
                         bis: spec.bis.clone().unwrap_or_else(|| le.assist_bis.clone()),
                         code: le.broadcast_code.clone(),
                         leave: le.assist_leave,
+                        check: false,
                     })
                     .collect();
                 let out: bluecaster_core::auracast_assist::Out = Arc::new(|line: &str| outln!("{line}"));

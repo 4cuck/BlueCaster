@@ -103,6 +103,7 @@ pub fn access(m: &Method) -> Access {
         | Method::TwsMixPresetDelete { .. }
         | Method::AuracastSetSource { .. }
         | Method::AuracastSetQuality { .. }
+        | Method::AuracastReconnectReceiver { .. }
         | Method::AuracastSetFollowVolume { .. }
         | Method::AuracastFollowVolume
         | Method::AuracastLastStart

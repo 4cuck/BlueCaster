@@ -8,8 +8,8 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, AsyncApp, AsyncWindowContext, Context, Entity, EntityId, Global, IntoElement,
@@ -801,8 +801,7 @@ impl Render for Auracast {
             )
             .children(status);
 
-        let interleaved = snap.settings.dev_debug.auracast_big_interleaved;
-        let receivers = self.receivers_section(&c, locked, interleaved, &set, cx);
+        let receivers = self.receivers_section(&c, locked, &snap.settings.dev_debug, live, &set, cx);
 
         let mixer = c.mixed().then(|| {
             let bigs = c.bigs();
@@ -904,7 +903,8 @@ impl Auracast {
         &self,
         c: &Choices,
         locked: bool,
-        interleaved: bool,
+        debug: &ipc::DevDebug,
+        live: bool,
         set: &std::rc::Rc<impl Fn(Box<dyn FnOnce(&mut Choices)>, &mut App) + 'static>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -981,7 +981,7 @@ impl Auracast {
             "auracast-big-interleaved",
             t("ui.dev.auracast_big_interleaved"),
             Some(t("ui.dev.auracast_big_interleaved_hint").into()),
-            interleaved,
+            debug.auracast_big_interleaved,
             locked,
             |v: &bool, _, cx| {
                 let v = *v;
@@ -989,10 +989,57 @@ impl Auracast {
             },
             cx,
         ));
+        section = section.child(ui::toggle(
+            "auracast-check-receivers",
+            t("ui.dev.auracast_check_receivers"),
+            Some(t("ui.dev.auracast_check_receivers_hint").into()),
+            debug.auracast_check_receivers,
+            locked,
+            |v: &bool, _, cx| {
+                let v = *v;
+                app::save_settings(move |s| s.dev_debug.auracast_check_receivers = v, cx);
+            },
+            cx,
+        ));
+        // Read when the BIG sends slowly: changes while it runs
+        section = section.child(ui::toggle(
+            "auracast-keep-big",
+            t("ui.dev.auracast_keep_big"),
+            Some(t("ui.dev.auracast_keep_big_hint").into()),
+            debug.auracast_keep_big_with_links,
+            false,
+            |v: &bool, _, cx| {
+                let v = *v;
+                app::save_settings(move |s| s.dev_debug.auracast_keep_big_with_links = v, cx);
+            },
+            cx,
+        ));
         if !self.live_receivers.is_empty() {
-            let lines = self.live_receivers.iter().map(|r| {
+            let lines = self.live_receivers.iter().enumerate().map(|(ix, r)| {
                 let bad = matches!(r.phase.as_str(), "failed" | "not_found" | "no_bass");
-                div().when(bad, |d| d.text_color(p.bad_text)).child(receiver_status_text(r))
+                let address = r.address.clone();
+                // Not while it is being reached already
+                let busy = matches!(r.phase.as_str(), "waiting" | "looking" | "connecting");
+                let again = ui::button(
+                    SharedString::from(format!("auracast-rx-again-{ix}")),
+                    t("ui.dev.auracast_rx_again"),
+                    ButtonKind::Subtle,
+                )
+                .small()
+                .disabled(!live || busy)
+                .tooltip(t("ui.dev.auracast_rx_again_hint"))
+                .on_click(move |_, _, cx| {
+                    let m = ipc::Method::AuracastReconnectReceiver { address: address.clone() };
+                    app::run(app::request::<bool>(m, cx), cx).detach();
+                });
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::S2)
+                    .child(
+                        div().flex_1().min_w_0().when(bad, |d| d.text_color(p.bad_text)).child(receiver_status_text(r)),
+                    )
+                    .child(div().flex_none().child(again))
             });
             section = section.child(div().flex().flex_col().gap(theme::S1).text_size(theme::FS_SMALL).children(lines));
         }
