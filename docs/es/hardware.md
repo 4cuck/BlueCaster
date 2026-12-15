@@ -37,6 +37,7 @@ Adaptadores y auriculares con los que se ha usado BlueCaster, según las pruebas
 | ASUS USB-BT600 | Realtek | 0B05:1D70 | Llave USB | ✅ | LE Audio y Auracast (hasta dos emisiones a la vez) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | ASUS USB-BT540 | Realtek | 0B05:1BEF | Llave USB | ✅ | LE Audio, micrófono incluido | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | Llave «Realtek Bluetooth 6.0» | Realtek RTL8761B | 0BDA:A760 | Llave USB | ✅ | Todavía no se detecta automáticamente. Sin LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | Llave USB | ✅ | No necesita archivos de firmware | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | Llave CSR8510 A10 | CSR8510 | 0A12:0001 | Llave USB | ✅ | No necesita archivos de firmware | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | Integrado | ✅ | AAC y LDAC. Firmware `ibt-0180-0041` o `ibt-1040-0041` de linux-firmware `intel/` (el registro indica cuál) | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261), [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | Integrado | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |

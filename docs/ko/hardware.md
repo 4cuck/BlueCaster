@@ -37,6 +37,7 @@ BlueCaster에서 사용해 본 어댑터와 헤드폰입니다. 관리자의 테
 | ASUS USB-BT600 | Realtek | 0B05:1D70 | USB 동글 | ✅ | LE Audio와 Auracast(동시에 최대 2개 브로드캐스트) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | ASUS USB-BT540 | Realtek | 0B05:1BEF | USB 동글 | ✅ | LE Audio(마이크 포함) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | "Realtek Bluetooth 6.0" 동글 | Realtek RTL8761B | 0BDA:A760 | USB 동글 | ✅ | 아직 자동 감지되지 않음. LE Audio 미지원 | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | USB 동글 | ✅ | 펌웨어 파일 불필요 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | CSR8510 A10 동글 | CSR8510 | 0A12:0001 | USB 동글 | ✅ | 펌웨어 파일 불필요 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | 내장 | ✅ | AAC와 LDAC. 펌웨어는 linux-firmware `intel/`의 `ibt-0180-0041` 또는 `ibt-1040-0041`(로그에 파일 이름 표시) | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261), [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | 내장 | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |

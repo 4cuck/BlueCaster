@@ -37,6 +37,7 @@ Vous avez essayé un autre matériel ? Dites-le-nous dans une [issue](https://gi
 | ASUS USB-BT600 | Realtek | 0B05:1D70 | Dongle USB | ✅ | LE Audio et Auracast (jusqu'à deux diffusions simultanées) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | ASUS USB-BT540 | Realtek | 0B05:1BEF | Dongle USB | ✅ | LE Audio, micro compris | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | Dongle « Realtek Bluetooth 6.0 » | Realtek RTL8761B | 0BDA:A760 | Dongle USB | ✅ | Pas encore détecté automatiquement. Pas de LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | Dongle USB | ✅ | Aucun fichier de firmware nécessaire | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | Dongle CSR8510 A10 | CSR8510 | 0A12:0001 | Dongle USB | ✅ | Aucun fichier de firmware nécessaire | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | Intégré | ✅ | AAC et LDAC. Firmware `ibt-0180-0041` ou `ibt-1040-0041`, issu de `intel/` dans linux-firmware (le journal indique lequel) | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261), [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | Intégré | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |

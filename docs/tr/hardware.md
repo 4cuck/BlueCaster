@@ -37,6 +37,7 @@ Başka bir donanım denediniz mi? Lütfen bir [issue](https://github.com/SeiyaFu
 | ASUS USB-BT600 | Realtek | 0B05:1D70 | USB bağdaştırıcı | ✅ | LE Audio ve Auracast (aynı anda en fazla iki yayın) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | ASUS USB-BT540 | Realtek | 0B05:1BEF | USB bağdaştırıcı | ✅ | Mikrofon dahil LE Audio | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | "Realtek Bluetooth 6.0" bağdaştırıcı | Realtek RTL8761B | 0BDA:A760 | USB bağdaştırıcı | ✅ | Henüz otomatik algılanmıyor. LE Audio yok | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | USB bağdaştırıcı | ✅ | Üretici yazılımı dosyası gerekmez | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | CSR8510 A10 bağdaştırıcı | CSR8510 | 0A12:0001 | USB bağdaştırıcı | ✅ | Üretici yazılımı dosyası gerekmez | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | Yerleşik | ✅ | AAC ve LDAC. Üretici yazılımı: linux-firmware paketinin `intel/` klasöründeki `ibt-0180-0041` veya `ibt-1040-0041` (gereken dosya günlükte yazar) | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261), [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | Yerleşik | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
