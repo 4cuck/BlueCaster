@@ -73,8 +73,8 @@ BlueCaster yerleşik bir bağdaştırıcıyı kullanırken Windows'ta Bluetooth 
 | beyerdynamic Free BYRD | Belirtilmedi | ✅ Çalışıyor (codec belirtilmedi) | BlueCaster'da gürültü denetimi yok | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | FiiO FW5 | Belirtilmedi | ✅ LDAC · ❌ LHDC V3 | Diğer tüm codec'ler de çalışır. LDAC için FiiO'nun beta yazılımı gerekir. Açık kaynaklı kodlayıcı olmadığından LHDC V3 yok | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | Moondrop Pudding | Edimax Bluetooth 5.4 Nano | ✅ LHDC | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
-| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
-| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio · ✅ Oyun modu (48 kHz, 6,25 ms, kanal başına 138 kbps) | Gürültü denetimi çalışıyor. Yalnızca kısa süreliğine denendi | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio · ❌ Oyun modu | Oyun modu seçiliyken kulaklık normal 10 ms çerçevelerle bağlanır. Yalnızca kısa süreliğine denendi | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | Moondrop Pills (ZZZ edition) | Edimax Bluetooth 5.4 Nano | ⚠️ LE Audio | Kulaklıkta LE Audio'yu açın. Kısa takılmalar olur. Kulaklığın LE Audio desteği genel olarak kararsız | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 
 ## Henüz doğrulanmayanlar

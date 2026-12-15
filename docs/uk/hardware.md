@@ -73,8 +73,8 @@ nav_order: 2.5
 | beyerdynamic Free BYRD | Не вказано | ✅ Працює (кодек не вказано) | Керування шумом у BlueCaster недоступне | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | FiiO FW5 | Не вказано | ✅ LDAC · ❌ LHDC V3 | Усі інші кодеки теж працюють. Для LDAC потрібна бета-прошивка FiiO. LHDC V3 немає: кодувальника з відкритим кодом не існує | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | Moondrop Pudding | Edimax Bluetooth 5.4 Nano | ✅ LHDC | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
-| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
-| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio · ✅ Ігровий режим (48 kHz, 6,25 ms, 138 kbps на канал) | Керування шумом працює. Перевірялося недовго | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio · ❌ Ігровий режим | Якщо вибрано ігровий режим, навушники підключаються зі звичайними кадрами 10 мс. Перевірялося недовго | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | Moondrop Pills (ZZZ edition) | Edimax Bluetooth 5.4 Nano | ⚠️ LE Audio | Увімкніть LE Audio на навушниках. Звук ненадовго переривається. LE Audio цих навушників загалом працює нестабільно | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 
 ## Ще не перевірено
