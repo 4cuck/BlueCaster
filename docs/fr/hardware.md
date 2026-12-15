@@ -74,7 +74,7 @@ Tant que BlueCaster utilise un adaptateur intégré, Windows n'a plus de Bluetoo
 | FiiO FW5 | Non indiqué | ✅ LDAC · ❌ LHDC V3 | Tous les autres codecs fonctionnent aussi. LDAC nécessite le firmware bêta de FiiO. Pas de LHDC V3, faute d'encodeur open source | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | Moondrop Pudding | Edimax Bluetooth 5.4 Nano | ✅ LHDC | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 | Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
-| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio | Se connecte uniquement en LC3 LL | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 | Moondrop Pills (ZZZ edition) | Edimax Bluetooth 5.4 Nano | ⚠️ LE Audio | Activez LE Audio sur les écouteurs. Brèves coupures. Le LE Audio de ces écouteurs est instable en général | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 
 ## Pas encore vérifié

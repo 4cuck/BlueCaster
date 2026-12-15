@@ -74,7 +74,7 @@ BlueCaster 使用内置适配器期间，Windows 没有蓝牙可用。Qualcomm �
 | FiiO FW5 | 未提供 | ✅ LDAC · ❌ LHDC V3 | 其他编解码器也都能正常使用。LDAC 需要 FiiO 的测试版固件。由于没有开源编码器，不支持 LHDC V3 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | Moondrop Pudding | Edimax Bluetooth 5.4 Nano | ✅ LHDC | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 | Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
-| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio | 仅能以 LC3 LL 连接 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 | Moondrop Pills (ZZZ edition) | Edimax Bluetooth 5.4 Nano | ⚠️ LE Audio | 需在耳机上开启 LE Audio。有短暂卡顿。这款耳机的 LE Audio 本身就不稳定 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 
 ## 尚未验证
