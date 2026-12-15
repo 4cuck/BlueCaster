@@ -138,6 +138,13 @@ fn realtek_rom_max_hci(lmp_subver: u16) -> Option<u8> {
     }
 }
 
+/// A Realtek controller on its ROM code: an LMP subversion of
+/// [`is_realtek_rom_lmp`] at an HCI version the ROM code reports
+/// ([`realtek_rom_max_hci`])
+fn is_realtek_rom(lmp_subver: u16, hci_ver: u8) -> bool {
+    is_realtek_rom_lmp(lmp_subver) && realtek_rom_max_hci(lmp_subver).is_none_or(|max| hci_ver <= max)
+}
+
 /// The warning for a controller of a vendor whose chips need a firmware
 /// download (MediaTek, Qualcomm, Atheros) when no loader of ours ran
 /// without error in this run: a chip none of them covers, or a loader that
@@ -155,8 +162,7 @@ fn missing_loader_warning(company: u16, loader_ok: bool, virtual_controller: boo
 
 /// A Realtek controller runs its ROM code while no Realtek setup ran: no
 /// chip of BTstack's table configured (`realtek_pid` 0) and no loader of ours
-/// loaded it (the LMP subversions of [`is_realtek_rom_lmp`], at an HCI
-/// version the ROM code reports: [`realtek_rom_max_hci`])
+/// loaded it ([`is_realtek_rom`])
 fn rom_without_setup(
     company: u16,
     lmp_subver: u16,
@@ -169,8 +175,7 @@ fn rom_without_setup(
         && realtek_pid == 0
         && !loader_ok
         && !virtual_controller
-        && is_realtek_rom_lmp(lmp_subver)
-        && realtek_rom_max_hci(lmp_subver).is_none_or(|max| hci_ver <= max)
+        && is_realtek_rom(lmp_subver, hci_ver)
 }
 
 /// How a loader's error ends the adapter's start, and what the user is told
@@ -301,6 +306,7 @@ pub(crate) struct HostApp {
     completed_by_handle: std::collections::BTreeMap<u16, u64>,
     rtk_version_seen: bool,
     rtk_lmp_first: u16,
+    rtk_hci_first: u8,
     rtk_verify_pending: bool,
     /// Version reads left before the download stays "not verified"
     rtk_verify_tries: u8,
@@ -520,6 +526,7 @@ impl HostApp {
             completed_by_handle: Default::default(),
             rtk_version_seen: false,
             rtk_lmp_first: 0,
+            rtk_hci_first: 0,
             rtk_verify_pending: false,
             rtk_verify_tries: 0,
             bcm_checked: false,
@@ -943,6 +950,7 @@ impl HostApp {
         self.controller_company = None;
         self.rtk_version_seen = false;
         self.rtk_lmp_first = 0;
+        self.rtk_hci_first = 0;
         self.rtk_verify_pending = false;
         self.rtk_verify_tries = 0;
         self.init_started = Instant::now();
@@ -2044,21 +2052,25 @@ impl HostApp {
         // A Realtek download read back below settles the HCI version later
         let mut verifying = false;
         tracing::debug!(
-            "realtek check: pid 0x{:04X}, version seen {}, first LMP subversion 0x{:04X} (ROM {})",
+            "realtek check: pid 0x{:04X}, version seen {}, first LMP subversion 0x{:04X}, HCI version {} (ROM {})",
             self.setup.realtek_pid,
             self.rtk_version_seen,
             self.rtk_lmp_first,
-            is_realtek_rom_lmp(self.rtk_lmp_first)
+            self.rtk_hci_first,
+            is_realtek_rom(self.rtk_lmp_first, self.rtk_hci_first)
         );
         if self.setup.realtek_pid != 0 {
             if self.rtk_version_seen {
                 // Judged by the LMP subversion, as BTstack's Realtek driver
                 // does: firmware loaded in an earlier session survives until
-                // the adapter loses power, and the download is then skipped
-                if !is_realtek_rom_lmp(self.rtk_lmp_first) {
+                // the adapter loses power, and the download is then skipped.
+                // An ASUS USB-BT600 on its built-in firmware reports the ROM
+                // code's 0x8761 with a newer HCI version (issue #808).
+                if !is_realtek_rom(self.rtk_lmp_first, self.rtk_hci_first) {
                     tracing::info!(
-                        "Realtek firmware already running from an earlier session (LMP subversion 0x{:04X}), download skipped",
-                        self.rtk_lmp_first
+                        "Realtek firmware already running, from an earlier session or built in (LMP subversion 0x{:04X}, HCI version {}), download skipped",
+                        self.rtk_lmp_first,
+                        self.rtk_hci_first
                     );
                 } else if let [fw, ..] = self.missing_realtek_files(false).as_slice() {
                     // Issue #81: without the firmware file there was nothing
@@ -2221,12 +2233,13 @@ impl HostApp {
             // The first read of an init comes before the firmware download
             if !self.rtk_version_seen {
                 self.rtk_lmp_first = lmp_subver;
+                self.rtk_hci_first = hci_ver;
             }
             self.rtk_version_seen = true;
             if self.rtk_verify_pending {
                 self.rtk_verify_pending = false;
                 self.shared.update(|s| s.hci_version_settled = true);
-                if is_realtek_rom_lmp(lmp_subver) {
+                if is_realtek_rom(lmp_subver, hci_ver) {
                     tracing::warn!(
                         "Realtek firmware NOT loaded (LMP subversion 0x{lmp_subver:04X} is the ROM code); check the firmware files"
                     );
@@ -3607,7 +3620,7 @@ mod tests {
 
     #[test]
     fn loader_errors_become_firmware_errors() {
-        use super::{loader_failure, rom_without_setup};
+        use super::{is_realtek_rom, loader_failure, rom_without_setup};
         use crate::bringup::LoadError;
         use crate::driver_files::{LoadedFirmware, Rejected};
         use crate::{FirmwareFailure, InitFailure};
@@ -3685,6 +3698,13 @@ mod tests {
         assert!(!rom_without_setup(0x005D, 0x1234, 10, 0, false, false), "firmware runs");
         assert!(!rom_without_setup(0x000F, 0x8761, 10, 0, false, false), "not Realtek");
         assert!(!rom_without_setup(0x005D, 0x8761, 10, 0, false, true), "the emulator");
+
+        // The Realtek setup's own check (issue #808: an ASUS USB-BT600 with
+        // Custom chosen showed "Firmware not loaded" on its built-in firmware)
+        assert!(is_realtek_rom(0x8761, 10), "the RTL8761BU's ROM code");
+        assert!(!is_realtek_rom(0x8761, 14), "built-in firmware (ASUS USB-BT600)");
+        assert!(!is_realtek_rom(0xDFC6, 10), "RTL8761BU firmware loaded");
+        assert!(is_realtek_rom(0x8852, 14), "no HCI limit known for 0x8852");
     }
 
     #[test]
