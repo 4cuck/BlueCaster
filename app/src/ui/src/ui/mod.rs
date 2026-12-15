@@ -350,10 +350,23 @@ impl TabsLook {
 struct TabsFit {
     width: Cell<Pixels>,
     items: RefCell<Vec<Pixels>>,
+    /// The tabs were wrapped in the frame before, and how wide they were then
+    wrapped: Cell<Option<Pixels>>,
+    /// The width the bar took on one row when it had room to spare: what
+    /// one row really needs. The sum in [`one_row`](Self::one_row) can be a
+    /// pixel or two over it at a fractional display scale; one row, the bar
+    /// is as wide as its tabs, wrapped as wide as the page, so with that
+    /// sum alone the tabs wrapped and joined again every frame (flicker)
+    row: Cell<Option<Pixels>>,
 }
 
 impl TabsFit {
-    /// The width all tabs need on one row
+    /// The width all tabs need on one row: as measured, or else as summed
+    fn need(&self, look: TabsLook) -> Option<Pixels> {
+        self.row.get().or_else(|| self.one_row(look))
+    }
+
+    /// The width all tabs need on one row, summed from each tab's width
     fn one_row(&self, look: TabsLook) -> Option<Pixels> {
         let items = self.items.borrow();
         if items.is_empty() || items.iter().any(|w| *w <= px(0.)) {
@@ -458,22 +471,33 @@ impl RenderOnce for WrapTabs {
                         let mut items = fit.items.borrow_mut();
                         if items.get(ix).is_some_and(|w| (*w - bounds.size.width).abs() > px(0.5)) {
                             items[ix] = bounds.size.width;
+                            // Other tabs (language, display scale): one row is measured again
+                            fit.row.set(None);
                             redraw(window);
                         }
                     })
             }));
+        let width = fit.width.get();
+        let wrap = n > 1 && width > px(0.) && fit.need(look).is_some_and(|row| width + px(1.) < row);
         let record_width = {
             let fit = fit.clone();
             move |bounds: gpui_kit::Bounds<Pixels>, window: &mut Window, _: &mut App| {
-                if (fit.width.get() - bounds.size.width).abs() > px(0.5) {
-                    fit.width.set(bounds.size.width);
+                let now = bounds.size.width;
+                if wrap {
+                    fit.wrapped.set(Some(now));
+                } else if let Some(page) = fit.wrapped.take() {
+                    // Just joined on one row: narrower than the wrapped rows, the
+                    // bar had room to spare, so this is what one row needs
+                    if now + px(0.5) < page {
+                        fit.row.set(Some(now));
+                    }
+                }
+                if (fit.width.get() - now).abs() > px(0.5) {
+                    fit.width.set(now);
                     redraw(window);
                 }
             }
         };
-
-        let width = fit.width.get();
-        let wrap = n > 1 && width > px(0.) && fit.one_row(look).is_some_and(|row| width + px(1.) < row);
         let on_click = self.on_click.clone();
         let base = div().relative().min_w_0().max_w_full();
 
