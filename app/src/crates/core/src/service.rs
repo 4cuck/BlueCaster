@@ -721,6 +721,18 @@ impl Drop for BroadcastGuard {
 
 /// Writes the re-pair backups to their file (none: the file goes): `1` or
 /// `0` for due, then the backup's line
+/// Adds the keys a re-pair just took to those kept; how many of `members`
+/// now have old keys waiting to go back. A device asked again keeps the
+/// keys an earlier re-pair took: this one finds none left, and an empty
+/// backup in their place left nothing to put back when the device turned
+/// the pairing down (HomeBuddy speakers answer 0x05 while they keep their
+/// own keys)
+fn merge_repairs(kept: &mut Vec<RepairBackup>, taken: Vec<RepairBackup>, members: &[[u8; 6]]) -> usize {
+    kept.retain(|b| !taken.iter().any(|t| t.keys.addr == b.keys.addr));
+    kept.extend(taken);
+    members.iter().filter(|m| kept.iter().any(|b| b.keys.addr == **m)).count()
+}
+
 fn save_repairs(file: &std::path::Path, kept: &[RepairBackup]) {
     if kept.is_empty() {
         match std::fs::remove_file(file) {
@@ -3516,10 +3528,8 @@ impl Service {
                 None => return Err(Msg::new("error.btstack_no_answer")),
             }
         }
-        let n = taken.len();
         let mut kept = self.inner.repair_backup.lock().unwrap_or_else(|e| e.into_inner());
-        kept.retain(|b| !members.contains(&b.keys.addr));
-        kept.extend(taken);
+        let n = merge_repairs(&mut kept, taken, members);
         save_repairs(&crate::paths::repair_backup_file(&self.inner.opts.config_dir), &kept);
         Ok(n)
     }
@@ -4450,6 +4460,28 @@ mod tests {
         *s.inner.session_devices.lock().unwrap() = vec![[0x33; 6]];
         s.inner.drop_own_outputs();
         assert_eq!(added(&s), [other]);
+    }
+
+    #[test]
+    fn a_second_repair_keeps_the_keys_of_the_first() {
+        let (x, y) = ([0x11; 6], [0x22; 6]);
+        let backup = |addr, key| RepairBackup {
+            keys: bt_host::PairingBackup::of_link_key(addr, None, [key; 16], 4),
+            due: false,
+        };
+        let mut kept = Vec::new();
+        // The first re-pair takes the keys
+        assert_eq!(merge_repairs(&mut kept, vec![backup(x, 7)], &[x]), 1);
+        // Asked again: none left to take, the first ones stay and count
+        assert_eq!(merge_repairs(&mut kept, vec![], &[x]), 1);
+        assert_eq!(kept.len(), 1);
+        assert!(!kept[0].keys.is_empty());
+        // Keys found again (the device paired meanwhile) replace the old ones
+        assert_eq!(merge_repairs(&mut kept, vec![backup(x, 9)], &[x]), 1);
+        assert_eq!(kept.len(), 1);
+        // Another device's backup is left alone; one with no keys counts none
+        assert_eq!(merge_repairs(&mut kept, vec![], &[y]), 0);
+        assert_eq!(kept.iter().map(|b| b.keys.addr).collect::<Vec<_>>(), [x]);
     }
 
     #[test]
