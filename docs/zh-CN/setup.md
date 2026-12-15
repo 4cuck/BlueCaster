@@ -232,7 +232,7 @@ Windows 通过此适配器配对过的耳机可以保留这些配对。
 | **自动**（默认） | 为已知的 Realtek 适配器选择对应的芯片。其他适配器不上传 Realtek 固件 |
 | **非 Realtek** | 从不上传 Realtek 固件 |
 | **RTL8761BU**、**RTL8822CU**…… | 用于“自动”无法识别的 Realtek 适配器，例如 OEM 产品 |
-| **Custom** | 使用固件文件夹中的 `custom_fw.bin` 和 `custom_config.bin` |
+| **Custom** | 上传固件文件夹中的 `custom_fw.bin` 和 `custom_config.bin`，代替芯片自身的文件。仅适用于“自动”能识别的 Realtek 适配器 |
 
 {: .warning }
 不要为非 Realtek 适配器选择 Realtek 芯片或 **Custom**，否则适配器可能无法启动。

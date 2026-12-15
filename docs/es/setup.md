@@ -232,7 +232,7 @@ La lista **Chip Bluetooth** de la pantalla **Adaptador** decide si BlueCaster ca
 | **Automático** (predeterminado) | Elige el chip de los adaptadores Realtek conocidos. Los demás adaptadores no reciben firmware de Realtek |
 | **No Realtek** | No carga nunca firmware de Realtek |
 | **RTL8761BU**, **RTL8822CU**, ... | Para un adaptador Realtek que Automático no reconoce, como un producto OEM |
-| **Custom** | Usa `custom_fw.bin` y `custom_config.bin` de la carpeta de firmware |
+| **Custom** | Carga `custom_fw.bin` y `custom_config.bin` de la carpeta de firmware en lugar de los archivos propios del chip. Solo para adaptadores Realtek que reconoce Automático |
 
 {: .warning }
 No elija un chip Realtek ni **Custom** para un adaptador que no sea Realtek. Es posible que el adaptador no llegue a iniciarse.

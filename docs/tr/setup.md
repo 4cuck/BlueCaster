@@ -232,7 +232,7 @@ Yüklemeden sonra etikette **Yüklendi** veya **Yüklenmedi** yazar.
 | **Otomatik** (varsayılan) | Bilinen Realtek bağdaştırıcıları için yongayı seçer. Diğer bağdaştırıcılara Realtek üretici yazılımı yüklenmez |
 | **Realtek değil** | Realtek üretici yazılımı hiçbir zaman yüklenmez |
 | **RTL8761BU**, **RTL8822CU**, ... | Otomatik'in tanımadığı bir Realtek bağdaştırıcısı için (örneğin bir OEM ürünü) |
-| **Custom** | Üretici yazılımı klasöründeki `custom_fw.bin` ve `custom_config.bin` dosyalarını kullanır |
+| **Custom** | Yonganın dosyaları yerine üretici yazılımı klasöründeki `custom_fw.bin` ve `custom_config.bin` dosyalarını yükler. Yalnızca Otomatik'in tanıdığı Realtek bağdaştırıcılarında çalışır |
 
 {: .warning }
 Realtek olmayan bir bağdaştırıcı için Realtek yongası veya **Custom** seçmeyin. Bağdaştırıcı başlatılamayabilir.
