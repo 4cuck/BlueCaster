@@ -756,6 +756,8 @@
   "ui.dev.auracast_receivers_hint": "Saved LE Audio devices with BASS. When the broadcast starts, BlueCaster tells each device which BIS to play.",
   "ui.dev.auracast_leave_receivers": "Disconnect once playing",
   "ui.dev.auracast_leave_receivers_hint": "Disconnects from each receiver a few seconds after playback starts. Receivers aren't told when the broadcast ends.",
+  "ui.dev.auracast_big_interleaved": "Interleaved BIS packing",
+  "ui.dev.auracast_big_interleaved_hint": "The BIS of the broadcast take turns instead of going one after another. Try it if the receivers of BIS 2 and 3 drop out after the broadcast is set up again. Applies the next time the broadcast starts.",
   "ui.dev.auracast_arrangement": "Who plays what",
   "ui.dev.auracast_rx_one": "One receiver",
   "ui.dev.auracast_rx_left_right": "Left + right",

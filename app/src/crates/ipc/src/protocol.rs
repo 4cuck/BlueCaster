@@ -2004,6 +2004,9 @@ pub struct DevDebug {
     pub le_rtn_p_to_c: Option<u8>,
     /// LE Audio CIG: interleaved packing
     pub le_interleaved: bool,
+    /// Auracast BIG: interleaved BIS packing (the BIS take turns instead
+    /// of one after the other)
+    pub auracast_big_interleaved: bool,
     /// LE Audio jitter buffer: frames over the prefill base at the
     /// start (0..=7); None: the default (3)
     #[ts(optional = nullable)]

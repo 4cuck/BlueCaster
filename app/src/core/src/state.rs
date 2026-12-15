@@ -708,6 +708,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             le_rtn_c_to_p: s.dev_debug.le_rtn_c_to_p,
             le_rtn_p_to_c: s.dev_debug.le_rtn_p_to_c,
             le_interleaved: s.dev_debug.le_interleaved,
+            auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
             le_buffer_margin: s.dev_debug.le_buffer_margin,
             le_buffer_trim: s.dev_debug.le_buffer_trim,
             le_send_lead: s.dev_debug.le_send_lead,
@@ -810,6 +811,7 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.le_rtn_c_to_p = b.le_rtn_c_to_p;
     d.le_rtn_p_to_c = b.le_rtn_p_to_c;
     d.le_interleaved = b.le_interleaved;
+    d.auracast_big_interleaved = b.auracast_big_interleaved;
     d.le_buffer_margin = b.le_buffer_margin;
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
@@ -1000,6 +1002,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         le_rtn_c_to_p: s.dev_debug.le_rtn_c_to_p.map(|r| r.min(15)),
         le_rtn_p_to_c: s.dev_debug.le_rtn_p_to_c.map(|r| r.min(15)),
         le_interleaved: s.dev_debug.le_interleaved,
+        auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_buffer_trim: s.dev_debug.le_buffer_trim,
         le_send_lead: s.dev_debug.le_send_lead.min(bt_host::SEND_LEAD_MAX),

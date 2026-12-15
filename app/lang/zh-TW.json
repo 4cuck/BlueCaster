@@ -756,6 +756,8 @@
   "ui.dev.auracast_receivers_hint": "支援 BASS 的已配對 LE Audio 裝置。廣播開始時，BlueCaster 會通知每台裝置播放哪個 BIS。",
   "ui.dev.auracast_leave_receivers": "開始播放後中斷連線",
   "ui.dev.auracast_leave_receivers_hint": "每台裝置開始播放幾秒後，BlueCaster 會中斷與它的連線。裝置繼續播放；結束時不會通知它停止。",
+  "ui.dev.auracast_big_interleaved": "交錯 BIS",
+  "ui.dev.auracast_big_interleaved_hint": "廣播的各個 BIS 輪流傳送，而不是一個接一個。如果廣播重新建立後 BIS 2 和 3 的接收器斷線，可以試試。從下次開始廣播時生效。",
   "ui.dev.auracast_arrangement": "播放分配",
   "ui.dev.auracast_rx_one": "一台接收器",
   "ui.dev.auracast_rx_left_right": "左 + 右",

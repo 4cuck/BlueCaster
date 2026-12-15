@@ -49,6 +49,11 @@ le_rtn_c_to_p?: number | null, le_rtn_p_to_c?: number | null,
  */
 le_interleaved: boolean, 
 /**
+ * Auracast BIG: interleaved BIS packing (the BIS take turns instead
+ * of one after the other)
+ */
+auracast_big_interleaved: boolean, 
+/**
  * LE Audio jitter buffer: frames over the prefill base at the
  * start (0..=7); None: the default (3)
  */

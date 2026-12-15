@@ -756,6 +756,8 @@
   "ui.dev.auracast_receivers_hint": "BASS に対応したペアリング済みの LE Audio デバイスです。配信の開始時に、再生する BIS を各デバイスに指示します。",
   "ui.dev.auracast_leave_receivers": "再生が始まったら切断",
   "ui.dev.auracast_leave_receivers_hint": "各デバイスが再生を始めて数秒後に BlueCaster は切断します。デバイスは再生を続け、終了時に停止は伝えられません。",
+  "ui.dev.auracast_big_interleaved": "BIS をインターリーブ",
+  "ui.dev.auracast_big_interleaved_hint": "ブロードキャストの BIS を順番に並べず、交互に送ります。ブロードキャストの再設定後に BIS 2 と 3 の受信機が外れる場合に試してください。次にブロードキャストを開始したときから適用されます。",
   "ui.dev.auracast_arrangement": "再生の割り当て",
   "ui.dev.auracast_rx_one": "受信機 1 台",
   "ui.dev.auracast_rx_left_right": "左 + 右",

@@ -756,6 +756,8 @@
   "ui.dev.auracast_receivers_hint": "Appareils LE Audio associés dotés de BASS. Au début de la diffusion, BlueCaster indique à chacun quels BIS lire.",
   "ui.dev.auracast_leave_receivers": "Déconnecter dès la lecture",
   "ui.dev.auracast_leave_receivers_hint": "Quelques secondes après le début de la lecture, BlueCaster se déconnecte de l'appareil. Il continue de jouer ; à la fin, il n'est pas arrêté.",
+  "ui.dev.auracast_big_interleaved": "BIS entrelacés",
+  "ui.dev.auracast_big_interleaved_hint": "Les BIS de la diffusion alternent au lieu de se suivre. Essayez-le si les récepteurs des BIS 2 et 3 décrochent après une remise en place de la diffusion. S'applique au prochain démarrage de la diffusion.",
   "ui.dev.auracast_arrangement": "Qui joue quoi",
   "ui.dev.auracast_rx_one": "Un récepteur",
   "ui.dev.auracast_rx_left_right": "Gauche + droite",

@@ -675,15 +675,28 @@ fn latency_override() -> Option<u16> {
     })
 }
 
-/// `BLUECASTER_AURACAST_BIG_PACKING=interleaved` (a test knob): the BIS
-/// subevents of a BIG take turns instead of one BIS after the other
-/// (sequential): receivers of BIS 2 and 3 in a BIG of 4 did not sync to a
-/// BIG set up again, those of BIS 1 and 4 did
+/// Developer > Tools > Auracast: interleaved BIS packing
+static BIG_INTERLEAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The BIS subevents of each BIG created from now on (also one set up
+/// again) take turns (true) or come one BIS after the other (false, the
+/// default)
+pub fn set_big_interleaved(on: bool) {
+    BIG_INTERLEAVED.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// Interleaved by the setting ([`set_big_interleaved`]) or by
+/// `BLUECASTER_AURACAST_BIG_PACKING=interleaved` (the test knob it came
+/// from): the BIS subevents of a BIG take turns instead of one BIS after
+/// the other (sequential): receivers of BIS 2 and 3 in a BIG of 4 did not
+/// sync to a BIG set up again, those of BIS 1 and 4 did
 fn packing() -> u8 {
-    let interleaved =
+    let by_env =
         std::env::var("BLUECASTER_AURACAST_BIG_PACKING").is_ok_and(|v| v.trim().eq_ignore_ascii_case("interleaved"));
+    let interleaved = by_env || BIG_INTERLEAVED.load(std::sync::atomic::Ordering::Acquire);
     if interleaved {
-        tracing::info!("Auracast: interleaved BIS packing (BLUECASTER_AURACAST_BIG_PACKING)");
+        let why = if by_env { "BLUECASTER_AURACAST_BIG_PACKING" } else { "setting" };
+        tracing::info!("Auracast: interleaved BIS packing ({why})");
     }
     u8::from(interleaved)
 }

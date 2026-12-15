@@ -756,6 +756,8 @@
   "ui.dev.auracast_receivers_hint": "Dispositivos LE Audio emparejados que tienen BASS. Al emitir, BlueCaster indica a cada uno qué BIS reproducir.",
   "ui.dev.auracast_leave_receivers": "Desconectar al empezar a sonar",
   "ui.dev.auracast_leave_receivers_hint": "Unos segundos después de que cada dispositivo empiece a sonar, BlueCaster se desconecta. Sigue sonando; al final no se le indica que pare.",
+  "ui.dev.auracast_big_interleaved": "BIS intercalados",
+  "ui.dev.auracast_big_interleaved_hint": "Los BIS de la emisión se turnan en lugar de ir uno tras otro. Pruébelo si los receptores de los BIS 2 y 3 se caen después de que la emisión se vuelva a configurar. Se aplica la próxima vez que se inicie la emisión.",
   "ui.dev.auracast_arrangement": "Quién reproduce qué",
   "ui.dev.auracast_rx_one": "Un receptor",
   "ui.dev.auracast_rx_left_right": "Izquierdo + derecho",

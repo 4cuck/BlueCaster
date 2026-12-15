@@ -756,6 +756,8 @@
   "ui.dev.auracast_receivers_hint": "Gekoppelte LE-Audio-Geräte mit BASS. Beim Start teilt BlueCaster jedem Gerät mit, welche BIS es wiedergibt.",
   "ui.dev.auracast_leave_receivers": "Nach dem Start der Wiedergabe trennen",
   "ui.dev.auracast_leave_receivers_hint": "Einige Sekunden nach dem Start der Wiedergabe trennt BlueCaster die Verbindung. Das Gerät spielt weiter; am Ende wird es nicht gestoppt.",
+  "ui.dev.auracast_big_interleaved": "BIS verschachtelt senden",
+  "ui.dev.auracast_big_interleaved_hint": "Die BIS der Übertragung wechseln sich ab, statt nacheinander zu senden. Versuchen Sie es, wenn die Empfänger von BIS 2 und 3 nach einem Neuaufbau der Übertragung aussetzen. Gilt ab dem nächsten Start der Übertragung.",
   "ui.dev.auracast_arrangement": "Wer spielt was",
   "ui.dev.auracast_rx_one": "Ein Empfänger",
   "ui.dev.auracast_rx_left_right": "Links + rechts",

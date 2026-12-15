@@ -470,6 +470,9 @@ pub struct DevDebug {
     pub le_rtn_p_to_c: Option<u8>,
     /// Interleaved CIS packing instead of sequential
     pub le_interleaved: bool,
+    /// Auracast: interleaved BIS packing in a BIG instead of sequential
+    /// (receivers of BIS 2 and 3 of 4 did not sync to a BIG set up again)
+    pub auracast_big_interleaved: bool,
     /// LE Audio jitter buffer: frames buffered over the prefill base
     /// at the start (0..=7); None: the default (3)
     pub le_buffer_margin: Option<u8>,

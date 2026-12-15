@@ -801,7 +801,8 @@ impl Render for Auracast {
             )
             .children(status);
 
-        let receivers = self.receivers_section(&c, locked, &set, cx);
+        let interleaved = snap.settings.dev_debug.auracast_big_interleaved;
+        let receivers = self.receivers_section(&c, locked, interleaved, &set, cx);
 
         let mixer = c.mixed().then(|| {
             let bigs = c.bigs();
@@ -903,6 +904,7 @@ impl Auracast {
         &self,
         c: &Choices,
         locked: bool,
+        interleaved: bool,
         set: &std::rc::Rc<impl Fn(Box<dyn FnOnce(&mut Choices)>, &mut App) + 'static>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -971,6 +973,19 @@ impl Auracast {
             move |v: &bool, _, cx| {
                 let v = *v;
                 set_l(Box::new(move |c| c.leave_receivers = v), cx);
+            },
+            cx,
+        ));
+        // A setting, not part of the broadcast: the next BIG takes it
+        section = section.child(ui::toggle(
+            "auracast-big-interleaved",
+            t("ui.dev.auracast_big_interleaved"),
+            Some(t("ui.dev.auracast_big_interleaved_hint").into()),
+            interleaved,
+            locked,
+            |v: &bool, _, cx| {
+                let v = *v;
+                app::save_settings(move |s| s.dev_debug.auracast_big_interleaved = v, cx);
             },
             cx,
         ));

@@ -756,6 +756,8 @@
   "ui.dev.auracast_receivers_hint": "BASS를 지원하는 페어링된 LE Audio 장치입니다. 브로드캐스트를 시작하면 각 장치에 재생할 BIS를 알려 줍니다.",
   "ui.dev.auracast_leave_receivers": "재생이 시작되면 연결 해제",
   "ui.dev.auracast_leave_receivers_hint": "각 기기가 재생을 시작하고 몇 초 뒤 BlueCaster가 연결을 끊습니다. 기기는 계속 재생하며, 끝날 때 중지 알림을 받지 않습니다.",
+  "ui.dev.auracast_big_interleaved": "BIS 인터리브",
+  "ui.dev.auracast_big_interleaved_hint": "브로드캐스트의 BIS를 차례로 보내지 않고 번갈아 보냅니다. 브로드캐스트를 다시 설정한 뒤 BIS 2와 3 수신기가 끊기면 사용해 보세요. 다음에 브로드캐스트를 시작할 때부터 적용됩니다.",
   "ui.dev.auracast_arrangement": "재생 배분",
   "ui.dev.auracast_rx_one": "수신기 1대",
   "ui.dev.auracast_rx_left_right": "왼쪽 + 오른쪽",

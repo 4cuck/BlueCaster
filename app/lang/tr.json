@@ -756,6 +756,8 @@
   "ui.dev.auracast_receivers_hint": "BASS destekli kayıtlı LE Audio cihazları. Yayın başladığında BlueCaster her cihaza hangi BIS'i çalacağını bildirir.",
   "ui.dev.auracast_leave_receivers": "Çalmaya başlayınca bağlantıyı kes",
   "ui.dev.auracast_leave_receivers_hint": "Oynatma başladıktan birkaç saniye sonra her alıcıyla bağlantıyı keser. Yayın bittiğinde alıcılara bildirilmez.",
+  "ui.dev.auracast_big_interleaved": "BIS'leri iç içe gönder",
+  "ui.dev.auracast_big_interleaved_hint": "Yayının BIS'leri art arda değil, sırayla gönderilir. Yayın yeniden kurulduktan sonra BIS 2 ve 3 alıcıları kopuyorsa deneyin. Yayın bir sonraki başlatılışında geçerli olur.",
   "ui.dev.auracast_arrangement": "Hangi cihaz neyi çalar",
   "ui.dev.auracast_rx_one": "Tek alıcı",
   "ui.dev.auracast_rx_left_right": "Sol + sağ",

@@ -756,6 +756,8 @@
   "ui.dev.auracast_receivers_hint": "Спарені пристрої LE Audio з BASS. Під час запуску трансляції BlueCaster повідомляє кожному, який BIS відтворювати.",
   "ui.dev.auracast_leave_receivers": "Відключатися після запуску",
   "ui.dev.auracast_leave_receivers_hint": "Через кілька секунд після початку відтворення BlueCaster відключається від пристрою. Він продовжує грати; наприкінці його не зупиняють.",
+  "ui.dev.auracast_big_interleaved": "Чергування BIS",
+  "ui.dev.auracast_big_interleaved_hint": "BIS трансляції передаються по черзі, а не один за одним. Спробуйте, якщо приймачі BIS 2 і 3 відпадають після перезапуску трансляції. Діє з наступного запуску трансляції.",
   "ui.dev.auracast_arrangement": "Хто що відтворює",
   "ui.dev.auracast_rx_one": "Один приймач",
   "ui.dev.auracast_rx_left_right": "Лівий + правий",
