@@ -248,6 +248,7 @@ Warnings under **Input Source**:
 | Set exact values | Click a point and use the fields below the graph |
 | Use the keyboard | Tab to a point; the arrow keys move it (Shift: larger steps), Page Up / Page Down change Q, Delete removes it |
 | Save the points to a file | **Export**: Equalizer APO format, which AutoEq and many other EQ apps also use |
+| Load points from a file | **Import**: replaces the points with an Equalizer APO or AutoEq parametric EQ (.txt), up to 16 filters. BlueCaster sets its own preamp |
 
 - Changes apply while the device streams, without reconnecting.
 - To keep boosts from clipping, BlueCaster lowers the level by the curve's highest boost. Raising a band therefore makes the rest quieter, rather than that band louder.
