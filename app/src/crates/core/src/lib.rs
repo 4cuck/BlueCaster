@@ -21,6 +21,7 @@ pub mod environment;
 mod health;
 pub mod hid;
 pub mod le_channels;
+pub mod le_gatt_check;
 pub mod le_sets;
 mod le_stream;
 pub mod link;

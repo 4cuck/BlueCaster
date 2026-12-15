@@ -22,7 +22,7 @@ import struct
 import time
 
 import bumble.logging
-from bumble import hci
+from bumble import hci, ll
 from bumble.a2dp import (
     A2DP_MPEG_2_4_AAC_CODEC_TYPE,
     A2DP_NON_A2DP_CODEC_TYPE,
@@ -292,6 +292,39 @@ class EmuController(Controller):
     # Called once each time the host stops an LE scan (emu_asha.py
     # --new-address-after-scan)
     scan_stopped_hooks = ()
+
+    # --le-drop-first: BlueCaster's first LE link goes down with this HCI
+    # reason (0x3E or 0x08) while its encryption is pending, as an Intel AX211
+    # lost 3 of 4 links to vivo earbuds (issue #814)
+    le_drop_first = None
+
+    def on_hci_le_enable_encryption_command(self, command):
+        connection = self.find_le_connection_by_handle(command.connection_handle)
+        reason = self.le_drop_first
+        if reason is None or connection is None:
+            return super().on_hci_le_enable_encryption_command(command)
+        self.le_drop_first = None
+        self._send_hci_command_status(hci.HCI_COMMAND_STATUS_PENDING, command.op_code)
+        print(f'LE GATT: dropping the first LE link (0x{reason:02X})', flush=True)
+        connection.send_ll_control_pdu(ll.TerminateInd(reason))
+        self.on_le_disconnected(connection, reason)
+        return None
+
+    def on_hci_le_create_connection_cancel_command(self, _command):
+        # Bumble's keeps the attempt pending, and every later connection
+        # (classic too) is refused as busy: ended here, as a controller does
+        pending = self.pending_le_connection
+        self.pending_le_connection = None
+        if pending is not None:
+            # After the Command Complete: the attempt ended (0x02)
+            asyncio.get_running_loop().call_soon(self._le_connect_cancelled)
+        return hci.HCI_StatusReturnParameters(status=hci.HCI_ErrorCode.SUCCESS)
+
+    def _le_connect_cancelled(self):
+        self.send_hci_packet(hci.HCI_LE_Connection_Complete_Event(
+            status=hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+            connection_handle=0, role=hci.Role.CENTRAL, peer_address_type=0, peer_address=hci.Address.ANY,
+            connection_interval=0, peripheral_latency=0, supervision_timeout=0, central_clock_accuracy=0))
 
     def on_hci_le_set_scan_enable_command(self, command):
         result = super().on_hci_le_set_scan_enable_command(command)
@@ -803,10 +836,10 @@ def vivo_packet(version, vendor, command, payload):
 class VivoEarbuds:
     """The control service of vivo TWS earbuds: game mode as given. They ask
     for the time after the handshake, as real ones do. drop: the earbuds end
-    the link at a write."""
+    the link at a write. on_game: called with each game mode written."""
 
-    def __init__(self, device, game, drop):
-        self.game, self.drop = int(game), drop
+    def __init__(self, device, game, drop, on_game=None):
+        self.game, self.drop, self.on_game = int(game), drop, on_game
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -838,6 +871,8 @@ class VivoEarbuds:
                 dlc.write(vivo_packet(3, 0x001B, 0x8251, bytes([0, self.game])))
             elif command == 0x0151:
                 self.game = payload[0]
+                if self.on_game:
+                    self.on_game(self.game)
                 if self.drop:
                     asyncio.ensure_future(self.connection.disconnect())
                 else:
@@ -1547,6 +1582,46 @@ class TozoEarbuds:
             self.gains = payload[:10]
 
 
+def add_le_audio_gatt(device, name, ascs):
+    """LE Audio in the GATT services only (issue #814: vivo TWS 5 Pro): PACS,
+    ASCS and CAS of le_audio/bap.py, or (ascs False) the Battery Service
+    alone. Reads of them need no encryption here; BlueCaster encrypts first."""
+    if not ascs:
+        from bumble.profiles.battery_service import BatteryService
+        device.add_service(BatteryService(lambda _: 80))
+        print('LE GATT: Battery Service only', flush=True)
+        return
+    from le_audio import bap
+    from le_audio.sink import SinkContext
+    sink = SinkContext(index=0, address=str(device.public_address), name=name, locations=0x3, sink_ases=2,
+                       channel_counts=[1, 2], device=device)
+    bap.configure_sink(sink, argparse.Namespace())
+    print('LE GATT: PACS, ASCS and CAS', flush=True)
+
+
+async def advertise_le_audio_gatt(device, name):
+    """vivo TWS 5 Pro over LE: connectable at the classic address, vivo's
+    company data and the name, no LE Audio UUID"""
+    name = name.encode()[:20]
+    data = bytes([2, 0x01, 0x06, 5, 0xFF, 0x37, 0x08, 0x01, 0x02, len(name) + 1, 0x09]) + name
+    await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC, auto_restart=True,
+                                   advertising_data=data)
+    device.on('connection', lambda c: c.transport != BT_BR_EDR_TRANSPORT and print(
+        'LE GATT: LE connection', flush=True))
+    print('LE GATT: advertising without LE Audio', flush=True)
+
+
+async def advertise_le_audio(device, name):
+    """Over LE at the classic address: a CAS general announcement and the
+    name (in place of what it advertised)"""
+    await device.stop_advertising()
+    name = name.encode()[:21]
+    data = bytes([2, 0x01, 0x06, 4, 0x16, 0x53, 0x18, 0x00, len(name) + 1, 0x09]) + name
+    await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC, auto_restart=True,
+                                   advertising_data=data)
+    print('advertising LE Audio (CAS)', flush=True)
+
+
 async def advertise_tozo(device):
     """TOZO earbuds advertise connectable at their classic address, with
     their manufacturer data: that address, a model mark and "WR" """
@@ -1580,7 +1655,7 @@ def refuse_dual_channel(sink):
 
 async def main(args):
     link = LocalLink()
-    if args.le_link_key or args.asha or args.tozo:
+    if args.le_link_key or args.asha or args.tozo or args.le_audio_gatt:
         # LE data from the address the connection uses (BTstack connects with
         # its public one), as for the LE Audio sinks
         from le_audio.controller import LeLocalLink
@@ -1598,6 +1673,7 @@ async def main(args):
         public_address=BLUECASTER_ADDRESS,
     )
     bluecaster_controller.disconnect_delay = args.disconnect_delay
+    bluecaster_controller.le_drop_first = args.le_drop_first and int(args.le_drop_first, 16)
     bluecaster_controller.encryption_change_delay = args.encryption_change_delay
     bluecaster_controller.silent_remote_version = args.silent_remote_version
     # --phone: BTstack makes the PC discoverable (inquiry scan) only on a
@@ -1637,7 +1713,7 @@ async def main(args):
     }
     if args.hfp:
         from hfp_audio import HfSide
-        HfSide(device, args.hfp, sink_controller)
+        HfSide(device, args.hfp, sink_controller, early_at=args.hfp_early_at)
     if args.avrcp_keys:
         AvrcpKeys(device, args.avrcp_keys, args.avrcp_key)
     huawei = None
@@ -1651,7 +1727,13 @@ async def main(args):
         oppo = OppoEarbuds(device, args.oppo == 'on', args.oppo_drop, args.oppo_product, args.oppo_no_change,
                            args.oppo_spatial, args.oppo_codec_write, args.oppo_no_write)
     if args.vivo:
-        VivoEarbuds(device, args.vivo == 'on', args.vivo_drop)
+        on_game = None
+        if args.vivo_le_audio_adv:
+            # LE Audio in their adverts once game mode is on
+            def on_game(game):
+                if game == 1:
+                    asyncio.ensure_future(advertise_le_audio(device, args.name))
+        VivoEarbuds(device, args.vivo == 'on', args.vivo_drop, on_game)
     sony = None
     if args.sony:
         sony = SonyHeadphones(device, args.sony_generation, args.sony == 'on', args.sony_silent, args.sony_no_ldac,
@@ -1770,6 +1852,8 @@ async def main(args):
                 protocol.on_get_all_capabilities_command = first_caps
             asyncio.ensure_future(open_a2dp(channel.connection, delay=0, on_open=on_open))
         sdp_server.on_pdu = on_sdp_pdu
+    if args.le_audio_gatt:
+        add_le_audio_gatt(device, args.name, args.le_audio_gatt == 'on')
     await device.power_on()
     # SMP over BR/EDR (Bumble serves it by default): with --ctkd as from
     # --ctkd-from's connection on (none before, as a device without it),
@@ -1797,6 +1881,8 @@ async def main(args):
         print('advertising LE Audio (CAS)', flush=True)
     if args.tozo:
         await advertise_tozo(device)
+    if args.le_audio_gatt:
+        await advertise_le_audio_gatt(device, args.name)
     await device.set_discoverable(True)
     await device.set_connectable(True)
 
@@ -2270,6 +2356,11 @@ if __name__ == '__main__':
                         help='the sink\'s public address (default %(default)s)')
     parser.add_argument('--dual-mode', action='store_true',
                         help="report BR/EDR support on BlueCaster's controller (BTstack inquires only then)")
+    parser.add_argument('--le-audio-gatt', choices=['on', 'no-ascs'],
+                        help='LE Audio in the GATT services only (on; no-ascs: the Battery Service alone), '
+                             'advertised connectable without LE Audio UUIDs (issue #814)')
+    parser.add_argument('--le-drop-first', choices=['3e', '08'],
+                        help="drop BlueCaster's first LE link with this reason while its encryption is pending")
     parser.add_argument('--le-audio-adv', action='store_true',
                         help='also advertise over LE as an LE Audio device (CAS announcement, the classic address)')
     parser.add_argument('--in-use', nargs='*', default=[], choices=CODEC_NAMES, metavar='CODEC',
@@ -2326,6 +2417,8 @@ if __name__ == '__main__':
     parser.add_argument('--vivo', choices=['off', 'on'],
                         help='serve the control channel of vivo TWS earbuds, game mode as given')
     parser.add_argument('--vivo-drop', action='store_true', help='end the link at a game mode write')
+    parser.add_argument('--vivo-le-audio-adv', action='store_true',
+                        help='with --vivo and --le-audio-gatt, advertise LE Audio once game mode is on')
     parser.add_argument('--sony', choices=['off', 'on'],
                         help='serve the control channel of Sony headphones, sound quality mode as given')
     parser.add_argument('--sony-generation', choices=['v1', 'v2'], default='v2', help='the protocol generation')
@@ -2384,6 +2477,9 @@ if __name__ == '__main__':
     parser.add_argument('--hfp', nargs='?', const='cvsd', choices=['cvsd', 'msbc', 'lc3swb'],
                         help='also an HFP hands-free unit with these codecs (cvsd: no codec negotiation), '
                              'SCO carried between the controllers (hfp_audio.py)')
+    parser.add_argument('--hfp-early-at', action='store_true',
+                        help='with --hfp, send AT+BRSF in the frame with the first credits, before the AG '
+                             'granted any (issue #899)')
     parser.add_argument('--ctkd-silent', action='store_true', help='with --ctkd, list SMP over BR/EDR, answer nothing')
     parser.add_argument('--le-link-key', choices=['on', 'off'],
                         help='LE pairing gives the public address as identity and LinkKey in its key '

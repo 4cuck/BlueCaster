@@ -100,7 +100,7 @@
   "status.connecting_retry": "Bağlantı kurulamadı, yeniden deneniyor (%d/%d)...",
   "status.asking_codec": "Kulaklıktan %s desteğini açması isteniyor...",
   "status.oppo_hi_res": "Kulaklıktan Hi-Res isteniyor...",
-  "status.vivo_le_audio": "Kulaklıkta LE Audio denetleniyor...",
+  "status.le_audio_check": "Kulaklıkta LE Audio denetleniyor...",
   "error.connect_no_answer": "Cihaz yanıt vermedi. Cihazın açık, kapsama alanında ve bağlanılabilir olduğunu denetleyin (yeni bir cihazsa eşleştirme modunda olmalı).",
   "error.connect_link_lost": "Bağlantı hemen koptu. Yeniden deneyin veya bağdaştırıcıyı cihaza yaklaştırın.",
   "error.connect_refused": "Cihaz bağlantıyı sonlandırdı. Cihaz kapanıyor, şarj oluyor veya başka bir cihaza bağlı olabilir. Cihazı denetleyip yeniden deneyin.",

@@ -100,7 +100,7 @@
   "status.connecting_retry": "接続に失敗したため再試行しています（%d/%d）...",
   "status.asking_codec": "ヘッドホンに %s の有効化を要求しています...",
   "status.oppo_hi_res": "イヤホンに Hi-Res の有効化を要求しています...",
-  "status.vivo_le_audio": "イヤホンの LE Audio を確認しています...",
+  "status.le_audio_check": "イヤホンの LE Audio を確認しています...",
   "error.connect_no_answer": "デバイスが応答しません。電源が入っているか、近くにあるか、接続できる状態か（新しいデバイスはペアリングモード）を確認してください。",
   "error.connect_link_lost": "接続がすぐに切れました。もう一度試すか、アダプターをデバイスに近づけてください。",
   "error.connect_refused": "デバイスが接続を切りました。電源を切っている途中か、充電中か、別のデバイスに接続している可能性があります。確認してから、もう一度お試しください。",

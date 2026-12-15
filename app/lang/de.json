@@ -100,7 +100,7 @@
   "status.connecting_retry": "Verbindung fehlgeschlagen, neuer Versuch (%d/%d)...",
   "status.asking_codec": "%s wird bei den Kopfhörern angefordert...",
   "status.oppo_hi_res": "Hi-Res wird bei den Ohrhörern angefordert...",
-  "status.vivo_le_audio": "Ohrhörer werden auf LE Audio geprüft...",
+  "status.le_audio_check": "Ohrhörer werden auf LE Audio geprüft...",
   "error.connect_no_answer": "Das Gerät hat nicht geantwortet. Prüfen Sie, ob es eingeschaltet, in Reichweite und verbindungsbereit ist (ein neues Gerät im Kopplungsmodus).",
   "error.connect_link_lost": "Die Verbindung brach sofort ab. Erneut versuchen oder den Adapter näher an das Gerät stellen.",
   "error.connect_refused": "Das Gerät hat die Verbindung beendet. Möglicherweise schaltet es sich aus, lädt oder ist mit einem anderen Gerät verbunden. Gerät prüfen und erneut versuchen.",
