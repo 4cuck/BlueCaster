@@ -66,7 +66,7 @@ def check(case, ctx):
     if 'reencrypt-drop' in case.tags:
         if 'the sink ends the link during re-encryption' not in sink_log:
             failures.append('the sink did not end the link during the re-encryption')
-        if not re.search(r'encryption with the stored key did not complete \(0x13\): bond kept', log):
+        if 'the link went down while the stored key secured it: bond kept' not in log:
             failures.append('BlueCaster did not keep the bond when the link went down during re-encryption')
         if pairings != 1:
             failures.append(f'expected 1 pairing (the bond kept), the log has {pairings}')
