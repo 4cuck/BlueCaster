@@ -2549,6 +2549,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let forced =
         if due.is_none() && vivo_again { le_check_due(inner, &host, &req, &remote, true, &stopped) } else { None };
     let check = due.or(forced);
+    let looking = check.is_some();
     let keys = check.as_ref().is_some_and(|(k, _)| k.is_some());
     let step = crate::le_gatt_check::step(due.is_some(), forced.is_some(), keys, || {
         vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::VIVO)
@@ -2590,6 +2591,27 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         // not asked for this again on every connection
         if records.known() {
             le_gatt_checked(inner, &addr, &req.device_name, NO_KEYS, Outcome::NoLeAudio);
+        }
+    }
+    // vivo earbuds whose LE Audio side is saved: game mode kept on, as their
+    // LE Audio comes with it. With game mode off, their LE Audio side failed
+    // on every connection, and no look ran again to turn it back on: the
+    // record said it was done (issue #947)
+    if !looking
+        && host.le_ready()
+        && remote.audio_sinks_in_use == 0
+        && !stopped()
+        && inner.le_side_used(&addr)
+        && vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::VIVO)
+    {
+        other_vendor = true;
+        if vendor::vivo::keep_game_on(&host, req.device) == Some(true) && !stopped() {
+            tracing::info!("vivo: connecting again");
+            remote = match connect_again() {
+                Ok(caps) => caps,
+                Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
+                Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+            };
         }
     }
     // A maker's setting that makes the headphones offer the codec asked for

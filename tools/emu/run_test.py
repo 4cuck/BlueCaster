@@ -698,6 +698,10 @@ NEGOTIATION = {
     # established) by the LE connect itself
     'le-gatt-vivo-beta1': ('sbc', VIVO_SINK + ['--vivo', 'off'] + LE_GATT_SINK[2:] + ['on'], 'sbc',
                            VIVO_NAME + ['--sessions', '2']),
+    # vivo earbuds whose LE Audio side is saved and whose game mode went off
+    # since (issue #947): the next classic connection turns it on again
+    'le-gatt-vivo-game-lost': ('sbc', VIVO_SINK + ['--vivo', 'off', '--vivo-game-lost'] + LE_GATT_SINK[2:] + ['on'],
+                               'sbc', VIVO_NAME + ['--sessions', '2']),
     'le-gatt-retry': ('sbc', LE_GATT_SINK + ['on', '--le-drop-first', '08'], 'sbc', ['--sessions', '2']),
     # vivo earbuds that gave no LE keys: game mode on, their adverts looked
     # at (never an LE connection); back off when they show no LE Audio, left
@@ -766,7 +770,8 @@ DEV_SETTINGS = {
     'ctkd-silent': CTKD_ON,
     'ctkd-developer-off': {'debug_mode': False, 'le_audio_experimental': True},
     **{case: {'le_audio_experimental': True} for case in ('le-gatt-found', 'le-gatt-no-ascs', 'le-gatt-no-keys',
-                                                          'le-gatt-vivo', 'le-gatt-vivo-beta1', 'le-gatt-retry',
+                                                          'le-gatt-vivo', 'le-gatt-vivo-beta1',
+                                                          'le-gatt-vivo-game-lost', 'le-gatt-retry',
                                                           'le-gatt-retry-3e', 'vivo-adverts-only',
                                                           'vivo-adverts-le-audio')},
     # Sony's protocol is developer mode only until tried with real headphones
@@ -1070,7 +1075,12 @@ LOG_CHECKS = {
                         ('bluecaster.log', LE_PAIRED, False)],
     'le-gatt-vivo': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, False), ('sink.log', LE_GATT_LINK, 1),
                      ('bluecaster.log', 'vivo: LE Audio found with game mode on (Services)', 1),
-                     ('bluecaster.log', LE_SIDE_SAVED, 1), ('bluecaster.log', LE_PAIRED, False)],
+                     ('bluecaster.log', LE_SIDE_SAVED, 1), ('bluecaster.log', LE_PAIRED, False),
+                     ('bluecaster.log', 'vivo: game mode is on, for their LE Audio side', 1)],
+    'le-gatt-vivo-game-lost': [('sink.log', GAME_ON, 2), ('sink.log', GAME_OFF, False),
+                               ('sink.log', 'game mode lost with the link', 2), ('sink.log', LE_GATT_LINK, 1),
+                               ('bluecaster.log', LE_SIDE_SAVED, 1),
+                               ('bluecaster.log', 'vivo: game mode is off, turning it on for their LE Audio side', 1)],
     'le-gatt-vivo-beta1': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, False), ('sink.log', LE_GATT_LINK, 1),
                            ('bluecaster.log', 'vivo: LE Audio found with game mode on (Services)', 1),
                            ('bluecaster.log', LE_SIDE_SAVED, 1)],
@@ -1102,6 +1112,7 @@ LE_GATT_FILES = {
     'le-gatt-no-keys': (False, 'done'),
     'le-gatt-vivo': (True, 'done'),
     'le-gatt-vivo-beta1': (True, 'done'),
+    'le-gatt-vivo-game-lost': (True, 'done'),
     'le-gatt-retry': (True, 'done'),
     'le-gatt-retry-3e': (True, 'done'),
     'vivo-adverts-only': (False, 'tried'),

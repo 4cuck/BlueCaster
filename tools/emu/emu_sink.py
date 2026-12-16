@@ -836,10 +836,11 @@ def vivo_packet(version, vendor, command, payload):
 class VivoEarbuds:
     """The control service of vivo TWS earbuds: game mode as given. They ask
     for the time after the handshake, as real ones do. drop: the earbuds end
-    the link at a write. on_game: called with each game mode written."""
+    the link at a write. on_game: called with each game mode written.
+    game_lost: game mode goes off when the classic link ends (issue #947)."""
 
-    def __init__(self, device, game, drop, on_game=None):
-        self.game, self.drop, self.on_game = int(game), drop, on_game
+    def __init__(self, device, game, drop, on_game=None, game_lost=False):
+        self.game, self.drop, self.on_game, self.game_lost = int(game), drop, on_game, game_lost
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -848,7 +849,16 @@ class VivoEarbuds:
             0x00010007, served, UUID('00000837-D102-11E1-9B23-00025B00A5A5'))
 
     def on_connection(self, connection):
+        if connection.transport != BT_BR_EDR_TRANSPORT:
+            return
         self.connection = connection
+        if self.game_lost:
+            connection.on('disconnection', lambda *_: self.lose_game())
+
+    def lose_game(self):
+        if self.game:
+            log.info('vivo control: game mode lost with the link')
+        self.game = 0
 
     def on_dlc(self, dlc):
         log.info('vivo control channel open')
@@ -1733,7 +1743,7 @@ async def main(args):
             def on_game(game):
                 if game == 1:
                     asyncio.ensure_future(advertise_le_audio(device, args.name))
-        VivoEarbuds(device, args.vivo == 'on', args.vivo_drop, on_game)
+        VivoEarbuds(device, args.vivo == 'on', args.vivo_drop, on_game, args.vivo_game_lost)
     sony = None
     if args.sony:
         sony = SonyHeadphones(device, args.sony_generation, args.sony == 'on', args.sony_silent, args.sony_no_ldac,
@@ -2417,6 +2427,8 @@ if __name__ == '__main__':
     parser.add_argument('--vivo', choices=['off', 'on'],
                         help='serve the control channel of vivo TWS earbuds, game mode as given')
     parser.add_argument('--vivo-drop', action='store_true', help='end the link at a game mode write')
+    parser.add_argument('--vivo-game-lost', action='store_true',
+                        help='with --vivo, game mode goes off when the classic link ends')
     parser.add_argument('--vivo-le-audio-adv', action='store_true',
                         help='with --vivo and --le-audio-gatt, advertise LE Audio once game mode is on')
     parser.add_argument('--sony', choices=['off', 'on'],
