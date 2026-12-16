@@ -763,6 +763,8 @@
   "ui.dev.auracast_leave_receivers_hint": "Disconnects from each receiver a few seconds after playback starts. Receivers aren't told when the broadcast ends.",
   "ui.dev.auracast_big_interleaved": "Interleaved BIS packing",
   "ui.dev.auracast_big_interleaved_hint": "Try this if BIS 2 and 3 drop out after the broadcast restarts.",
+  "ui.dev.auracast_set_volume_together": "Volume of a set's earbuds together",
+  "ui.dev.auracast_set_volume_together_hint": "Moving one earbud's volume moves the other's (sets such as JBL Tour Pro 3, where each earbud is a receiver of its own)",
   "ui.dev.auracast_check_receivers": "Look at receivers again while it broadcasts",
   "ui.dev.auracast_check_receivers_hint": "Looks for missing receivers, re-tunes silent ones and, with Disconnect once playing, checks each every minute.",
   "ui.dev.auracast_keep_big": "Keep the BIG while receivers are connected",

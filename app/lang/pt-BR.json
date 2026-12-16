@@ -763,6 +763,8 @@
   "ui.dev.auracast_leave_receivers_hint": "Desconecta cada receptor alguns segundos após o início da reprodução. Os receptores não são avisados quando a transmissão termina.",
   "ui.dev.auracast_big_interleaved": "BIS intercalados",
   "ui.dev.auracast_big_interleaved_hint": "Experimente se os BIS 2 e 3 caírem após reiniciar a transmissão.",
+  "ui.dev.auracast_set_volume_together": "Volume dos fones de um conjunto junto",
+  "ui.dev.auracast_set_volume_together_hint": "Mudar o volume de um fone muda o do outro (conjuntos como JBL Tour Pro 3, em que cada fone é um receptor próprio)",
   "ui.dev.auracast_check_receivers": "Rever os receptores durante a transmissão",
   "ui.dev.auracast_check_receivers_hint": "Procura receptores ausentes, ressintoniza os mudos e, com “Desconectar após iniciar a reprodução”, confere cada um por minuto.",
   "ui.dev.auracast_keep_big": "Manter o BIG com receptores conectados",

@@ -763,6 +763,8 @@
   "ui.dev.auracast_leave_receivers_hint": "Через несколько секунд после начала воспроизведения BlueCaster отключается от устройства. Оно продолжает играть; в конце его не останавливают.",
   "ui.dev.auracast_big_interleaved": "Чередование BIS",
   "ui.dev.auracast_big_interleaved_hint": "Попробуйте, если BIS 2 и 3 пропадают после перезапуска трансляции.",
+  "ui.dev.auracast_set_volume_together": "Громкость наушников набора вместе",
+  "ui.dev.auracast_set_volume_together_hint": "Громкость одного наушника меняет и второй (наборы, где каждый наушник отдельный приёмник, как JBL Tour Pro 3)",
   "ui.dev.auracast_check_receivers": "Возвращать приёмники во время трансляции",
   "ui.dev.auracast_check_receivers_hint": "Ищет ненайденные приёмники, заново настраивает замолчавшие, с «Отключаться после запуска» проверяет каждый раз в минуту.",
   "ui.dev.auracast_keep_big": "Не пересоздавать BIG при подключённых приёмниках",

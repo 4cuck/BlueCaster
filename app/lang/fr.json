@@ -763,6 +763,8 @@
   "ui.dev.auracast_leave_receivers_hint": "Quelques secondes après le début de la lecture, BlueCaster se déconnecte de l'appareil. Il continue de jouer ; à la fin, il n'est pas arrêté.",
   "ui.dev.auracast_big_interleaved": "BIS entrelacés",
   "ui.dev.auracast_big_interleaved_hint": "À essayer si les BIS 2 et 3 se coupent après le redémarrage de la diffusion.",
+  "ui.dev.auracast_set_volume_together": "Volume des écouteurs d'un ensemble ensemble",
+  "ui.dev.auracast_set_volume_together_hint": "Changer le volume d'un écouteur change celui de l'autre (ensembles comme JBL Tour Pro 3, où chaque écouteur est un récepteur à part)",
   "ui.dev.auracast_check_receivers": "Revoir les récepteurs pendant la diffusion",
   "ui.dev.auracast_check_receivers_hint": "Recherche les récepteurs absents, relance ceux muets et, avec « Déconnecter dès la lecture », vérifie chacun chaque minute.",
   "ui.dev.auracast_keep_big": "Garder le BIG quand des récepteurs sont connectés",

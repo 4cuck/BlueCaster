@@ -763,6 +763,8 @@
   "ui.dev.auracast_leave_receivers_hint": "Unos segundos después de que cada dispositivo empiece a sonar, BlueCaster se desconecta. Sigue sonando; al final no se le indica que pare.",
   "ui.dev.auracast_big_interleaved": "BIS intercalados",
   "ui.dev.auracast_big_interleaved_hint": "Pruébelo si los BIS 2 y 3 se caen tras reiniciar la emisión.",
+  "ui.dev.auracast_set_volume_together": "Volumen de los auriculares de un set a la vez",
+  "ui.dev.auracast_set_volume_together_hint": "Cambiar el volumen de un auricular cambia el del otro (sets como JBL Tour Pro 3, donde cada auricular es un receptor propio)",
   "ui.dev.auracast_check_receivers": "Volver a revisar los receptores durante la emisión",
   "ui.dev.auracast_check_receivers_hint": "Busca receptores ausentes, vuelve a sintonizar los mudos y, con «Desconectar al empezar a sonar», revisa cada uno cada minuto.",
   "ui.dev.auracast_keep_big": "Mantener el BIG con receptores conectados",

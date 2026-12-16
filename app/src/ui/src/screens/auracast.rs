@@ -586,7 +586,9 @@ impl Render for Auracast {
                 .collect()
         };
         let allowed = snap.settings.dev_debug.auracast_control_receivers.clone();
+        let apart = snap.settings.dev_debug.auracast_set_volume_apart;
         self.rx_list.update(cx, |l, cx| {
+            l.set_apart(apart, cx);
             l.set(rows, live, cx);
             l.set_allowed(&allowed, cx);
         });
@@ -1025,6 +1027,18 @@ impl Auracast {
             |v: &bool, _, cx| {
                 let v = *v;
                 app::save_settings(move |s| s.dev_debug.auracast_big_interleaved = v, cx);
+            },
+            cx,
+        ));
+        section = section.child(ui::toggle(
+            "auracast-set-volume-together",
+            t("ui.dev.auracast_set_volume_together"),
+            Some(t("ui.dev.auracast_set_volume_together_hint").into()),
+            !debug.auracast_set_volume_apart,
+            false,
+            |v: &bool, _, cx| {
+                let apart = !*v;
+                app::save_settings(move |s| s.dev_debug.auracast_set_volume_apart = apart, cx);
             },
             cx,
         ));

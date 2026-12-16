@@ -763,6 +763,8 @@
   "ui.dev.auracast_leave_receivers_hint": "每台裝置開始播放幾秒後，BlueCaster 會中斷與它的連線。裝置繼續播放；結束時不會通知它停止。",
   "ui.dev.auracast_big_interleaved": "交錯 BIS",
   "ui.dev.auracast_big_interleaved_hint": "如果廣播重啟後 BIS 2 和 3 斷線，請嘗試此選項。",
+  "ui.dev.auracast_set_volume_together": "同一組耳機音量連動",
+  "ui.dev.auracast_set_volume_together_hint": "調整一隻耳機的音量時另一隻也隨之改變（如 JBL Tour Pro 3 這類每隻耳機都是獨立接收器的套裝）",
   "ui.dev.auracast_check_receivers": "廣播時重新檢查接收器",
   "ui.dev.auracast_check_receivers_hint": "重新尋找缺少的接收器，重新調諧無聲的接收器；開啟「開始播放後中斷連線」時每分鐘檢查一次各接收器。",
   "ui.dev.auracast_keep_big": "接收器連線時保留 BIG",

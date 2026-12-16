@@ -763,6 +763,8 @@
   "ui.dev.auracast_leave_receivers_hint": "Oynatma başladıktan birkaç saniye sonra her alıcıyla bağlantıyı keser. Yayın bittiğinde alıcılara bildirilmez.",
   "ui.dev.auracast_big_interleaved": "BIS'leri iç içe gönder",
   "ui.dev.auracast_big_interleaved_hint": "Yayın yeniden başladıktan sonra BIS 2 ve 3 kopuyorsa bunu deneyin.",
+  "ui.dev.auracast_set_volume_together": "Bir setin kulaklık sesi birlikte",
+  "ui.dev.auracast_set_volume_together_hint": "Bir kulaklığın sesi değişince diğerininki de değişir (her kulaklığın ayrı alıcı olduğu JBL Tour Pro 3 gibi setler)",
   "ui.dev.auracast_check_receivers": "Yayın sırasında alıcıları yeniden kontrol et",
   "ui.dev.auracast_check_receivers_hint": "Eksik alıcıları arar, sessiz kalanları yeniden ayarlar, “Çalmaya başlayınca bağlantıyı kes” ile her birini dakikada bir denetler.",
   "ui.dev.auracast_keep_big": "Alıcılar bağlıyken BIG'i koru",

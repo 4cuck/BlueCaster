@@ -16,6 +16,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -93,6 +95,8 @@ pub struct ReceiverList {
     volumes: HashMap<String, Entity<RxVolume>>,
     /// The receivers let to control the player (the setting)
     allowed: Vec<String>,
+    /// A set's earbuds each at its own volume (the setting); else together
+    apart: bool,
 }
 
 impl ReceiverList {
@@ -105,6 +109,7 @@ impl ReceiverList {
             live: false,
             volumes: HashMap::new(),
             allowed: Vec::new(),
+            apart: false,
         }
     }
 
@@ -120,9 +125,32 @@ impl ReceiverList {
             v.update(cx, |v, cx| v.set_known(r.volume, cx));
         }
         self.volumes.retain(|a, _| rows.iter().any(|r| r.address == *a));
+        // A set's earbuds: each moves the others, unless kept apart
+        let head = |r: &RxRow| r.status.as_ref().and_then(|s| s.set_of.clone()).unwrap_or_else(|| r.address.clone());
+        for r in &rows {
+            let partners: Vec<(String, Entity<RxVolume>)> = if self.apart {
+                Vec::new()
+            } else {
+                rows.iter()
+                    .filter(|x| x.address != r.address && head(x).eq_ignore_ascii_case(&head(r)))
+                    .filter_map(|x| self.volumes.get(&x.address).map(|v| (x.address.clone(), v.clone())))
+                    .collect()
+            };
+            if let Some(v) = self.volumes.get(&r.address) {
+                v.update(cx, |v, _| v.partners = partners);
+            }
+        }
         if self.rows != rows || self.live != live {
             self.rows = rows;
             self.live = live;
+            cx.notify();
+        }
+    }
+
+    /// A set's earbuds each at its own volume, as the setting has it
+    pub fn set_apart(&mut self, apart: bool, cx: &mut Context<Self>) {
+        if self.apart != apart {
+            self.apart = apart;
             cx.notify();
         }
     }
@@ -258,6 +286,36 @@ impl Render for ReceiverList {
             });
             let volume = self.volumes.get(&r.address).cloned();
             let battery = r.status.as_ref().and_then(|s| s.battery).filter(|_| narrow);
+            // Between a set's two volumes (over the second's number): its
+            // earbuds' volumes together or apart
+            let apart = self.apart;
+            let together = set_of(r).is_some().then(|| {
+                // What is right of the number: mute, control, Reconnect
+                let right = match w.again {
+                    Some(again) => 32. + 32. + again + 3. * 8.,
+                    None => 3. * SQUARE + 3. * 6.,
+                };
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(right))
+                    .w(px(w.percent))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{id}-together-{ix}")))
+                            .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_set_volume_together_hint")))
+                            .child(Checkbox::new(SharedString::from(format!("{id}-together-box-{ix}"))).checked(!apart).on_change(
+                                |v: &bool, _, cx| {
+                                    let apart = !*v;
+                                    app::save_settings(move |s| s.dev_debug.auracast_set_volume_apart = apart, cx);
+                                },
+                            )),
+                    )
+            });
             let head = heads.then(|| {
                 let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
                 div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(who)
@@ -269,9 +327,11 @@ impl Render for ReceiverList {
                 .children(head)
                 .child(
                     div()
+                        .relative()
                         .flex()
                         .items_center()
                         .gap(theme::S2)
+                        .children(together)
                         .child(
                             div()
                                 .flex_1()
@@ -315,6 +375,8 @@ struct RxVolume {
     last_sent: Option<std::time::Instant>,
     pending: Option<Task<()>>,
     release: Option<Task<()>>,
+    /// The other earbuds of its set, moved with it (the setting)
+    partners: Vec<(String, Entity<RxVolume>)>,
 }
 
 impl RxVolume {
@@ -340,7 +402,16 @@ impl RxVolume {
             }
         })
         .detach();
-        RxVolume { address, slider, known: None, held: None, last_sent: None, pending: None, release: None }
+        RxVolume {
+            address,
+            slider,
+            known: None,
+            held: None,
+            last_sent: None,
+            pending: None,
+            release: None,
+            partners: Vec::new(),
+        }
     }
 
     fn set_known(&mut self, v: Option<u8>, cx: &mut Context<Self>) {
@@ -357,6 +428,15 @@ impl RxVolume {
             this.known = Some(pct);
             let m = Method::AuracastSetReceiverVolume { address: this.address.clone(), volume: pct };
             drop(app::request::<bool>(m, cx));
+            // Its set's other earbuds with it
+            for (address, v) in this.partners.clone() {
+                v.update(cx, |v, cx| {
+                    v.known = Some(pct);
+                    cx.notify();
+                });
+                let m = Method::AuracastSetReceiverVolume { address, volume: pct };
+                drop(app::request::<bool>(m, cx));
+            }
         };
         let now = cx.background_executor().now();
         let since = self.last_sent.map_or(Duration::MAX, |t| now.saturating_duration_since(t));

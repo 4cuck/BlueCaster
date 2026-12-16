@@ -763,6 +763,8 @@
   "ui.dev.auracast_leave_receivers_hint": "Einige Sekunden nach dem Start der Wiedergabe trennt BlueCaster die Verbindung. Das Gerät spielt weiter; am Ende wird es nicht gestoppt.",
   "ui.dev.auracast_big_interleaved": "BIS verschachtelt senden",
   "ui.dev.auracast_big_interleaved_hint": "Versuchen Sie dies, wenn BIS 2 und 3 nach einem Neustart der Übertragung ausfallen.",
+  "ui.dev.auracast_set_volume_together": "Lautstärke der Ohrhörer eines Sets gemeinsam",
+  "ui.dev.auracast_set_volume_together_hint": "Die Lautstärke eines Ohrhörers ändert auch die des anderen (Sets wie JBL Tour Pro 3, bei denen jeder Ohrhörer ein eigener Empfänger ist)",
   "ui.dev.auracast_check_receivers": "Empfänger während der Übertragung erneut prüfen",
   "ui.dev.auracast_check_receivers_hint": "Sucht fehlende Empfänger, stimmt stumme neu ab und prüft mit „Nach dem Start der Wiedergabe trennen“ jeden minütlich.",
   "ui.dev.auracast_keep_big": "BIG bei verbundenen Empfängern beibehalten",

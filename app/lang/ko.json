@@ -763,6 +763,8 @@
   "ui.dev.auracast_leave_receivers_hint": "각 기기가 재생을 시작하고 몇 초 뒤 BlueCaster가 연결을 끊습니다. 기기는 계속 재생하며, 끝날 때 중지 알림을 받지 않습니다.",
   "ui.dev.auracast_big_interleaved": "BIS 인터리브",
   "ui.dev.auracast_big_interleaved_hint": "브로드캐스트를 다시 시작한 뒤 BIS 2와 3이 끊기면 사용해 보세요.",
+  "ui.dev.auracast_set_volume_together": "세트 이어버드 볼륨 함께",
+  "ui.dev.auracast_set_volume_together_hint": "한쪽 이어버드 볼륨을 바꾸면 다른 쪽도 바뀝니다(JBL Tour Pro 3처럼 이어버드마다 별도 수신기인 세트)",
   "ui.dev.auracast_check_receivers": "브로드캐스트 중 수신기 다시 확인",
   "ui.dev.auracast_check_receivers_hint": "없는 수신기를 다시 찾고, 소리 없는 수신기를 다시 맞추며, “재생이 시작되면 연결 해제” 시 매분 각 수신기를 확인합니다.",
   "ui.dev.auracast_keep_big": "수신기가 연결된 동안 BIG 유지",
