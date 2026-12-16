@@ -2273,6 +2273,7 @@ fn auracast_receivers(
                 detail: r.detail,
                 battery: r.battery,
                 set_of: r.set_of,
+                muted: r.muted,
             })
             .collect(),
     }
@@ -6159,6 +6160,16 @@ impl CoreState {
                 tracing::info!(
                     "IPC: auracast.set_receiver_volume {volume}%: {}",
                     if asked { "asked" } else { "kept for its next broadcast" }
+                );
+                Ok(Value::Bool(asked))
+            }
+            Method::AuracastMuteReceiver { address, muted } => {
+                self.developer_only()?;
+                let asked = bluecaster_core::auracast_assist::mute(&address, muted);
+                tracing::info!(
+                    "IPC: auracast.mute_receiver {}: {}",
+                    if muted { "mute" } else { "unmute" },
+                    if asked { "asked" } else { "not a receiver of the broadcast" }
                 );
                 Ok(Value::Bool(asked))
             }

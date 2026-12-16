@@ -40,4 +40,9 @@ battery: number | null,
  * Another earbud of the set of the receiver at this address (listed
  * right before it), told with it: shown under its name
  */
-set_of: string | null, };
+set_of: string | null, 
+/**
+ * Off its BIS by its own button or by auracast.mute_receiver (it keeps
+ * the PA): not told again until it plays or is unmuted
+ */
+muted: boolean, };

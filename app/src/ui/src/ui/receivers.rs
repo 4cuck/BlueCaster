@@ -214,6 +214,7 @@ impl Render for ReceiverList {
                 .filter(|x| x.address.eq_ignore_ascii_case(&head) || set_of(x).is_some_and(|s| s.eq_ignore_ascii_case(&head)))
                 .map(|x| x.address.to_ascii_uppercase())
                 .collect();
+            let mute_set = set.clone();
             let control = ui::button(
                 SharedString::from(format!("{id}-control-{ix}")),
                 SharedString::default(),
@@ -234,6 +235,24 @@ impl Render for ReceiverList {
                     },
                     cx,
                 );
+            });
+            // Off its BIS or back on: its own mute button does the same
+            let muted = r.status.as_ref().is_some_and(|s| s.muted);
+            let mute = ui::button(
+                SharedString::from(format!("{id}-mute-{ix}")),
+                SharedString::default(),
+                if muted { ButtonKind::Strong } else { ButtonKind::Default },
+            )
+            .icon(ui::icon(IconName::SpeakerMute))
+            .disabled(!live || r.status.is_none())
+            .accessibility_label(t("ui.dev.auracast_rx_mute"))
+            .tooltip(t(if muted { "ui.dev.auracast_rx_mute_on" } else { "ui.dev.auracast_rx_mute_off" }))
+            .on_click(move |_, _, cx| {
+                // An earbud's set together
+                for address in &mute_set {
+                    let m = Method::AuracastMuteReceiver { address: address.clone(), muted: !muted };
+                    app::run(app::request::<bool>(m, cx), cx).detach();
+                }
             });
             let volume = self.volumes.get(&r.address).cloned();
             let head = heads.then(|| {
@@ -262,6 +281,7 @@ impl Render for ReceiverList {
                         .child(
                             div().flex_1().min_w_0().children(volume.map(|v| RxVolumeView { v, percent: w.percent })),
                         )
+                        .child(div().flex_none().child(mute))
                         .child(div().flex_none().child(control))
                         .child(div().flex_none().child(again)),
                 )

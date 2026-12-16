@@ -600,6 +600,7 @@ impl LeCtx<'_> {
                 }
                 let queue = self.core.queue.clone().unwrap_or_default();
                 self.core.iso.start_bigs(self.stack, &all, queue, frame_us, depth);
+                *BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
                 if let Some((start, _)) = start {
                     start(true);
                 }
@@ -748,6 +749,16 @@ pub fn last_player_command() -> Option<([u8; 6], u8)> {
 pub fn receiver_silenced(addr: &[u8; 6]) -> bool {
     ON_AIR.load(std::sync::atomic::Ordering::Acquire)
         && SILENCED.lock().unwrap_or_else(|e| e.into_inner()).contains(addr)
+}
+
+/// When the BIGs were last set up (at the start, again after slow sending,
+/// at a new configuration)
+static BIG_SET_UP: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The BIGs were set up within `within`: a receiver that leaves its BIS now
+/// most likely lost them so (it is told again), not muted by itself
+pub fn big_set_up_within(within: std::time::Duration) -> bool {
+    BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < within)
 }
 
 /// A broadcast is on air now

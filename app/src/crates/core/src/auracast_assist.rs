@@ -312,6 +312,9 @@ pub struct Receiver {
     pub battery: Option<u8>,
     /// [`Job::set_of`]
     pub set_of: Option<String>,
+    /// Off its BIS by its own button or by [`mute`]: not told again until
+    /// it plays or is unmuted
+    pub muted: bool,
 }
 
 /// The receivers of the last [`Assistants::start`], and its number: the
@@ -344,6 +347,40 @@ pub fn reconnect(address: &str) -> bool {
         kicks.1.push(index);
     }
     true
+}
+
+/// Mute / unmute asked for receivers ([`mute`]): the start they belong to,
+/// their indexes and whether muted
+static MUTES: Mutex<(u64, Vec<(usize, bool)>)> = Mutex::new((0, Vec::new()));
+
+/// Asks the assistant of the receiver at `address` (of the broadcast
+/// running) to take it off its BIS (it keeps the PA: muted, not told again)
+/// or to put it back on them. False: no such receiver.
+pub fn mute(address: &str, muted: bool) -> bool {
+    let (run, index) = {
+        let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = list.1.iter().position(|r| r.address.eq_ignore_ascii_case(address.trim())) else {
+            return false;
+        };
+        (list.0, index)
+    };
+    let mut asks = MUTES.lock().unwrap_or_else(|e| e.into_inner());
+    if asks.0 != run {
+        *asks = (run, Vec::new());
+    }
+    asks.1.retain(|(x, _)| *x != index);
+    asks.1.push((index, muted));
+    true
+}
+
+/// [`mute`] asked for the receiver at `i` (once): muted or not
+fn take_mute(i: At) -> Option<bool> {
+    let mut asks = MUTES.lock().unwrap_or_else(|e| e.into_inner());
+    if asks.0 != i.run {
+        return None;
+    }
+    let pos = asks.1.iter().position(|(x, _)| *x == i.index)?;
+    Some(asks.1.remove(pos).1)
 }
 
 /// The volume each receiver of a start is to have (VCP Volume_Setting) and
@@ -519,6 +556,7 @@ impl Assistants {
                     detail: String::new(),
                     battery: None,
                     set_of: j.set_of.clone(),
+                    muted: false,
                 })
                 .collect();
             *VOLUMES.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -675,15 +713,15 @@ fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str
 }
 
 /// A Broadcast Receive State told; the state when it has a source
-/// A receiver that left all its BIS (none, not "failed to synchronize")
-/// while it keeps the PA and that may control the player (Developer >
-/// Debug's auracast_control_receivers): Xiaomi Buds 5's own pause button
-/// does that. Not told again then, as a signal lost or a BIG set up again
-/// would be.
-fn paused_by_itself(s: &bass::ReceiveState, address: &str) -> bool {
-    left_its_bis(s)
-        && bt_host::broadcast_on_air()
-        && bt_host::parse_addr(address).is_some_and(|a| !bt_host::receiver_silenced(&a))
+/// A receiver leaving its BIS this long after the BIGs were set up (or
+/// later) left them by itself: its own mute or pause button (HomeBuddy,
+/// Xiaomi Buds 5), not told again. Sooner it lost them so: told again.
+const SET_UP_SETTLES: Duration = Duration::from_secs(10);
+
+/// It may control the player (Developer > Debug's
+/// auracast_control_receivers)
+fn controls(address: &str) -> bool {
+    bt_host::parse_addr(address).is_some_and(|a| !bt_host::receiver_silenced(&a))
 }
 
 /// A receiver that plays on but paused the player itself (JBL Tour Pro 3
@@ -1229,6 +1267,8 @@ fn assist(
     // It left its BIS by itself (its pause) and may control the player:
     // left as it is until it plays again
     let mut paused = false;
+    // Off its BIS by itself or by [`mute`]: not told again
+    let mut muted = false;
     let mut resyncs = 0u32;
     let mut last_resync: Option<Instant> = None;
     // The link down at this many checks in a row; when to connect again
@@ -1265,6 +1305,24 @@ fn assist(
                 } else {
                     (down_checks, reconnect_at) = (down_checks.max(2), None);
                 }
+            }
+        }
+        // Muted or unmuted from the app: off its BIS (PA kept) or back on
+        if let Some(m) = take_mute(i) {
+            match source_id {
+                Some(sid) if !left && host.le_connected(id) => {
+                    let bis = if m { vec![0; source.bis_sync.len()] } else { source.bis_sync.clone() };
+                    out(&format!("Assistant {who}: {} as asked", if m { "muted" } else { "unmuted" }));
+                    let w = bass::modify_source(sid, source.pa_sync, source.pa_interval, &bis);
+                    if let Err(e) = host.le_write(id, cp, w) {
+                        out(&format!("Assistant {who}: Modify Source refused (0x{e:02X})"));
+                    }
+                    // Its own pause is over once muted from here: no Play at its return
+                    (muted, paused) = (m, false);
+                    update(i, |r| r.muted = m);
+                    (lost_since, resyncs, last_resync) = (None, 0, None);
+                }
+                _ => out(&format!("Assistant {who}: not connected with the source: {} not sent", if m { "mute" } else { "unmute" })),
             }
         }
         if let Some(v) = take_volume(i) {
@@ -1362,18 +1420,25 @@ fn assist(
                     {
                         host.le_player_command(a, le_audio::mcp_model::OP_PLAY);
                     }
-                    paused = false;
+                    (paused, muted) = (false, false);
+                    update(i, |r| r.muted = false);
                     played = true;
                     (lost_since, resyncs, last_resync) = (None, 0, None);
-                } else if played && paused_by_itself(&s, &job.address) {
-                    if !paused {
-                        out(&format!("Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"));
-                        // It sends no command (Xiaomi Buds 5): the player pauses
-                        if let Some(a) = bt_host::parse_addr(&job.address) {
-                            host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
+                } else if played && left_its_bis(&s) && (muted || !bt_host::big_set_up_within(SET_UP_SETTLES)) {
+                    if !muted {
+                        muted = true;
+                        update(i, |r| r.muted = true);
+                        if controls(&job.address) {
+                            out(&format!("Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"));
+                            // It sends no command (Xiaomi Buds 5): the player pauses
+                            if let Some(a) = bt_host::parse_addr(&job.address) {
+                                host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
+                            }
+                            paused = true;
+                        } else {
+                            out(&format!("Assistant {who}: it left the BIS with the PA kept (muted on it): left as it is"));
                         }
                     }
-                    paused = true;
                     (lost_since, resyncs, last_resync) = (None, 0, None);
                 } else if played && matches!(phase, Phase::Synced | Phase::Added) {
                     // Without the PA too it is told the same way (its link
@@ -1390,7 +1455,7 @@ fn assist(
                 let detail = match () {
                     _ if phase != Phase::Synced => detail,
                     _ if paused => "paused on it",
-                    _ if played && left_its_bis(&s) => "muted on it",
+                    _ if muted => "muted on it",
                     _ => detail,
                 };
                 set_phase(i, phase, detail);

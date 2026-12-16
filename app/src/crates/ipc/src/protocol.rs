@@ -1467,6 +1467,10 @@ pub struct AuracastReceiverStatus {
     /// right before it), told with it: shown under its name
     #[serde(default)]
     pub set_of: Option<String>,
+    /// Off its BIS by its own button or by auracast.mute_receiver (it keeps
+    /// the PA): not told again until it plays or is unmuted
+    #[serde(default)]
+    pub muted: bool,
 }
 
 /// auracast.receivers
@@ -3699,6 +3703,12 @@ pub enum Method {
     /// one of them (auracast.receivers shows what it does next)
     #[serde(rename = "auracast.reconnect_receiver")]
     AuracastReconnectReceiver { address: String },
+    /// -> bool: the receiver at `address` (one of the running broadcast's
+    /// receivers) taken off its BIS, keeping the PA (`muted`), or put back
+    /// on them; its own mute button does the same and either undoes the
+    /// other. false: it is not one of them
+    #[serde(rename = "auracast.mute_receiver")]
+    AuracastMuteReceiver { address: String, muted: bool },
     /// -> bool: the own volume (0-100 %, VCP) of the receiver at `address`:
     /// kept for it and set each time it is connected for a broadcast; while
     /// one runs it is set now (its link connected again for it if it was
