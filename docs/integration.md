@@ -159,7 +159,7 @@ A client needs no state of its own. The client keeps the last snapshot and appli
 - Every state event carries the next revision (`rev` + 1).
 - A gap means an event was lost: send `state.snapshot` for a new one.
 - If a client reads too slowly, the core also sends the client a new `snapshot` unprompted.
-- Non-state events (`link`, `log`, `receiver`, `rfcomm_data`, `rfcomm_closed`, `media_button`) carry the current revision and do not advance it.
+- Non-state events (`link`, `log`, `receiver`, `rfcomm_data`, `rfcomm_closed`, `gatt_notification`, `gatt_closed`, `media_button`) carry the current revision and do not advance it.
 
 When the core shuts down, it sends the event `bye` and closes the pipe.
 
@@ -207,6 +207,7 @@ Methods for tools:
 | `diag.subscribe` | `logs` (level or `null`), `link` (bool), `receiver` (bool, optional) | `null`; starts or stops `log` / `link` / `receiver` events for this connection |
 | `diag.info` | `{"mask": bool}` (optional) | `DiagInfo` (the "copy diagnostic info" text) |
 | `rfcomm.open`, `rfcomm.send`, `rfcomm.close` | see [RFCOMM passthrough](#rfcomm-passthrough) | |
+| `gatt.devices`, `gatt.open`, `gatt.read`, `gatt.write`, `gatt.subscribe`, `gatt.close` | see [GATT passthrough](#gatt-passthrough) | |
 
 {: .note }
 Send both `logs` and `link` with every `diag.subscribe`. Each call sets both, so leaving out `logs` turns log events off.
@@ -250,7 +251,7 @@ Available when `welcome.features` contains `"rfcomm"` (2.0.2-beta.10 and later).
 - The answer comes within 20 s, even when queued behind other opens, so wait at least 25 s.
 - Errors: `rfcomm.not_connected`, `rfcomm.service_not_found`, `rfcomm.service_reserved`, `rfcomm.open_failed`, `rfcomm.busy`.
 - The headset and hands-free services (`1108`, `1112`, `111E`, `111F`) are refused with `rfcomm.service_reserved`, in either UUID form. BlueCaster uses them for the headset microphone.
-- The passthrough needs a Classic (A2DP) connection. For a device connected over LE Audio, `rfcomm.open` always returns `rfcomm.not_connected`.
+- The passthrough needs a Classic (A2DP) connection. For a device connected over LE Audio, `rfcomm.open` always returns `rfcomm.not_connected`. Use the [GATT passthrough](#gatt-passthrough) for such devices.
 - Many headphones accept only one client on their control service. Once a client opens a channel to the headphones, BlueCaster closes its own control channel. BlueCaster reopens that channel when the client's pipe connection ends.
 - While the client controls the headphones, BlueCaster shows the noise control, equalizer and multipoint settings that the headphones report to the client. Users can't change them in BlueCaster.
 
@@ -278,6 +279,56 @@ A channel also closes when the pipe connection ends, or with an `rfcomm_closed` 
 | `disconnected` | The A2DP connection ended |
 | `stopped` | The Bluetooth stack stopped |
 | `overflow` | The client left more than 1 MiB of received data unread |
+
+## GATT passthrough
+
+Available when `welcome.features` contains `"gatt"`. The GATT passthrough does for LE devices what the RFCOMM passthrough does for Classic ones. A tool reaches the headphones' own GATT services (for example Qualcomm GAIA, `00001100-d102-11e1-9b23-00025b00a5a5`) over the LE link BlueCaster already has. Windows itself does not see headphones connected through BlueCaster over LE.
+
+Only vendor services are passed through: 128-bit UUIDs, and the member UUIDs `FD00`-`FFFF` (for example Fast Pair, `FE2C`). Standard Bluetooth SIG services (16-bit UUIDs below `FD00`, such as LE Audio, battery and device information) and the hearing aid service (`FDF0`) are reserved for BlueCaster. `gatt.open` rejects them with `gatt.service_reserved`. It also rejects a vendor service that one of BlueCaster's own tools is using at that moment, such as Developer > Tools > GAIA.
+
+UUIDs are given as for `rfcomm.open`: a full 128-bit UUID or a 16-bit `"xxxx"` on the Bluetooth base UUID. The core answers with full lower-case 128-bit UUIDs.
+
+### Finding the device and its services
+
+`gatt.devices` → `GattDevice[]`: the LE devices connected to BlueCaster, each `{address, name, services}`. `services` lists the services `gatt.open` takes, each with its characteristics `{uuid, properties}`. `properties` holds any of `read`, `write`, `write_without_response`, `notify`, `indicate`.
+
+Earbuds connected over LE Audio are two devices, one per earbud. A vendor service may be on one of them or on both.
+
+### Opening a session
+
+`gatt.open {address, service}` → `{session_id, characteristics}`
+
+- `address` must be an LE device connected to BlueCaster (`gatt.devices`). The core never connects or pairs for this (`gatt.not_connected`).
+- Errors: `gatt.not_connected`, `gatt.service_not_found`, `gatt.service_reserved`.
+
+### Reading, writing and notifications
+
+`characteristic` is a characteristic's UUID from the session's `characteristics`. Each request is answered once the device has answered. The requests of one connection run in order.
+
+| Method | Parameters | Result |
+|:--|:--|:--|
+| `gatt.read` | `session_id`, `characteristic` | `{data}`, base64; a long value is read whole |
+| `gatt.write` | `session_id`, `characteristic`, `data` (base64, at most 512 bytes), `without_response` (bool, optional) | `null`. A Write Request, which the device answers. With `without_response`, a Write Command (at most the ATT MTU - 3 bytes) |
+| `gatt.subscribe` | `session_id`, `characteristic` | `null`. Turns on notifications, or indications for a characteristic that only indicates |
+| `gatt.close` | `session_id` | `null`. No `gatt_closed` follows |
+
+- Notifications arrive as `gatt_notification` events `{session_id, characteristic, data}`, only on the connection that opened the session.
+- Errors: `gatt.no_session`, `gatt.no_characteristic`, `gatt.failed` (the device's ATT error, for example `0x03` write not permitted), `gatt.timeout` (no answer in time: the request may or may not have completed), `gatt.bad_request`.
+- Notifications stay on in the device after `gatt.close`. The core stops passing them on.
+- If two clients open the same service, both receive all of its notifications.
+
+{: .warning }
+As with RFCOMM, the LE link carries the audio too. Send large amounts of data slowly.
+
+### End of a session
+
+A session also ends when the pipe connection ends, or with a `gatt_closed` event `{session_id, reason}`:
+
+| `reason` | Meaning |
+|:--|:--|
+| `disconnected` | The LE link to the device went down |
+| `stopped` | The Bluetooth stack stopped |
+| `overflow` | The client left more than 1 MiB of notifications unread |
 
 ## Headphone buttons
 

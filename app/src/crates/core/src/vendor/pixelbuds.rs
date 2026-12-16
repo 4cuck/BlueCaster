@@ -27,9 +27,12 @@
 //! read back after each write the earbuds accept.
 //!
 //! Off, noise cancellation and transparency are offered once the mode read
-//! answers: every model with this service has them. A mode the earbuds
-//! refuse is no longer offered. When the mode read never answers, nothing
-//! is offered.
+//! answers: every model with this service has them; a mode value not known
+//! here leaves the mode in force unset. A mode the earbuds refuse twice is
+//! no longer offered. When no channel answers the probe, or the mode read
+//! goes unanswered, it is sent again after growing pauses (about 40
+//! seconds in all); then nothing is offered, and a channel that carries
+//! nothing else is closed.
 //!
 //! While another app controls the earbuds, its calls are only watched: the
 //! mode, multipoint and equalizer shown come from the earbuds' answers to
@@ -132,6 +135,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(3);
 const READ_TRIES: u32 = 2;
 /// How long a write and its read-back are waited for
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+/// When the probe, or the mode read, went unanswered through its tries: the
+/// pauses before it is sent again, as the earbuds may take a while to
+/// settle once connected (about 40 seconds in all). Then noise control
+/// gives up on the channel.
+const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(4), Duration::from_secs(8), Duration::from_secs(16)];
 
 /// The CRC-32 of the frames (reflected 0xEDB88320, init and final XOR all ones)
 fn crc32(data: &[u8]) -> u32 {
@@ -460,6 +468,8 @@ fn noise_mode(value: u64) -> Option<NoiseMode> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Setting {
     Noise(NoiseMode),
+    /// A listening mode value not known here
+    NoiseUnknown(u64),
     /// Whether the gesture's cycle has Adaptive
     Loop {
         adaptive: bool,
@@ -474,7 +484,7 @@ impl Setting {
     /// Its setting number; None: one not read here
     fn id(self) -> Option<u32> {
         match self {
-            Setting::Noise(_) => Some(SETTING_NOISE),
+            Setting::Noise(_) | Setting::NoiseUnknown(_) => Some(SETTING_NOISE),
             Setting::Loop { .. } => Some(SETTING_LOOP),
             Setting::Multipoint(_) => Some(SETTING_MULTIPOINT),
             Setting::Eq(_) => Some(SETTING_EQ),
@@ -487,7 +497,7 @@ fn setting(payload: &[u8]) -> Option<Setting> {
     let value = sub(&fields(payload)?, 4)?;
     let value = fields(&value)?;
     if let Some(v) = varint_field(&value, SETTING_NOISE) {
-        return noise_mode(v).map(Setting::Noise);
+        return Some(noise_mode(v).map_or(Setting::NoiseUnknown(v), Setting::Noise));
     }
     if let Some(cycle) = sub(&value, SETTING_LOOP) {
         let cycle = fields(&cycle)?;
@@ -557,7 +567,10 @@ struct Pixel {
     reads: u32,
     read_until: Option<Instant>,
     adaptive: bool,
+    /// Modes refused twice: no longer offered
     refused: Vec<NoiseMode>,
+    /// Modes refused once
+    refused_once: Vec<NoiseMode>,
     asked: Option<Asked>,
     calls: Vec<(u32, Call)>,
     next_call: u32,
@@ -565,6 +578,16 @@ struct Pixel {
     /// go through `frames`), and its calls still open
     app_frames: Frames,
     app_calls: Vec<AppCall>,
+    /// Pauses taken after the probe or the mode read went unanswered
+    /// ([`SETTLE_AGAIN`])
+    rounds: u8,
+    /// When the probe or the mode read is sent again
+    again: Option<Instant>,
+    /// The earbuds reported something besides the mode (batteries,
+    /// multipoint, the equalizer): the channel is of use without it
+    other: bool,
+    /// Nothing answers through every pause: the session closes the channel
+    wrong_place: bool,
 }
 
 /// A call another app made, by channel and call id
@@ -594,10 +617,25 @@ impl Pixel {
             read_until: None,
             adaptive: false,
             refused: Vec::new(),
+            refused_once: Vec::new(),
             asked: None,
             calls: Vec::new(),
             next_call: FIRST_CALL,
+            rounds: 0,
+            again: None,
+            other: false,
+            wrong_place: false,
         }
+    }
+
+    /// The probe or the mode read went unanswered through its tries: a
+    /// pause before it is sent again, or, once the pauses ran out, false
+    fn pause(&mut self, what: &str, now: Instant) -> bool {
+        let Some(&pause) = SETTLE_AGAIN.get(usize::from(self.rounds)) else { return false };
+        self.rounds += 1;
+        tracing::info!("{NAME}: no answer to the {what} yet, asking again in {} s", pause.as_secs());
+        self.again = Some(now + pause);
+        true
     }
 
     fn probe(&mut self, now: Instant, out: &mut Out) {
@@ -636,28 +674,44 @@ impl Pixel {
         out.status.noise_modes = modes;
     }
 
-    fn noise_now(&mut self, mode: NoiseMode, out: &mut Out) {
+    /// The mode in force, as reported; None: a value not known here (the
+    /// modes are offered all the same)
+    fn noise_now(&mut self, mode: Option<NoiseMode>, out: &mut Out) {
         self.has_noise = true;
         self.read_until = None;
-        self.adaptive |= mode == NoiseMode::Adaptive;
-        self.refused.retain(|&m| m != mode);
-        if self.asked.is_some_and(|a| a.mode == mode) {
+        self.again = None;
+        if let Some(mode) = mode {
+            self.adaptive |= mode == NoiseMode::Adaptive;
+            self.refused.retain(|&m| m != mode);
+            self.refused_once.retain(|&m| m != mode);
+        }
+        if self.asked.is_some_and(|a| Some(a.mode) == mode) {
             self.asked = None;
         }
-        out.status.noise = Some(mode);
+        out.status.noise = mode;
         self.modes(out);
     }
 
     /// A setting's value the earbuds reported
     fn setting_now(&mut self, s: Setting, out: &mut Out) {
         match s {
-            Setting::Noise(mode) => self.noise_now(mode, out),
+            Setting::Noise(mode) => self.noise_now(Some(mode), out),
+            Setting::NoiseUnknown(v) => {
+                tracing::info!("{NAME}: listening mode value {v} is not one of ours");
+                self.noise_now(None, out);
+            }
             Setting::Loop { adaptive } => {
                 self.adaptive |= adaptive;
                 self.modes(out);
             }
-            Setting::Multipoint(on) => out.status.multipoint = Some(on),
-            Setting::Eq(gains) => out.status.eq = Some(eq_status(gains)),
+            Setting::Multipoint(on) => {
+                self.other = true;
+                out.status.multipoint = Some(on);
+            }
+            Setting::Eq(gains) => {
+                self.other = true;
+                out.status.eq = Some(eq_status(gains));
+            }
             Setting::Other => {}
         }
     }
@@ -679,6 +733,7 @@ impl Pixel {
                 tracing::info!("{NAME}: control answers on channel {}", p.channel);
                 self.channel = Some(p.channel);
                 self.probe_until = None;
+                self.again = None;
                 let now = Instant::now();
                 self.read_noise(p.channel, now, out);
                 out.send(read_setting(p.channel, SETTING_LOOP, READ_LOOP_CALL));
@@ -711,6 +766,7 @@ impl Pixel {
             }
             (SERVER_STREAM, RUNTIME_CALL) => {
                 if let Some([case, left, right]) = batteries(&p.payload) {
+                    self.other = true;
                     out.status.case = case;
                     out.status.left = left;
                     out.status.right = right;
@@ -752,15 +808,22 @@ impl Pixel {
                     out.send(read_setting(channel, SETTING_NOISE, id));
                 }
             }
+            // Still offered after a first refusal, which may be of the
+            // moment; no longer after a second
             Call::Write(mode) => {
-                tracing::info!("{NAME}: {mode:?} refused (status {})", p.status);
                 if current {
                     self.asked = None;
                 }
-                if !self.refused.contains(&mode) {
-                    self.refused.push(mode);
+                if !self.refused_once.contains(&mode) {
+                    tracing::info!("{NAME}: {mode:?} refused (status {})", p.status);
+                    self.refused_once.push(mode);
+                } else {
+                    tracing::info!("{NAME}: {mode:?} refused again (status {}), no longer offered", p.status);
+                    if !self.refused.contains(&mode) {
+                        self.refused.push(mode);
+                    }
+                    self.modes(out);
                 }
-                self.modes(out);
             }
             Call::WriteSetting(id) if p.kind == RESPONSE && p.status == OK => {
                 let call = self.call_id(Call::ReadBack(id));
@@ -829,6 +892,7 @@ impl Pixel {
         }
         let shown = |s: Setting, out: &mut Out| match s {
             Setting::Noise(mode) => out.status.noise = Some(mode),
+            Setting::NoiseUnknown(_) => out.status.noise = None,
             Setting::Multipoint(on) => out.status.multipoint = Some(on),
             Setting::Eq(gains) => out.status.eq = Some(eq_status(gains)),
             Setting::Loop { .. } | Setting::Other => {}
@@ -900,7 +964,13 @@ impl Protocol for Pixel {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        [self.probe_until, self.read_until, self.asked.map(|a| a.until)].into_iter().flatten().min()
+        [self.probe_until, self.read_until, self.asked.map(|a| a.until), self.again].into_iter().flatten().min()
+    }
+
+    /// No channel answered the probe through every pause; or the mode read
+    /// went unanswered so, and nothing else came on the channel
+    fn wrong_place(&self) -> bool {
+        self.wrong_place
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
@@ -908,15 +978,31 @@ impl Protocol for Pixel {
             self.probe_until = None;
             if self.probes < PROBE_TRIES {
                 self.probe(now, out);
-            } else {
-                tracing::info!("{NAME}: no channel answered, no noise control");
+            } else if !self.pause("probe", now) {
+                tracing::info!("{NAME}: no channel answered, no noise control here");
+                self.wrong_place = true;
             }
         }
         if self.read_until.is_some_and(|t| t <= now) {
             self.read_until = None;
             match self.channel {
                 Some(channel) if self.reads < READ_TRIES => self.read_noise(channel, now, out),
-                _ => tracing::info!("{NAME}: listening mode never read, no noise control"),
+                _ => {
+                    if !self.pause("listening mode read", now) {
+                        tracing::info!("{NAME}: listening mode never read, no noise control");
+                        // Kept open only while it carries something else
+                        self.wrong_place = !self.other;
+                    }
+                }
+            }
+        }
+        if self.again.is_some_and(|t| t <= now) {
+            self.again = None;
+            // A read only, never a write
+            match self.channel {
+                None => self.probe(now, out),
+                Some(channel) if !self.has_noise => self.read_noise(channel, now, out),
+                Some(_) => {}
             }
         }
         if let Some(a) = self.asked.filter(|a| a.until <= now) {
@@ -1103,11 +1189,17 @@ mod tests {
         assert_eq!(out.status.noise, Some(Anc));
         assert!(p.asked.is_none());
 
-        // A refused write: the mode is no longer offered
+        // A refused write: still offered (was: dropped at once); refused
+        // again, no longer offered. Never sent again by itself.
         p.set_noise(Adaptive, &mut out);
         sent(&mut out);
         p.received(&reply(SERVER_ERROR, 102, WRITE_SETTING, "", FAILED_PRECONDITION), &mut out);
         assert_eq!(out.status.noise, Some(Anc));
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency, Adaptive]);
+        assert!(sent(&mut out).is_empty());
+        p.set_noise(Adaptive, &mut out);
+        sent(&mut out);
+        p.received(&reply(SERVER_ERROR, 103, WRITE_SETTING, "", FAILED_PRECONDITION), &mut out);
         assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
 
         // Changed on the earbuds, with the battery in the same piece
@@ -1436,7 +1528,8 @@ mod tests {
 
     #[test]
     fn unanswered() {
-        // No channel answers: probed twice, then nothing offered
+        // Was: probed twice, then nothing offered with the channel kept
+        // open. Now probed again after each pause, then the session moves on.
         let mut p = Pixel::new();
         let mut out = Out::default();
         p.start(&mut out);
@@ -1444,20 +1537,89 @@ mod tests {
         let later = Instant::now() + PROBE_TIMEOUT;
         p.timer(later, &mut out);
         assert_eq!(sent(&mut out).len(), 6);
-        p.timer(later + PROBE_TIMEOUT, &mut out);
+        let mut t = later + PROBE_TIMEOUT;
+        for pause in SETTLE_AGAIN {
+            p.timer(t, &mut out);
+            assert!(sent(&mut out).is_empty());
+            assert_eq!(p.deadline(), Some(t + pause));
+            assert!(!p.wrong_place());
+            t += pause;
+            p.timer(t, &mut out);
+            assert_eq!(sent(&mut out).len(), 6);
+            t += PROBE_TIMEOUT;
+        }
+        p.timer(t, &mut out);
         assert!(sent(&mut out).is_empty());
         assert!(p.deadline().is_none());
+        assert!(p.wrong_place());
         assert!(out.status.noise_modes.is_empty());
 
-        // The mode read never answers: read twice, nothing offered
+        // The mode read never answers: read twice, then again after each
+        // pause; nothing else came, so the session moves on
         let (mut p, mut out) = ready();
         sent(&mut out);
         let later = Instant::now() + READ_TIMEOUT;
         p.timer(later, &mut out);
         assert_eq!(sent(&mut out), [read_setting(18, SETTING_NOISE, READ_NOISE_CALL)]);
-        p.timer(later + READ_TIMEOUT, &mut out);
+        let mut t = later + READ_TIMEOUT;
+        for pause in SETTLE_AGAIN {
+            p.timer(t, &mut out);
+            assert!(sent(&mut out).is_empty());
+            t += pause;
+            p.timer(t, &mut out);
+            assert_eq!(sent(&mut out), [read_setting(18, SETTING_NOISE, READ_NOISE_CALL)]);
+            t += READ_TIMEOUT;
+        }
+        p.timer(t, &mut out);
         assert!(sent(&mut out).is_empty());
         assert!(out.status.noise_modes.is_empty());
+        assert!(p.wrong_place());
+
+        // The same with batteries coming: the channel stays
+        let (mut p, mut out) = ready();
+        p.received(
+            &reply(SERVER_STREAM, RUNTIME_CALL, SUBSCRIBE_RUNTIME_INFO, "32 06 12 04 08 50 10 01", OK),
+            &mut out,
+        );
+        while let Some(t) = p.deadline() {
+            p.timer(t, &mut out);
+        }
+        assert!(!p.wrong_place());
+        assert_eq!(out.status.left.map(|b| b.percent), Some(80));
+
+        // A late probe answer, after a pause began: on to the reads
+        let mut p = Pixel::new();
+        let mut out = Out::default();
+        p.start(&mut out);
+        let t = Instant::now() + PROBE_TIMEOUT;
+        p.timer(t, &mut out);
+        p.timer(t + PROBE_TIMEOUT, &mut out);
+        assert!(p.again.is_some());
+        sent(&mut out);
+        p.received(&reply(RESPONSE, PROBE_CALL, GET_SOFTWARE_INFO, "", OK), &mut out);
+        assert!(p.again.is_none());
+        assert_eq!(sent(&mut out).len(), 6);
+        // The mode read answered after its pause: offered
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        p.timer(t + READ_TIMEOUT, &mut out);
+        assert!(p.again.is_some());
+        sent(&mut out);
+        p.received(&reply(RESPONSE, READ_NOISE_CALL, READ_SETTING, "22 02 68 02", OK), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        assert_eq!(out.status.noise_modes.len(), 3);
+        assert!(p.again.is_none());
+        assert!(!p.wrong_place());
+
+        // A mode value not known: the modes offered, the mode unset
+        let (mut p, mut out) = ready();
+        assert_eq!(setting(&hex("22 02 68 07")), Some(Setting::NoiseUnknown(7)));
+        p.received(&reply(RESPONSE, READ_NOISE_CALL, READ_SETTING, "22 02 68 07", OK), &mut out);
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.noise_modes.len(), 3);
+        assert!(p.read_until.is_none());
+        p.received(&reply(SERVER_STREAM, SETTINGS_CALL, SUBSCRIBE_SETTINGS, "22 02 68 03", OK), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
 
         // A write never answered: the mode shown stays
         let (mut p, mut out) = ready();

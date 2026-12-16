@@ -37,6 +37,7 @@ BlueCaster에서 사용해 본 어댑터와 헤드폰입니다. 관리자의 테
 | ASUS USB-BT600 | Realtek | 0B05:1D70 | USB 동글 | ✅ | LE Audio와 Auracast(동시에 최대 2개 브로드캐스트) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | ASUS USB-BT540 | Realtek | 0B05:1BEF | USB 동글 | ✅ | LE Audio(마이크 포함) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
 | "Realtek Bluetooth 6.0" 동글 | Realtek RTL8761B | 0BDA:A760 | USB 동글 | ✅ | 아직 자동 감지되지 않음. LE Audio 미지원 | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | USB 동글 | ✅ | 펌웨어 파일 불필요. LE Audio와 Auracast(공개 브로드캐스트만 확인) | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | CSR8510 A10 동글 | CSR8510 | 0A12:0001 | USB 동글 | ✅ | 펌웨어 파일 불필요 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | 내장 | ✅ | AAC와 LDAC. 펌웨어는 linux-firmware `intel/`의 `ibt-0180-0041` 또는 `ibt-1040-0041`(로그에 파일 이름 표시) | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261), [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | 내장 | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
@@ -69,6 +70,12 @@ BlueCaster가 내장 어댑터를 사용하는 동안에는 Windows에서 Blueto
 | EDIFIER W820NB (듀얼 골드 라벨) | CSR8510 A10 | ✅ SBC · ❓ LDAC | LDAC 수정은 아직 확인되지 않음 | 1.0.16 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | ROSESELSA Ceramics Ultra | UGREEN Bluetooth 5.4 / 6.0 | ✅ LDAC · ⚠️ LHDC V5 · ✅ AAC · ✅ SBC | LDAC이 가장 안정적이었음. LHDC V5는 가끔 끊길 수 있음 | 2.0.1 | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 | FiiO LC-BT2 | 알 수 없음 | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
+| beyerdynamic Free BYRD | 알 수 없음 | ✅ 재생됨 (코덱 알 수 없음) | BlueCaster에서 소음 제어 미지원 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| FiiO FW5 | 알 수 없음 | ✅ LDAC · ❌ LHDC V3 | 다른 코덱도 모두 작동함. LDAC에는 FiiO 베타 펌웨어가 필요함. 오픈 소스 인코더가 없어 LHDC V3는 미지원 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| Moondrop Pudding | Edimax Bluetooth 5.4 Nano | ✅ LHDC | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio · ✅ 게임 모드(48 kHz, 6.25 ms, 채널당 138 kbps) | 소음 제어도 작동함. 짧게만 테스트함 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio · ❌ 게임 모드 | 게임 모드를 선택해도 일반 10 ms 프레임으로 연결됨. 짧게만 테스트함 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| Moondrop Pills (ZZZ edition) | Edimax Bluetooth 5.4 Nano | ⚠️ LE Audio | 이어폰에서 LE Audio를 켜야 함. 짧은 끊김 있음. 이 이어폰의 LE Audio 자체가 불안정함 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 
 ## 아직 검증되지 않음
 

@@ -26,6 +26,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use le_audio::vcp_scale::SimVolumeSpec;
@@ -36,6 +37,29 @@ use crate::stream::{SourceRequest, VolumeSync};
 /// report older values for a moment (queued command, confirmation in
 /// flight). Wait before reading it as a change made on the headphones.
 pub const HOLD: Duration = Duration::from_secs(1);
+
+/// Audio Devices > the volume indicator under Windows Volume Sync (issue
+/// #900, off by default)
+static SHOW_INDICATOR: AtomicBool = AtomicBool::new(false);
+
+/// Whether a change made on the headphones shows Windows' volume indicator
+/// (the setting; applied to the running session too)
+pub fn set_show_indicator(on: bool) {
+    SHOW_INDICATOR.store(on, Ordering::Release);
+}
+
+/// How far short of the target the volume indicator's key starts (scalar):
+/// more than the key's 2% step, so the key does not pass the target
+/// (issue #900)
+const INDICATOR_APPROACH: f32 = 0.025;
+
+/// How far the volume indicator's key moves the level (0..127): one 2%
+/// step is 2.54 levels
+const INDICATOR_STEP: u8 = 3;
+
+fn show_indicator_wanted() -> bool {
+    SHOW_INDICATOR.load(Ordering::Acquire)
+}
 
 /// The headphone side: where the headphone volume lives (AVRCP absolute
 /// volume, 0..127)
@@ -98,6 +122,12 @@ pub trait Endpoint {
     fn keeps_mute(&self) -> bool {
         false
     }
+    /// Shows Windows' volume indicator, which is the default output's, with
+    /// a volume key ([`win_sys::volume_indicator`]): Volume Up if `up`.
+    /// False if it was not shown.
+    fn show_indicator(&self, _up: bool) -> bool {
+        false
+    }
 }
 
 /// Opens [`Endpoint`]s and tells which device is the default output
@@ -135,6 +165,10 @@ impl Endpoint for audio_capture::EndpointVolume {
     fn set_muted(&self, muted: bool) -> bool {
         audio_capture::EndpointVolume::set_muted(self, muted).is_ok()
     }
+
+    fn show_indicator(&self, up: bool) -> bool {
+        win_sys::volume_indicator::show(up).is_ok()
+    }
 }
 
 impl Endpoint for session_host::volume::OutputVolume {
@@ -160,6 +194,10 @@ impl Endpoint for session_host::volume::OutputVolume {
 
     fn keeps_mute(&self) -> bool {
         session_host::volume::OutputVolume::keeps_mute(self)
+    }
+
+    fn show_indicator(&self, up: bool) -> bool {
+        session_host::volume::OutputVolume::show_indicator(self, up)
     }
 }
 
@@ -240,6 +278,18 @@ struct Attached<E> {
 /// When the headphones' volume first becomes known, Windows takes it over;
 /// after that, whichever side changed is copied to the other. Stopping (or
 /// dropping, or `tick(false, ..)`) gives the device its previous volume back.
+/// The key that shows Windows' volume indicator for a headphone change
+#[derive(Clone, Copy, Debug)]
+struct IndicatorKey {
+    /// The key has arrived by then at the latest
+    until: Instant,
+    /// The headphones' level, set exactly once the key has arrived
+    target: u8,
+    /// Where Windows was set before the key, short of the target; a
+    /// different level means the key arrived
+    approach: u8,
+}
+
 pub struct VolumeSyncer<P: EndpointProvider = WindowsEndpoints> {
     provider: P,
     choice: EndpointChoice,
@@ -249,6 +299,11 @@ pub struct VolumeSyncer<P: EndpointProvider = WindowsEndpoints> {
     last_headphones: Option<u8>,
     /// Headphones settling after a Windows change
     hold_until: Option<Instant>,
+    /// Windows' volume indicator's key is on its way
+    indicator: Option<IndicatorKey>,
+    /// Whether a headphone change shows Windows' volume indicator (the
+    /// setting; a fixed answer in tests)
+    indicator_wanted: fn() -> bool,
     /// Device that could not be opened (logged once, not every tick)
     failed: Option<String>,
 }
@@ -271,6 +326,8 @@ impl<P: EndpointProvider> VolumeSyncer<P> {
             last_windows: None,
             last_headphones: None,
             hold_until: None,
+            indicator: None,
+            indicator_wanted: show_indicator_wanted,
             failed: None,
         }
     }
@@ -300,6 +357,7 @@ impl<P: EndpointProvider> VolumeSyncer<P> {
             // back, Windows takes over the headphones' volume again
             self.last_windows = None;
             self.last_headphones = None;
+            self.indicator = None;
             return;
         };
         let hp = hp.min(127);
@@ -314,6 +372,26 @@ impl<P: EndpointProvider> VolumeSyncer<P> {
             self.set_windows(hp);
             return;
         };
+        if let Some(key) = self.indicator {
+            if now < key.until && windows == key.approach {
+                // The indicator's key is not through yet. The headphones may
+                // go on changing: Windows takes their last level once it is.
+                if hp != last_headphones {
+                    tracing::debug!("volume sync: headphones at {hp} while the volume indicator's key is on its way");
+                    self.indicator = Some(IndicatorKey { target: hp, ..key });
+                    self.last_headphones = Some(hp);
+                }
+                return;
+            }
+            self.indicator = None;
+            // One key's step from where it started, or not through at all;
+            // further away is a change made in Windows since
+            if windows.abs_diff(key.approach) <= INDICATOR_STEP {
+                tracing::debug!("volume sync: Windows at {windows} after the volume indicator, set to {}", key.target);
+                self.set_windows(key.target);
+                return;
+            }
+        }
         if windows != last_windows {
             tracing::debug!(
                 "volume sync: Windows -> headphones {windows} ({}%), was {last_windows}, headphones at {hp}",
@@ -333,13 +411,49 @@ impl<P: EndpointProvider> VolumeSyncer<P> {
             return;
         }
         if hp != last_headphones {
-            tracing::debug!(
-                "volume sync: headphones -> Windows {hp} ({}%), was {last_headphones}, Windows at {windows}",
-                percent(hp)
-            );
-            // The headphones' buttons or gestures, or the app's slider
+            self.follow_headphones(hp, windows, last_headphones, now);
+        }
+    }
+
+    /// The headphones' buttons or gestures, or the app's slider: Windows
+    /// follows, and shows its volume indicator if the setting asks for it
+    fn follow_headphones(&mut self, hp: u8, windows: u8, last_headphones: u8, now: Instant) {
+        tracing::debug!(
+            "volume sync: headphones -> Windows {hp} ({}%), was {last_headphones}, Windows at {windows}",
+            percent(hp)
+        );
+        if !self.indicator_shown_for(hp, windows, now) {
             self.set_windows(hp);
         }
+    }
+
+    /// Shows Windows' volume indicator for a headphone change to `hp` if the
+    /// setting asks for it: Windows is set short of `hp` (never back past
+    /// `windows`, where it was), a volume key takes it on towards `hp`, and
+    /// a later tick sets `hp` once the key is through. The key rounds to
+    /// Windows' 2% steps; starting short keeps the indicator from showing a
+    /// level past `hp` (issue #900). False if not shown.
+    fn indicator_shown_for(&mut self, hp: u8, windows: u8, now: Instant) -> bool {
+        if !(self.indicator_wanted)() {
+            return false;
+        }
+        let Some(a) = self.attached.as_ref() else { return false };
+        // Windows' keys act on the default output only
+        if self.provider.default_device().as_deref() != Some(a.endpoint.device_id()) {
+            tracing::trace!("volume sync: no volume indicator, the synced device is not the default output");
+            return false;
+        }
+        let up = hp > windows;
+        let (target, was) = (level_to_scalar(hp), level_to_scalar(windows));
+        let approach = if up { (target - INDICATOR_APPROACH).max(was) } else { (target + INDICATOR_APPROACH).min(was) };
+        let approach = self.set_windows_scalar(approach, hp);
+        let Some(a) = self.attached.as_ref() else { return false };
+        if !a.endpoint.show_indicator(up) {
+            tracing::debug!("volume sync: Windows' volume indicator not shown (input blocked)");
+            return false;
+        }
+        self.indicator = Some(IndicatorKey { until: now + win_sys::volume_indicator::SETTLE, target: hp, approach });
+        true
     }
 
     /// The synced device is muted, and not by this session: `mutes_output`
@@ -417,6 +531,7 @@ impl<P: EndpointProvider> VolumeSyncer<P> {
         self.last_windows = None;
         self.last_headphones = None;
         self.hold_until = None;
+        self.indicator = None;
     }
 
     fn read_level(&self) -> Option<u8> {
@@ -424,17 +539,25 @@ impl<P: EndpointProvider> VolumeSyncer<P> {
     }
 
     fn set_windows(&mut self, level: u8) {
-        let Some(a) = self.attached.as_mut() else { return };
+        self.set_windows_scalar(level_to_scalar(level), level);
+    }
+
+    /// Sets Windows to `scalar` for the headphones at `level`; returns the
+    /// level Windows took
+    fn set_windows_scalar(&mut self, scalar: f32, level: u8) -> u8 {
+        let Some(a) = self.attached.as_mut() else { return level };
         if a.original.is_none() {
             a.original = a.endpoint.volume();
             tracing::debug!("volume sync: Windows volume before syncing {:?}", a.original);
         }
-        let ok = a.endpoint.set_volume(level_to_scalar(level));
+        let ok = a.endpoint.set_volume(scalar);
         // What the device actually took (it may have volume steps)
         let taken = a.endpoint.volume().map(scalar_to_level);
-        tracing::debug!("volume sync: Windows set to {level}: ok {ok}, took {taken:?}");
-        self.last_windows = Some(taken.unwrap_or(level));
+        tracing::debug!("volume sync: Windows set to {} for {level}: ok {ok}, took {taken:?}", scalar_to_level(scalar));
+        let taken = taken.unwrap_or_else(|| scalar_to_level(scalar));
+        self.last_windows = Some(taken);
         self.last_headphones = Some(level);
+        taken
     }
 }
 
@@ -588,6 +711,8 @@ mod tests {
         /// Volume steps the device snaps to (0 = continuous)
         steps: Cell<u32>,
         opens: Cell<u32>,
+        /// Windows' volume indicator shown: the device and `up`
+        indicators: RefCell<Vec<(String, bool)>>,
     }
 
     impl Devices {
@@ -628,6 +753,10 @@ mod tests {
         }
         fn muted(&self) -> Option<bool> {
             self.devices.muted.borrow().get(&self.id).copied()
+        }
+        fn show_indicator(&self, up: bool) -> bool {
+            self.devices.indicators.borrow_mut().push((self.id.clone(), up));
+            true
         }
     }
 
@@ -676,7 +805,119 @@ mod tests {
     }
 
     fn syncer(devices: &Rc<Devices>, choice: EndpointChoice) -> VolumeSyncer<FakeProvider> {
-        VolumeSyncer::with_provider(FakeProvider(devices.clone()), choice)
+        let mut s = VolumeSyncer::with_provider(FakeProvider(devices.clone()), choice);
+        s.indicator_wanted = || false;
+        s
+    }
+
+    fn indicator_syncer(devices: &Rc<Devices>, choice: EndpointChoice) -> VolumeSyncer<FakeProvider> {
+        let mut s = syncer(devices, choice);
+        s.indicator_wanted = || true;
+        s
+    }
+
+    /// Windows' volume key: the next 2% step in its direction
+    fn volume_key(d: &Devices, id: &str, up: bool) {
+        let percent = d.volume.borrow()[id] * 100.0;
+        let step = if up { (percent / 2.0 + 1e-3).floor() + 1.0 } else { (percent / 2.0 - 1e-3).ceil() - 1.0 };
+        d.volume.borrow_mut().insert(id.into(), (step * 0.02).clamp(0.0, 1.0));
+    }
+
+    #[test]
+    fn a_headphone_change_shows_windows_volume_indicator() {
+        let d = Devices::with(&[("spk", 0.8)]);
+        let hp = FakeHeadphones::at(88);
+        let mut s = indicator_syncer(&d, EndpointChoice::Default);
+        let t0 = Instant::now();
+        s.tick_at(true, &hp, t0);
+        assert!(d.indicators.borrow().is_empty(), "not for the first sync");
+
+        // The headphones' buttons, 69% -> 75%: Windows starts short of it
+        // and shows its indicator with one Volume Up
+        hp.volume.set(Some(95));
+        s.tick_at(true, &hp, t0 + Duration::from_millis(200));
+        assert_eq!(*d.indicators.borrow(), [("spk".to_string(), true)]);
+        assert!((88..95).contains(&d.level("spk")));
+        // The key does not pass the target (issue #900)...
+        volume_key(&d, "spk", true);
+        assert!((88..95).contains(&d.level("spk")), "{}", d.level("spk"));
+        // ...and Windows takes it on the next tick, not after a wait
+        s.tick_at(true, &hp, t0 + Duration::from_millis(400));
+        assert_eq!(d.level("spk"), 95);
+        assert!(hp.requests.borrow().is_empty());
+        s.tick_at(true, &hp, t0 + Duration::from_secs(1));
+        assert_eq!(d.level("spk"), 95);
+        assert!(hp.requests.borrow().is_empty());
+
+        // Down: Volume Down from above the target
+        hp.volume.set(Some(88));
+        s.tick_at(true, &hp, t0 + Duration::from_secs(2));
+        assert_eq!(d.indicators.borrow().last(), Some(&("spk".to_string(), false)));
+        assert!((89..=95).contains(&d.level("spk")));
+        volume_key(&d, "spk", false);
+        assert!((88..=95).contains(&d.level("spk")), "{}", d.level("spk"));
+        s.tick_at(true, &hp, t0 + Duration::from_millis(2200));
+        assert_eq!(d.level("spk"), 88);
+        assert!(hp.requests.borrow().is_empty());
+
+        // A Windows change shows nothing more (Windows does it for its keys)
+        d.set_level("spk", 30);
+        s.tick_at(true, &hp, t0 + Duration::from_secs(4));
+        assert_eq!(*hp.requests.borrow(), [30]);
+        assert_eq!(d.indicators.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_change_while_the_indicators_key_is_on_its_way() {
+        let d = Devices::with(&[("spk", 0.5)]);
+        let hp = FakeHeadphones::at(60);
+        let mut s = indicator_syncer(&d, EndpointChoice::Default);
+        let t0 = Instant::now();
+        s.tick_at(true, &hp, t0);
+        hp.volume.set(Some(70));
+        s.tick_at(true, &hp, t0 + Duration::from_millis(200));
+        let approach = d.level("spk");
+        assert!((60..70).contains(&approach));
+
+        // The headphones go on: no second key, Windows waits for the first
+        hp.volume.set(Some(76));
+        s.tick_at(true, &hp, t0 + Duration::from_millis(400));
+        assert_eq!(d.indicators.borrow().len(), 1);
+        assert_eq!(d.level("spk"), approach);
+        // The key never arrives (input blocked): Windows takes the last level
+        s.tick_at(true, &hp, t0 + Duration::from_millis(200) + win_sys::volume_indicator::SETTLE);
+        assert_eq!(d.level("spk"), 76);
+        assert!(hp.requests.borrow().is_empty());
+
+        // A small change: Windows never goes back past where it was
+        hp.volume.set(Some(77));
+        s.tick_at(true, &hp, t0 + Duration::from_secs(2));
+        assert_eq!(d.level("spk"), 76);
+        volume_key(&d, "spk", true);
+        s.tick_at(true, &hp, t0 + Duration::from_secs(2) + win_sys::volume_indicator::SETTLE);
+        assert_eq!(d.level("spk"), 77);
+        assert!(hp.requests.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_indicator_needs_the_setting_and_the_default_output() {
+        let d = Devices::with(&[("spk", 0.8), ("cable", 0.5)]);
+        let hp = FakeHeadphones::at(40);
+        let t0 = Instant::now();
+        let mut off = syncer(&d, EndpointChoice::Default);
+        off.tick_at(true, &hp, t0);
+        hp.volume.set(Some(60));
+        off.tick_at(true, &hp, t0 + Duration::from_millis(200));
+        assert_eq!(d.level("spk"), 60);
+        assert!(d.indicators.borrow().is_empty(), "setting off");
+
+        // Windows' keys would change another device than the synced one
+        let mut other = indicator_syncer(&d, EndpointChoice::Device("cable".into()));
+        other.tick_at(true, &hp, t0);
+        hp.volume.set(Some(80));
+        other.tick_at(true, &hp, t0 + Duration::from_millis(200));
+        assert_eq!(d.level("cable"), 80);
+        assert!(d.indicators.borrow().is_empty(), "not the default output");
     }
 
     #[test]

@@ -72,11 +72,20 @@ On the **Stream** tab, under **Codec settings**:
   - Above 400 kbps, LHDC V5 steps down one level at a time when the connection struggles.
   - LDAC raises quality one step per second, instead of every 2 to 6 seconds.
   - On a weak connection, expect more dropouts.
+- **Suspend A2DP after silence** (seconds, empty or 0 = off). On the next stream to one pair of headphones, BlueCaster keeps capturing but pauses transmission after continuous reported silence. Playback requests a restart. A call resets the timer. Only Windows loopback sources are supported. If the headphones refuse to resume, BlueCaster retries twice. The capture buffer is finite, so a slow restart can lose audio.
 - **Send queue limit** (see [Send queue limit](#send-queue-limit)).
 - **Encode at send time**: while the link stalls, audio waits unencoded, instead of as already-encoded packets.
   - With ABR on (SBC, SBC XQ, LDAC, LHDC V5 and aptX Adaptive), the audio is then sent at the bit rate ABR has lowered to in the meantime, not the one in use when the stall began.
   - The stall itself is not shorter: nothing is sent until the radio resumes. Only the catch-up afterwards takes less data.
   - Audio that waits longer than the send queue limit is dropped either way. Diagnostics counts the waiting audio in the send queue wait.
+
+On **Codecs**, the settings for AAC, LHDC V5, Opus and Opus (PipeWire) include **Encoder bit rate (kbit/s)** on the **Developer** tab:
+
+- The encoder uses this bit rate instead of the one from the chosen quality. Leave the field empty to use the quality's bit rate again.
+- LHDC V5 accepts any bit rate from 64 to 1000 kbit/s, not only the steps Android uses. A bit rate between two steps can fit two frames into each packet instead of one, so the headphones receive half as many packets.
+- The device's limits and the media packet size still apply. The log shows the bit rate in use. For LHDC V5, the log also shows the frames per packet.
+- Setting a bit rate turns off ABR for LHDC V5.
+- Some headphones go silent at bit rates that Android never uses.
 
 All of these are off by default and take effect when the next stream starts. While any switch is on, a banner says so. **Turn all off** resets them.
 
@@ -97,6 +106,8 @@ On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own pro
 - Technics, Edifier, Audio-Technica, UGREEN and Cambridge Audio: when you choose LDAC, BlueCaster turns on the headphones' LDAC setting. Only some Audio-Technica models support this. This hasn't been tried with real headphones yet, so it works only in developer mode.
 - FiiO receivers (BTR series): when you choose LDAC, aptX, aptX HD or AAC and the receiver doesn't offer it, BlueCaster adds that codec to the receiver's codec list. This is needed because FiiO Control turns off every codec that isn't ticked in the app. BlueCaster never turns a codec off. If the codec still doesn't appear, BlueCaster restores the earlier codec list. BlueCaster changes only the models it knows. This hasn't been tried with real receivers yet, so it works only in developer mode.
 - SoundPEATS, QCY and Moondrop: when you choose LDAC, BlueCaster turns on the earbuds' LDAC setting. BlueCaster can't recognize these earbuds by their maker, so **Auto** never changes them. Choose **Always** for the maker instead. BlueCaster then changes only earbuds that respond the way that maker's earbuds do. SoundPEATS earbuds are left alone while multipoint is on. For QCY, turn on LE Audio or hearing aids, because BlueCaster finds QCY earbuds over Bluetooth LE. This hasn't been tried with real earbuds yet, so it works only in developer mode.
+- SoundPEATS, EarFun, UGREEN, 1MORE and Moondrop: with **Auto**, BlueCaster can recognize these earbuds for noise control by how they respond. If noise control doesn't appear, choose **Always** for the maker, then reconnect the earbuds.
+- If you choose **Always** for several makers, BlueCaster tries each maker in turn for noise control, starting with the maker that the earbuds report.
 - Changes take effect when the next stream starts. While any setting is changed, a banner says so, and **Turn all off** resets them.
 - These settings are not used while developer mode is off.
 

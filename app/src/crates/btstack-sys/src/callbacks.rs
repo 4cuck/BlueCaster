@@ -496,9 +496,49 @@ extern "C" fn bluecaster_rs_tlv_delete(tag: u32) {
     })
 }
 
+/// What the host does when a BTstack check fails, before the process ends
+/// ([`crate::on_check_failed`])
+pub(crate) static ON_CHECK_FAILED: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// A btstack_assert failed (csrc/shim.c): BTstack's state is broken, so the
+/// process ends, as the C runtime's assert() would end it. The log and the
+/// crash report get the file and line first.
+#[unsafe(no_mangle)]
+extern "C" fn bluecaster_rs_assert_failed(file: *const c_char, line: u16) -> ! {
+    let file = if file.is_null() {
+        "?".into()
+    } else {
+        // SAFETY: BTSTACK_FILE__ or __FILE__, a NUL-terminated literal
+        unsafe { CStr::from_ptr(file) }.to_string_lossy()
+    };
+    let reason = check_failed_reason(&file, line);
+    // A panic here would unwind into C: nothing in this function may panic
+    let _ = std::panic::catch_unwind(|| {
+        tracing::error!(target: "btstack", "{reason}");
+        if let Some(on_failed) = ON_CHECK_FAILED.get() {
+            on_failed(&reason);
+        }
+    });
+    std::process::abort()
+}
+
+/// "BTstack check failed: hci.c:683". The file name only: an untagged file
+/// gives its build path (__FILE__).
+fn check_failed_reason(file: &str, line: u16) -> String {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    format!("BTstack check failed: {name}:{line}")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{from_chipset_driver, without_key_material};
+    use super::{check_failed_reason, from_chipset_driver, without_key_material};
+
+    #[test]
+    fn a_failed_check_names_the_file_without_its_path() {
+        assert_eq!(check_failed_reason("hci.c", 683), "BTstack check failed: hci.c:683");
+        assert_eq!(check_failed_reason(r"C:\build\out\btstack_patched\sm.c", 2174), "BTstack check failed: sm.c:2174");
+        assert_eq!(check_failed_reason("/src/ble/gatt_client.c", 9), "BTstack check failed: gatt_client.c:9");
+    }
 
     #[test]
     fn key_material_is_masked() {

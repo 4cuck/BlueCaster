@@ -22,7 +22,7 @@ import struct
 import time
 
 import bumble.logging
-from bumble import hci
+from bumble import hci, ll
 from bumble.a2dp import (
     A2DP_MPEG_2_4_AAC_CODEC_TYPE,
     A2DP_NON_A2DP_CODEC_TYPE,
@@ -158,6 +158,10 @@ class EmuController(Controller):
     silent_remote_version = False
     # Report encryption as AES-CCM (Secure Connections), not E0 (--ctkd)
     aes_ccm = False
+    # --link-policy-delay: Write Link Policy Settings listed, its Command
+    # Complete this many seconds late. BTstack sends nothing else meanwhile,
+    # as on an adapter with one command slot (CSR, issue #944)
+    link_policy_delay = None
     # Authentication asks the host for its link key first, as a real
     # controller (--ctkd): a device paired before connects without pairing
     # again. Bumble's controller always pairs anew.
@@ -211,6 +215,11 @@ class EmuController(Controller):
             command_opcode=command.op_code,
             return_parameters=hci.HCI_GenericReturnParameters(data),
         ))
+
+    def on_hci_write_link_policy_settings_command(self, command):
+        asyncio.get_running_loop().call_later(
+            self.link_policy_delay or 0, self._complete, command, bytes([0]) + bytes(command.parameters[:2]))
+        return None
 
     def on_hci_read_link_quality_command(self, command):
         self._complete(command, bytes([0]) + bytes(command.parameters[:2]) + bytes([230]))
@@ -292,6 +301,39 @@ class EmuController(Controller):
     # Called once each time the host stops an LE scan (emu_asha.py
     # --new-address-after-scan)
     scan_stopped_hooks = ()
+
+    # --le-drop-first: BlueCaster's first LE link goes down with this HCI
+    # reason (0x3E or 0x08) while its encryption is pending, as an Intel AX211
+    # lost 3 of 4 links to vivo earbuds (issue #814)
+    le_drop_first = None
+
+    def on_hci_le_enable_encryption_command(self, command):
+        connection = self.find_le_connection_by_handle(command.connection_handle)
+        reason = self.le_drop_first
+        if reason is None or connection is None:
+            return super().on_hci_le_enable_encryption_command(command)
+        self.le_drop_first = None
+        self._send_hci_command_status(hci.HCI_COMMAND_STATUS_PENDING, command.op_code)
+        print(f'LE GATT: dropping the first LE link (0x{reason:02X})', flush=True)
+        connection.send_ll_control_pdu(ll.TerminateInd(reason))
+        self.on_le_disconnected(connection, reason)
+        return None
+
+    def on_hci_le_create_connection_cancel_command(self, _command):
+        # Bumble's keeps the attempt pending, and every later connection
+        # (classic too) is refused as busy: ended here, as a controller does
+        pending = self.pending_le_connection
+        self.pending_le_connection = None
+        if pending is not None:
+            # After the Command Complete: the attempt ended (0x02)
+            asyncio.get_running_loop().call_soon(self._le_connect_cancelled)
+        return hci.HCI_StatusReturnParameters(status=hci.HCI_ErrorCode.SUCCESS)
+
+    def _le_connect_cancelled(self):
+        self.send_hci_packet(hci.HCI_LE_Connection_Complete_Event(
+            status=hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+            connection_handle=0, role=hci.Role.CENTRAL, peer_address_type=0, peer_address=hci.Address.ANY,
+            connection_interval=0, peripheral_latency=0, supervision_timeout=0, central_clock_accuracy=0))
 
     def on_hci_le_set_scan_enable_command(self, command):
         result = super().on_hci_le_set_scan_enable_command(command)
@@ -803,10 +845,11 @@ def vivo_packet(version, vendor, command, payload):
 class VivoEarbuds:
     """The control service of vivo TWS earbuds: game mode as given. They ask
     for the time after the handshake, as real ones do. drop: the earbuds end
-    the link at a write."""
+    the link at a write. on_game: called with each game mode written.
+    game_lost: game mode goes off when the classic link ends (issue #947)."""
 
-    def __init__(self, device, game, drop):
-        self.game, self.drop = int(game), drop
+    def __init__(self, device, game, drop, on_game=None, game_lost=False):
+        self.game, self.drop, self.on_game, self.game_lost = int(game), drop, on_game, game_lost
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -815,7 +858,16 @@ class VivoEarbuds:
             0x00010007, served, UUID('00000837-D102-11E1-9B23-00025B00A5A5'))
 
     def on_connection(self, connection):
+        if connection.transport != BT_BR_EDR_TRANSPORT:
+            return
         self.connection = connection
+        if self.game_lost:
+            connection.on('disconnection', lambda *_: self.lose_game())
+
+    def lose_game(self):
+        if self.game:
+            log.info('vivo control: game mode lost with the link')
+        self.game = 0
 
     def on_dlc(self, dlc):
         log.info('vivo control channel open')
@@ -838,6 +890,8 @@ class VivoEarbuds:
                 dlc.write(vivo_packet(3, 0x001B, 0x8251, bytes([0, self.game])))
             elif command == 0x0151:
                 self.game = payload[0]
+                if self.on_game:
+                    self.on_game(self.game)
                 if self.drop:
                     asyncio.ensure_future(self.connection.disconnect())
                 else:
@@ -1138,7 +1192,7 @@ class SoundcoreEarbuds:
     """The control service of Soundcore earbuds: LDAC is listed while its
     setting is on. The service UUID ends in the model's digits. model b3947
     answers the setting's own read and sends the change after a write;
-    b3035 reports the setting only in its state (byte 80); b3999 in neither.
+    b3035 reports the setting only in its state (byte 81); b3999 in neither.
     silent: nothing answered. no_ldac: the setting changes, LDAC is never
     listed. restart: the earbuds drop the link at a write, without an
     answer, and answer no page for RESTART_SECONDS."""
@@ -1171,7 +1225,8 @@ class SoundcoreEarbuds:
         serial = self.model[1:].upper().encode() + b'ABCDEF012345'
         if self.model == 'b3035':
             body = bytes([4, 0xFF]) + b'01.23' + serial
-            return body + bytes(80 - len(body)) + bytes([self.setting, 0])
+            # LDAC at 81, multipoint (off) at 82, as in a real body
+            return body + bytes(81 - len(body)) + bytes([self.setting, 0])
         return bytes([0, 1, 3, 4, 0, 0]) + b'01.2301.23' + serial + bytes(20)
 
     def on_data(self, dlc, data):
@@ -1225,14 +1280,18 @@ class EarfunEarbuds:
     and aptX Adaptive with 0x03. Answers carry the top bit and a status
     byte. silent: nothing answered. no_ldac: the setting changes, LDAC is
     never listed. restart: a write drops the link, and no page is
-    answered for RESTART_SECONDS."""
+    answered for RESTART_SECONDS. nc: the Air Pro 4's firmware string and
+    noise control too (ambient setting read 0x0315, written 0x0314 without
+    an answer; noise cancelling mode 0x033B strong; multipoint 0x0326 off)."""
 
     VALUES = {'stable': 0x00, 'aptx': 0x01, 'aptxad': 0x03, 'ldac': 0x08}
     CODECS = {'ldac', 'aptx', 'aptxhd', 'aptxad'}
+    FIRMWARE = b'TW600-3091_20250919_v0.4.1'
 
-    def __init__(self, device, setting, silent, no_ldac, restart):
+    def __init__(self, device, setting, silent, no_ldac, restart, nc=False):
         self.device, self.value = device, self.VALUES[setting]
-        self.silent, self.no_ldac, self.restart = silent, no_ldac, restart
+        self.silent, self.no_ldac, self.restart, self.nc = silent, no_ldac, restart, nc
+        self.ambient = 0
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -1269,7 +1328,18 @@ class EarfunEarbuds:
             log.info('EarFun control: %04X/%04X %s', vendor, command, payload.hex())
             if self.silent or vendor != 0x000A:
                 continue
-            if command == 0x032F:
+            if self.nc and command == 0x0309:
+                dlc.write(earfun_packet(0x8309, b'\0' + self.FIRMWARE))
+            elif self.nc and command == 0x0315:
+                dlc.write(earfun_packet(0x8315, bytes([0, self.ambient])))
+            elif self.nc and command == 0x0314 and payload:
+                self.ambient = payload[0]
+                log.info('EarFun control: ambient setting %02X', self.ambient)
+            elif self.nc and command == 0x033B:
+                dlc.write(earfun_packet(0x833B, b'\0\x02'))
+            elif self.nc and command == 0x0326:
+                dlc.write(earfun_packet(0x8326, b'\0\0'))
+            elif command == 0x032F:
                 dlc.write(earfun_packet(0x832F, bytes([0, self.value])))
             elif command == 0x032E and payload:
                 self.value = payload[0]
@@ -1440,6 +1510,147 @@ class AirPodsEarbuds:
         print('AirPods: reported', flush=True)
 
 
+class TozoEarbuds:
+    """TOZO earbuds' control over LE (issue #867): GATT service 0xB610,
+    frames written without response to 0xB611, answers notified by 0xB612,
+    at the classic (public) address. A frame is op, id, length, payload and
+    the sum of the payload bytes: op 00 reads, 10 writes (answered with a
+    status, 00), 20 is a notice. Once the answers are subscribed to, a burst
+    of state frames comes first, as from real earbuds. Six noise modes as the
+    NC9 Pro reports them in 0x30 (0 off, 1 noise cancelling, 2 transparency,
+    3 wind, 4 leisure, 6 adaptive), each by its own switch's write; a mode
+    write takes effect MODE_DELAY later, a read before that gives the old
+    one. A write of multipoint (0x25) or LDAC (0x29) drops the LE link, as
+    on some earbuds."""
+
+    MODE_DELAY = 0.3
+    MODE_SWITCHES = {0x04: 1, 0x05: 2, 0x07: 3, 0x08: 4, 0x11: 6}
+    DROPS_LINK = (0x25, 0x29)
+
+    def __init__(self, device):
+        from bumble.gatt import Characteristic, CharacteristicValue, Service
+        self.device = device
+        self.mode = 0
+        self.gains = bytes(10)
+        self.answers = Characteristic('B612', Characteristic.Properties.NOTIFY, Characteristic.READABLE, b'')
+        command = Characteristic('B611', Characteristic.Properties.WRITE_WITHOUT_RESPONSE, Characteristic.WRITEABLE,
+                                 CharacteristicValue(write=self.on_write))
+        device.add_service(Service('B610', [command, self.answers]))
+        self.answers.on('subscription', self.on_subscription)
+        device.on('connection', self.on_connection)
+
+    @staticmethod
+    def frame(op, ident, payload=b''):
+        return bytes([op, ident, len(payload)]) + payload + bytes([sum(payload) & 0xFF])
+
+    def on_connection(self, connection):
+        if connection.transport == BT_BR_EDR_TRANSPORT:
+            return
+        print('TOZO LE: connected', flush=True)
+        connection.on('disconnection', lambda reason: print(f'TOZO LE: disconnected (0x{reason:02X})', flush=True))
+
+    def notify(self, connection, data):
+        asyncio.get_running_loop().create_task(self.device.notify_subscriber(connection, self.answers, data))
+
+    def on_subscription(self, connection, notify, _indicate):
+        if not notify:
+            return
+        print('TOZO LE: answers subscribed', flush=True)
+        # The burst real earbuds send: the mode, the batteries, a notice
+        for data in (self.frame(0x00, 0x30, bytes([self.mode])), self.frame(0x00, 0x02, bytes([100, 100])),
+                     self.frame(0x20, 0x0D, bytes([1, 3])), self.frame(0x00, 0x30, bytes([self.mode]))):
+            self.notify(connection, data)
+
+    def value(self, ident):
+        if ident == 0x30:
+            return bytes([self.mode])
+        if ident in self.MODE_SWITCHES:
+            return bytes([int(self.mode == self.MODE_SWITCHES[ident])])
+        if ident == 0x0B:
+            return self.gains + bytes([0x05, 0x06, 0x07, 0x08, 0x0A, 0x0C, 0x0E, 0x10, 0x12, 0x14])
+        return b'\xFF'
+
+    def on_write(self, connection, value):
+        value = bytes(value)
+        if len(value) < 4 or value[2] + 4 != len(value) or sum(value[3:-1]) & 0xFF != value[-1]:
+            print(f'TOZO control: broken frame {value.hex(" ")}', flush=True)
+            return
+        op, ident, payload = value[0], value[1], value[3:-1]
+        if op == 0x00:
+            print(f'TOZO control: read {ident:02X}', flush=True)
+            self.notify(connection, self.frame(0x00, ident, self.value(ident)))
+            return
+        if op != 0x10:
+            print(f'TOZO control: op {op:02X} not known', flush=True)
+            return
+        print(f'TOZO control: write {ident:02X} {payload.hex(" ")}', flush=True)
+        if ident in self.DROPS_LINK:
+            print('TOZO control: a write that drops the LE link', flush=True)
+            asyncio.get_running_loop().create_task(
+                connection.disconnect(hci.HCI_REMOTE_USER_TERMINATED_CONNECTION_ERROR))
+            return
+        self.notify(connection, self.frame(0x10, ident, b'\x00'))
+        if ident in self.MODE_SWITCHES and payload in (b'\x00', b'\x01'):
+            mode = self.MODE_SWITCHES[ident] if payload == b'\x01' else 0
+
+            def take():
+                self.mode = mode
+                print(f'TOZO control: noise mode {mode}', flush=True)
+            asyncio.get_running_loop().call_later(self.MODE_DELAY, take)
+        elif ident == 0x0B and len(payload) == 21:
+            self.gains = payload[:10]
+
+
+def add_le_audio_gatt(device, name, ascs):
+    """LE Audio in the GATT services only (issue #814: vivo TWS 5 Pro): PACS,
+    ASCS and CAS of le_audio/bap.py, or (ascs False) the Battery Service
+    alone. Reads of them need no encryption here; BlueCaster encrypts first."""
+    if not ascs:
+        from bumble.profiles.battery_service import BatteryService
+        device.add_service(BatteryService(lambda _: 80))
+        print('LE GATT: Battery Service only', flush=True)
+        return
+    from le_audio import bap
+    from le_audio.sink import SinkContext
+    sink = SinkContext(index=0, address=str(device.public_address), name=name, locations=0x3, sink_ases=2,
+                       channel_counts=[1, 2], device=device)
+    bap.configure_sink(sink, argparse.Namespace())
+    print('LE GATT: PACS, ASCS and CAS', flush=True)
+
+
+async def advertise_le_audio_gatt(device, name):
+    """vivo TWS 5 Pro over LE: connectable at the classic address, vivo's
+    company data and the name, no LE Audio UUID"""
+    name = name.encode()[:20]
+    data = bytes([2, 0x01, 0x06, 5, 0xFF, 0x37, 0x08, 0x01, 0x02, len(name) + 1, 0x09]) + name
+    await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC, auto_restart=True,
+                                   advertising_data=data)
+    device.on('connection', lambda c: c.transport != BT_BR_EDR_TRANSPORT and print(
+        'LE GATT: LE connection', flush=True))
+    print('LE GATT: advertising without LE Audio', flush=True)
+
+
+async def advertise_le_audio(device, name):
+    """Over LE at the classic address: a CAS general announcement and the
+    name (in place of what it advertised)"""
+    await device.stop_advertising()
+    name = name.encode()[:21]
+    data = bytes([2, 0x01, 0x06, 4, 0x16, 0x53, 0x18, 0x00, len(name) + 1, 0x09]) + name
+    await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC, auto_restart=True,
+                                   advertising_data=data)
+    print('advertising LE Audio (CAS)', flush=True)
+
+
+async def advertise_tozo(device):
+    """TOZO earbuds advertise connectable at their classic address, with
+    their manufacturer data: that address, a model mark and "WR" """
+    address = bytes(reversed(bytes(device.public_address)))
+    data = bytes([2, 0x01, 0x06, 11, 0xFF]) + address + bytes([0x16]) + b'WR' + bytes([0x0E])
+    await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC, auto_restart=True,
+                                   advertising_data=data)
+    print('TOZO LE: advertising', flush=True)
+
+
 def refuse_dual_channel(sink):
     """The SBC endpoint lists dual channel but rejects a SET_CONFIGURATION
     with it, as some headsets do (SBC XQ then has to fall back to SBC)."""
@@ -1463,7 +1674,7 @@ def refuse_dual_channel(sink):
 
 async def main(args):
     link = LocalLink()
-    if args.le_link_key or args.asha:
+    if args.le_link_key or args.asha or args.tozo or args.le_audio_gatt:
         # LE data from the address the connection uses (BTstack connects with
         # its public one), as for the LE Audio sinks
         from le_audio.controller import LeLocalLink
@@ -1481,13 +1692,19 @@ async def main(args):
         public_address=BLUECASTER_ADDRESS,
     )
     bluecaster_controller.disconnect_delay = args.disconnect_delay
+    bluecaster_controller.le_drop_first = args.le_drop_first and int(args.le_drop_first, 16)
     bluecaster_controller.encryption_change_delay = args.encryption_change_delay
     bluecaster_controller.silent_remote_version = args.silent_remote_version
+    if args.link_policy_delay is not None:
+        bluecaster_controller.link_policy_delay = args.link_policy_delay
+        bluecaster_controller.supported_commands = bluecaster_controller.supported_commands | {
+            hci.HCI_WRITE_LINK_POLICY_SETTINGS_COMMAND,
+        }
     # --phone: BTstack makes the PC discoverable (inquiry scan) only on a
     # controller that lists BR/EDR, as a real adapter
     if args.dual_mode or args.asha or args.phone:
         bluecaster_controller.lmp_features = DUAL_MODE_FEATURES
-    sink_controller = controller_class('SINK', link=link, public_address=SINK_ADDRESS)
+    sink_controller = controller_class('SINK', link=link, public_address=args.sink_address)
     if args.ssp_host:
         # Secure Simple Pairing in the controller's features and (page 1,
         # bit 0) the host's, as real headphones report it. BTstack's Security
@@ -1511,7 +1728,7 @@ async def main(args):
     host = Host(sink_controller, AsyncPipeSink(sink_controller))
     if args.capture:
         host.snooper = PacketLoggerSnooper(args.capture)
-    device = Device(name=args.name, address=SINK_ADDRESS, host=host)
+    device = Device(name=args.name, address=args.sink_address, host=host)
     device.emu_controller = sink_controller  # restart_headphones
     device.classic_enabled = True
     device.class_of_device = 0x240404  # Audio / Video, wearable headset
@@ -1520,7 +1737,7 @@ async def main(args):
     }
     if args.hfp:
         from hfp_audio import HfSide
-        HfSide(device, args.hfp, sink_controller)
+        HfSide(device, args.hfp, sink_controller, early_at=args.hfp_early_at)
     if args.avrcp_keys:
         AvrcpKeys(device, args.avrcp_keys, args.avrcp_key)
     huawei = None
@@ -1534,7 +1751,13 @@ async def main(args):
         oppo = OppoEarbuds(device, args.oppo == 'on', args.oppo_drop, args.oppo_product, args.oppo_no_change,
                            args.oppo_spatial, args.oppo_codec_write, args.oppo_no_write)
     if args.vivo:
-        VivoEarbuds(device, args.vivo == 'on', args.vivo_drop)
+        on_game = None
+        if args.vivo_le_audio_adv:
+            # LE Audio in their adverts once game mode is on
+            def on_game(game):
+                if game == 1:
+                    asyncio.ensure_future(advertise_le_audio(device, args.name))
+        VivoEarbuds(device, args.vivo == 'on', args.vivo_drop, on_game, args.vivo_game_lost)
     sony = None
     if args.sony:
         sony = SonyHeadphones(device, args.sony_generation, args.sony == 'on', args.sony_silent, args.sony_no_ldac,
@@ -1549,7 +1772,10 @@ async def main(args):
                                      args.soundcore_no_ldac, args.soundcore_restart)
     earfun = None
     if args.earfun:
-        earfun = EarfunEarbuds(device, args.earfun, args.earfun_silent, args.earfun_no_ldac, args.earfun_restart)
+        earfun = EarfunEarbuds(device, args.earfun, args.earfun_silent, args.earfun_no_ldac, args.earfun_restart,
+                               args.earfun_nc)
+    if args.tozo:
+        TozoEarbuds(device)
     if args.airpods:
         AirPodsEarbuds(device, args.airpods, args.airpods_opens, args.airpods_silent_connect,
                        args.airpods_no_adaptive)
@@ -1650,6 +1876,8 @@ async def main(args):
                 protocol.on_get_all_capabilities_command = first_caps
             asyncio.ensure_future(open_a2dp(channel.connection, delay=0, on_open=on_open))
         sdp_server.on_pdu = on_sdp_pdu
+    if args.le_audio_gatt:
+        add_le_audio_gatt(device, args.name, args.le_audio_gatt == 'on')
     await device.power_on()
     # SMP over BR/EDR (Bumble serves it by default): with --ctkd as from
     # --ctkd-from's connection on (none before, as a device without it),
@@ -1675,6 +1903,10 @@ async def main(args):
         await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC, auto_restart=True,
                                        advertising_data=data)
         print('advertising LE Audio (CAS)', flush=True)
+    if args.tozo:
+        await advertise_tozo(device)
+    if args.le_audio_gatt:
+        await advertise_le_audio_gatt(device, args.name)
     await device.set_discoverable(True)
     await device.set_connectable(True)
 
@@ -2056,7 +2288,7 @@ async def main(args):
         await emu_headset2.start_headset2(
             link, controller_class, CODEC_NAMES, sink_codec_capabilities(), make_audio_sink_service_sdp_records,
             args.second_codecs, args.second_delay_report, args.second_capture, PacketLoggerSnooper)
-    print(f'READY 127.0.0.1:{args.port} sink={SINK_ADDRESS}', flush=True)
+    print(f'READY 127.0.0.1:{args.port} sink={args.sink_address}', flush=True)
     await asyncio.get_running_loop().create_future()
 
 
@@ -2126,6 +2358,8 @@ if __name__ == '__main__':
                         help="seconds until an HCI Disconnect from BlueCaster takes effect")
     parser.add_argument('--encryption-change-delay', type=float, default=0, metavar='S',
                         help="seconds BlueCaster's Encryption Change comes after the sink's")
+    parser.add_argument('--link-policy-delay', type=float, metavar='S',
+                        help="list Write Link Policy Settings and answer it S seconds late")
     parser.add_argument('--ssp-host', action='store_true',
                         help='report Secure Simple Pairing host support in feature page 1')
     parser.add_argument('--rfcomm-on-encryption', action='store_true',
@@ -2142,8 +2376,17 @@ if __name__ == '__main__':
                         help='the Bluetooth name, as an inquiry or a name request gets it')
     parser.add_argument('--no-eir-name', action='store_true',
                         help='answer inquiries without the name in the EIR (BlueCaster asks for it)')
+    parser.add_argument('--tozo', action='store_true',
+                        help="TOZO earbuds' noise control over LE (GATT service B610) at the classic address")
+    parser.add_argument('--sink-address', default=SINK_ADDRESS,
+                        help='the sink\'s public address (default %(default)s)')
     parser.add_argument('--dual-mode', action='store_true',
                         help="report BR/EDR support on BlueCaster's controller (BTstack inquires only then)")
+    parser.add_argument('--le-audio-gatt', choices=['on', 'no-ascs'],
+                        help='LE Audio in the GATT services only (on; no-ascs: the Battery Service alone), '
+                             'advertised connectable without LE Audio UUIDs (issue #814)')
+    parser.add_argument('--le-drop-first', choices=['3e', '08'],
+                        help="drop BlueCaster's first LE link with this reason while its encryption is pending")
     parser.add_argument('--le-audio-adv', action='store_true',
                         help='also advertise over LE as an LE Audio device (CAS announcement, the classic address)')
     parser.add_argument('--in-use', nargs='*', default=[], choices=CODEC_NAMES, metavar='CODEC',
@@ -2200,6 +2443,10 @@ if __name__ == '__main__':
     parser.add_argument('--vivo', choices=['off', 'on'],
                         help='serve the control channel of vivo TWS earbuds, game mode as given')
     parser.add_argument('--vivo-drop', action='store_true', help='end the link at a game mode write')
+    parser.add_argument('--vivo-game-lost', action='store_true',
+                        help='with --vivo, game mode goes off when the classic link ends')
+    parser.add_argument('--vivo-le-audio-adv', action='store_true',
+                        help='with --vivo and --le-audio-gatt, advertise LE Audio once game mode is on')
     parser.add_argument('--sony', choices=['off', 'on'],
                         help='serve the control channel of Sony headphones, sound quality mode as given')
     parser.add_argument('--sony-generation', choices=['v1', 'v2'], default='v2', help='the protocol generation')
@@ -2233,6 +2480,8 @@ if __name__ == '__main__':
     parser.add_argument('--earfun-no-ldac', action='store_true', help='with --earfun, never list LDAC')
     parser.add_argument('--earfun-restart', action='store_true',
                         help='with --earfun, drop the link at a codec write and answer no page for 8 s')
+    parser.add_argument('--earfun-nc', action='store_true',
+                        help='with --earfun, answer the firmware read as an Air Pro 4 and serve noise control')
     parser.add_argument('--airpods', choices=sorted(AirPodsEarbuds.MODELS),
                         help="serve AirPods' control channel (L2CAP PSM 0x1001) as this model")
     parser.add_argument('--airpods-opens', action='store_true',
@@ -2256,6 +2505,9 @@ if __name__ == '__main__':
     parser.add_argument('--hfp', nargs='?', const='cvsd', choices=['cvsd', 'msbc', 'lc3swb'],
                         help='also an HFP hands-free unit with these codecs (cvsd: no codec negotiation), '
                              'SCO carried between the controllers (hfp_audio.py)')
+    parser.add_argument('--hfp-early-at', action='store_true',
+                        help='with --hfp, send AT+BRSF in the frame with the first credits, before the AG '
+                             'granted any (issue #899)')
     parser.add_argument('--ctkd-silent', action='store_true', help='with --ctkd, list SMP over BR/EDR, answer nothing')
     parser.add_argument('--le-link-key', choices=['on', 'off'],
                         help='LE pairing gives the public address as identity and LinkKey in its key '

@@ -76,6 +76,10 @@ pub enum Request {
     HoldMute { device: String },
     /// Lets go of a held mute and unmutes the output. Reply: bool, unmuted
     ReleaseMute { device: String },
+    /// Shows Windows' volume indicator with a volume key on the default
+    /// output, Volume Up if `up` ([`win_sys::volume_indicator::show`]; sent
+    /// without waiting). Reply: bool, the key went in
+    ShowIndicator { up: bool },
     /// Reply: `Vec<MixerApp>`
     MixerApps,
     /// Reply: bool, as [`audio_capture::set_mixer_app`]
@@ -225,6 +229,17 @@ impl OutputVolume {
         match &self.0 {
             Inner::Local(v) => v.set_muted(muted).is_ok(),
             Inner::Remote(r) => r.set_muted(muted),
+        }
+    }
+
+    /// Shows Windows' volume indicator for the default output with a volume
+    /// key, Volume Up if `up` (see [`win_sys::volume_indicator`]). False if
+    /// the key did not go in. Through the agent the key goes without
+    /// waiting for it.
+    pub fn show_indicator(&self, up: bool) -> bool {
+        match &self.0 {
+            Inner::Local(_) => win_sys::volume_indicator::show(up).is_ok(),
+            Inner::Remote(r) => r.show_indicator(up),
         }
     }
 
@@ -505,6 +520,12 @@ impl RemoteVolume {
                 false
             }
         }
+    }
+
+    fn show_indicator(&self, up: bool) -> bool {
+        self.hub
+            .agent()
+            .is_some_and(|agent| self.hub.notify(agent.generation, GROUP, to_body(&Request::ShowIndicator { up })))
     }
 
     fn set_muted(&self, muted: bool) -> bool {

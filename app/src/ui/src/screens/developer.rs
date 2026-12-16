@@ -46,6 +46,7 @@ use crate::core::Core;
 use crate::host;
 use crate::screens::auracast::Auracast;
 use crate::screens::chip_tools::ChipTools;
+use crate::screens::gaia::Gaia;
 use crate::screens::hid_enable_dialog::open_peripherals_dialog;
 use crate::screens::hid_host::{HidSection, hid_off_dialog_then};
 use crate::screens::measure::Measure;
@@ -84,6 +85,7 @@ enum StreamPart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Num {
     QueueWait,
+    IdleSuspend,
     MtkPad,
     MtkCommand,
     MtkRegister,
@@ -100,8 +102,9 @@ enum Num {
 }
 
 impl Num {
-    const ALL: [Num; 14] = [
+    const ALL: [Num; 15] = [
         Num::QueueWait,
+        Num::IdleSuspend,
         Num::MtkPad,
         Num::MtkCommand,
         Num::MtkRegister,
@@ -121,6 +124,7 @@ impl Num {
     fn shown(self, s: &CoreSettings) -> String {
         let (o, d, l) = (&s.dev_overrides, &s.dev_debug, &s.dev_log);
         match self {
+            Num::IdleSuspend => zero_empty(o.idle_suspend_secs.into()),
             Num::QueueWait => zero_empty(o.queue_max_wait_ms.into()),
             Num::MtkPad => zero_empty(d.mtk_iso_pad.into()),
             Num::MtkCommand => d.mtk_command.clone(),
@@ -144,6 +148,7 @@ impl Num {
         let le = |max| le_number(text, max);
         match self {
             // The send queue limit too; empty = the default
+            Num::IdleSuspend => o.idle_suspend_secs = text.trim().parse().unwrap_or(0),
             Num::QueueWait => o.queue_max_wait_ms = commit_queue_wait(text),
             Num::MtkPad => d.mtk_iso_pad = commit_pad(text),
             Num::MtkCommand => d.mtk_command = hex_text(text),
@@ -165,6 +170,7 @@ impl Num {
 
     fn placeholder(self) -> Option<String> {
         match self {
+            Num::IdleSuspend => Some("0".into()),
             Num::QueueWait => Some(t("ui.dev.queue_wait_auto")),
             Num::MtkPad => Some("342".into()),
             Num::MtkQueue => Some("12".into()),
@@ -334,6 +340,7 @@ pub struct Developer {
     sink: Option<Entity<Sink>>,
     more_headphones: Option<Entity<MoreHeadphones>>,
     pc_link: Option<Entity<PcLink>>,
+    gaia: Option<Entity<Gaia>>,
     keys_chosen: Option<String>,
     keys_busy: bool,
     keys_result: Option<KeysComparison>,
@@ -413,6 +420,7 @@ impl Developer {
             sink: None,
             more_headphones: None,
             pc_link: None,
+            gaia: None,
             keys_chosen: None,
             keys_busy: false,
             keys_result: None,
@@ -547,6 +555,9 @@ impl Developer {
         }
         if wants(Tool::PcLink) != self.pc_link.is_some() {
             self.pc_link = wants(Tool::PcLink).then(|| cx.new(|cx| PcLink::new(window, cx)));
+        }
+        if wants(Tool::Gaia) != self.gaia.is_some() {
+            self.gaia = wants(Tool::Gaia).then(|| cx.new(|cx| Gaia::new(window, cx)));
         }
     }
 
@@ -691,6 +702,7 @@ impl Developer {
             Tool::Sink => t("ui.dev.sink"),
             Tool::MoreHeadphones => t("ui.dev.multi"),
             Tool::PcLink => t("ui.dev.pc_link"),
+            Tool::Gaia => t("gaia.title"),
         };
         // The tools offered, then the switches that offer them
         let mut choices: Vec<Choice<Option<Tool>>> =
@@ -728,6 +740,7 @@ impl Developer {
                 self.more_headphones.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element())
             }
             Tool::PcLink => self.pc_link.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
+            Tool::Gaia => self.gaia.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
         };
         tab_panel().child(div().flex().child(pick)).child(part)
     }
@@ -1285,6 +1298,7 @@ fn override_sections(snap: &Snapshot) -> Vec<Section> {
                     |s| s.dev_overrides.rtp_marker,
                     |s, v| s.dev_overrides.rtp_marker = v,
                 ),
+                num(Num::IdleSuspend, "ui.dev.idle_suspend", Some("ui.dev.idle_suspend_hint")),
                 num(Num::QueueWait, "ui.dev.queue_wait", Some("ui.dev.queue_wait_hint")),
                 num(Num::ControllerMedia, "ui.dev.controller_media_max", Some("ui.dev.controller_media_max_hint")),
                 switch(

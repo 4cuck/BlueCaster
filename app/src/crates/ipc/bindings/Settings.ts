@@ -4,6 +4,7 @@ import type { DevFeatures } from "./DevFeatures";
 import type { DevLog } from "./DevLog";
 import type { DevOverrides } from "./DevOverrides";
 import type { DeviceModes } from "./DeviceModes";
+import type { GaiaSettings } from "./GaiaSettings";
 import type { PcLinkSettings } from "./PcLinkSettings";
 import type { SharedRadioPeer } from "./SharedRadioPeer";
 import type { VendorOverride } from "./VendorOverride";
@@ -90,6 +91,11 @@ unlisted_options_warned: boolean,
  */
 volume_sync: boolean, 
 /**
+ * A volume change made on the headphones shows Windows' volume
+ * indicator (off by default; with Volume Sync only). Applied at once.
+ */
+volume_indicator: boolean, 
+/**
  * The default output device is muted while streaming, so only the
  * audio device plays (developer mode; off by default). A change
  * starts the profile in use again.
@@ -152,6 +158,10 @@ dev_features: DevFeatures,
  * PC audio link (developer mode, DevFeatures::pc_link)
  */
 pc_link: PcLinkSettings, 
+/**
+ * Developer > Tools > GAIA (DevFeatures::gaia)
+ */
+gaia: GaiaSettings, 
 /**
  * 0 = auto, a Realtek PID, 0xFFFE = not Realtek
  */

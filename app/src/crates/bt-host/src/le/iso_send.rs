@@ -1217,6 +1217,12 @@ impl IsoSender {
         let pct = self.rate_rounds * 100 / intervals.max(1);
         if pct < RATE_SLOW_PCT {
             self.slow_windows = self.slow_windows.saturating_add(1);
+            // Each dip in the log with its time, also one too short to set
+            // the BIG up again: what else happened then (a link, a GATT
+            // write) shows beside it
+            if self.slow_windows == 1 && !self.stopping {
+                tracing::info!("LE Audio: BIG rounds dipped to {pct} % of the frame rate ({span} ms)");
+            }
             tracing::debug!(
                 "LE Audio: {} BIG round(s) in {span} ms ({pct} % of the intervals), {} slow window(s) in a row",
                 self.rate_rounds,

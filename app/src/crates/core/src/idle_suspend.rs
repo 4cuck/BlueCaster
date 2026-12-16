@@ -5,21 +5,60 @@ pub(crate) struct IdleSuspend {
     delay: Duration,
     previous: Option<(u64, u64)>,
     since: Option<Instant>,
-    pub suspended: bool,
+    suspended: bool,
+    failures: u8,
+    retry_at: Option<Instant>,
 }
 
 impl IdleSuspend {
-    pub fn from_env() -> Option<Self> {
-        Self::new(std::env::var("BLUECASTER_IDLE_SUSPEND_SECS").ok()?.trim().parse().ok()?)
-    }
-
-    fn new(seconds: u32) -> Option<Self> {
+    pub fn new(seconds: u32) -> Option<Self> {
         (seconds > 0).then_some(Self {
             delay: Duration::from_secs(seconds.into()),
             previous: None,
             since: None,
             suspended: false,
+            failures: 0,
+            retry_at: None,
         })
+    }
+
+    pub fn reset(&mut self) {
+        self.previous = None;
+        self.since = None;
+        self.suspended = false;
+        self.failures = 0;
+        self.retry_at = None;
+    }
+
+    pub fn suspend(&mut self) {
+        self.reset();
+        self.suspended = true;
+    }
+
+    pub fn suspended(&self) -> bool {
+        self.suspended
+    }
+
+    /// A late Start, including one from the peer, releases the hold even
+    /// during backoff. Keep polling the rest of the session between tries.
+    pub fn resume(&self, now: Instant, streaming: bool, waiting: bool) -> Resume {
+        if streaming {
+            Resume::Release
+        } else if waiting || self.retry_at.is_some_and(|at| now < at) {
+            Resume::Wait
+        } else {
+            Resume::Start
+        }
+    }
+
+    /// Two retries after the initial Start, measured from its completion.
+    pub fn retry(&mut self, now: Instant) -> bool {
+        self.failures += 1;
+        if self.failures >= 3 {
+            return false;
+        }
+        self.retry_at = Some(now + Duration::from_millis(100 * u64::from(self.failures)));
+        true
     }
 
     /// Require fresh silence, not a stalled capture or a low volume level.
@@ -36,9 +75,53 @@ impl IdleSuspend {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Resume {
+    Wait,
+    Release,
+    Start,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_and_late_start() {
+        let mut timer = IdleSuspend::new(3).unwrap();
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        timer.suspend();
+        assert_eq!(timer.resume(t, false, true), Resume::Wait);
+        assert_eq!(timer.resume(t, false, false), Resume::Start);
+        assert!(timer.retry(t));
+        assert_eq!(timer.resume(at(99), false, false), Resume::Wait);
+        assert_eq!(timer.resume(at(99), true, false), Resume::Release);
+        assert_eq!(timer.resume(at(100), false, false), Resume::Start);
+        assert!(timer.retry(at(100)));
+        assert_eq!(timer.resume(at(299), false, false), Resume::Wait);
+        assert_eq!(timer.resume(at(300), false, false), Resume::Start);
+        assert!(!timer.retry(at(300)));
+        timer.reset();
+        assert!(!timer.suspended());
+        timer.suspend();
+        assert_eq!(timer.resume(t, false, false), Resume::Start);
+        assert!(timer.retry(t));
+    }
+
+    #[test]
+    fn a_call_discards_elapsed_silence() {
+        let mut timer = IdleSuspend::new(3).unwrap();
+        let start_of_test = Instant::now();
+        let at = |n| start_of_test + Duration::from_secs(n);
+        assert!(!timer.due(at(0), Some((0, 0))));
+        assert!(!timer.due(at(1), Some((0, 1))));
+        timer.reset();
+        assert!(!timer.due(at(30), Some((0, 30))));
+        assert!(!timer.due(at(31), Some((0, 31))));
+        assert!(!timer.due(at(33), Some((0, 33))));
+        assert!(timer.due(at(34), Some((0, 34))));
+    }
 
     #[test]
     fn only_continuous_silence() {

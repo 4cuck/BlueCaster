@@ -1,0 +1,308 @@
+//! The receivers of an Auracast broadcast, on the Auracast screen and in
+//! the tray flyout, one block each: its state on a line, and under it a
+//! row of the same width for every receiver: a button per output it plays
+//! that makes it say that output (Windows' voice, played on that BIS only;
+//! a stereo receiver's two outputs share the place of one, by their short
+//! names), its own volume (VCP: a slider as the stream's, kept per speaker
+//! and set at each connection, auracast.set_receiver_volume) and Reconnect
+//! (auracast.reconnect_receiver). Before the broadcast starts the receivers
+//! chosen show too, their volume settable ahead.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use base64::Engine as _;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, AppContext as _, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Task, WeakEntity, Window, div, px,
+};
+use ipc::{AuracastReceiverStatus, Method};
+use ui_model::i18n::t;
+use ui_model::view::auracast::{channel_label, receiver_status_text};
+
+use crate::app::{self, NoticeKind};
+use crate::theme::{self, ActivePalette as _};
+use crate::ui::{self, ButtonKind, IconName};
+
+/// A receiver to show: chosen for the broadcast, and what it does while
+/// one runs
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RxRow {
+    pub address: String,
+    pub name: String,
+    /// The outputs it plays ("FL", "RR")
+    pub channels: Vec<String>,
+    /// While the broadcast runs: its state
+    pub status: Option<AuracastReceiverStatus>,
+    /// Its own volume (%): as it reports it, else as kept for it
+    pub volume: Option<u8>,
+}
+
+impl RxRow {
+    /// A receiver of the running broadcast; `kept`: its volume kept, when
+    /// it reports none yet
+    pub fn live(s: &AuracastReceiverStatus, kept: Option<u8>) -> RxRow {
+        RxRow {
+            address: s.address.clone(),
+            name: s.name.clone(),
+            channels: s.channels.clone(),
+            status: Some(s.clone()),
+            volume: s.volume.or(kept),
+        }
+    }
+}
+
+/// The widths of a row's parts: the outputs' buttons, the volume's number,
+/// Reconnect
+#[derive(Clone, Copy)]
+struct Widths {
+    outputs: f32,
+    percent: f32,
+    /// None: Reconnect as an icon (the narrow flyout)
+    again: Option<f32>,
+}
+
+const WIDE: Widths = Widths { outputs: 156., percent: 44., again: Some(156.) };
+const NARROW: Widths = Widths { outputs: 120., percent: 40., again: None };
+
+/// The receivers' list (see the module)
+pub struct ReceiverList {
+    id: SharedString,
+    narrow: bool,
+    rows: Vec<RxRow>,
+    live: bool,
+    volumes: HashMap<String, Entity<RxVolume>>,
+}
+
+impl ReceiverList {
+    /// `id`: the ids' prefix, one per place; `narrow`: the flyout's widths
+    pub fn new(id: &str, narrow: bool) -> ReceiverList {
+        ReceiverList { id: id.to_owned().into(), narrow, rows: Vec::new(), live: false, volumes: HashMap::new() }
+    }
+
+    /// What to show; `live`: the broadcast runs (the outputs speak,
+    /// Reconnect works)
+    pub fn set(&mut self, rows: Vec<RxRow>, live: bool, cx: &mut Context<Self>) {
+        for r in &rows {
+            let v = self
+                .volumes
+                .entry(r.address.clone())
+                .or_insert_with(|| cx.new(|cx| RxVolume::new(r.address.clone(), cx)))
+                .clone();
+            v.update(cx, |v, cx| v.set_known(r.volume, cx));
+        }
+        self.volumes.retain(|a, _| rows.iter().any(|r| r.address == *a));
+        if self.rows != rows || self.live != live {
+            self.rows = rows;
+            self.live = live;
+            cx.notify();
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+impl Render for ReceiverList {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *cx.palette();
+        let w = if self.narrow { NARROW } else { WIDE };
+        let (id, live) = (self.id.clone(), self.live);
+        let rows = self.rows.iter().enumerate().map(|(ix, r)| {
+            let phase = r.status.as_ref().map_or("", |s| s.phase.as_str());
+            let bad = matches!(phase, "failed" | "not_found" | "no_bass");
+            // Not while it is being reached already
+            let busy = matches!(phase, "waiting" | "looking" | "connecting");
+            let text = match &r.status {
+                Some(s) => receiver_status_text(s),
+                None => {
+                    let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
+                    let outputs: Vec<String> = r.channels.iter().map(|c| channel_label(c)).collect();
+                    format!("{who}: {}", outputs.join(", "))
+                }
+            };
+            // A stereo receiver's two outputs in the place of one: short names
+            let two = r.channels.len() > 1;
+            let each = (w.outputs - 4. * (r.channels.len().max(1) - 1) as f32) / r.channels.len().max(1) as f32;
+            let outputs = r.channels.iter().enumerate().map(|(n, ch)| {
+                let label = if two { ch.clone() } else { channel_label(ch) };
+                let (channel, spoken) = (ch.clone(), channel_label(ch));
+                ui::button(SharedString::from(format!("{id}-say-{ix}-{n}")), label, ButtonKind::Default)
+                    .w(px(each))
+                    .disabled(!live)
+                    .tooltip(format!("{}: {}", channel_label(ch), t("ui.dev.auracast_rx_say_hint")))
+                    .on_click(move |_, _, cx| say(channel.clone(), spoken.clone(), cx))
+            });
+            let address = r.address.clone();
+            let reconnect = move |_: &_, _: &mut Window, cx: &mut App| {
+                let m = Method::AuracastReconnectReceiver { address: address.clone() };
+                app::run(app::request::<bool>(m, cx), cx).detach();
+            };
+            let again = match w.again {
+                Some(width) => ui::button(
+                    SharedString::from(format!("{id}-again-{ix}")),
+                    t("ui.dev.auracast_rx_again"),
+                    ButtonKind::Default,
+                )
+                .w(px(width))
+                .disabled(!live || busy)
+                .tooltip(t("ui.dev.auracast_rx_again_hint"))
+                .on_click(reconnect)
+                .into_any_element(),
+                None => ui::icon_button(
+                    SharedString::from(format!("{id}-again-{ix}")),
+                    IconName::ArrowSync,
+                    t("ui.dev.auracast_rx_again_hint"),
+                )
+                .disabled(!live || busy)
+                .on_click(reconnect)
+                .into_any_element(),
+            };
+            let volume = self.volumes.get(&r.address).cloned();
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme::S1)
+                .child(div().min_w_0().truncate().when(bad, |d| d.text_color(p.bad_text)).child(text))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::S2)
+                        .child(div().flex_none().flex().gap(px(4.)).w(px(w.outputs)).children(outputs))
+                        .child(
+                            div().flex_1().min_w_0().children(volume.map(|v| RxVolumeView { v, percent: w.percent })),
+                        )
+                        .child(div().flex_none().child(again)),
+                )
+        });
+        div().flex().flex_col().gap(theme::S3).text_size(theme::FS_SMALL).children(rows)
+    }
+}
+
+/// A receiver's own volume: a slider as the stream's, sent at most ten
+/// times a second while dragged
+struct RxVolume {
+    address: String,
+    slider: Entity<SliderState>,
+    /// As it reports it, or as kept for it
+    known: Option<u8>,
+    /// The value under the pointer while dragging, so that an older one
+    /// read back does not move the thumb
+    held: Option<u8>,
+    last_sent: Option<std::time::Instant>,
+    pending: Option<Task<()>>,
+    release: Option<Task<()>>,
+}
+
+impl RxVolume {
+    fn new(address: String, cx: &mut Context<Self>) -> RxVolume {
+        let slider = cx.new(|_| SliderState::new().min(0.).max(100.).step(1.));
+        cx.subscribe(&slider, |this: &mut Self, _, ev: &SliderEvent, cx| match ev {
+            SliderEvent::Change(v) => {
+                let v = v.end().round().clamp(0., 100.) as u8;
+                this.held = Some(v);
+                this.release = None;
+                this.send(v, cx);
+            }
+            SliderEvent::Release(v) => {
+                this.send(v.end().round().clamp(0., 100.) as u8, cx);
+                // The value read back takes over once it had time to come
+                this.release = Some(cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                    cx.background_executor().timer(Duration::from_millis(1500)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.held = None;
+                        cx.notify();
+                    });
+                }));
+            }
+        })
+        .detach();
+        RxVolume { address, slider, known: None, held: None, last_sent: None, pending: None, release: None }
+    }
+
+    fn set_known(&mut self, v: Option<u8>, cx: &mut Context<Self>) {
+        if self.known != v {
+            self.known = v;
+            cx.notify();
+        }
+    }
+
+    fn send(&mut self, pct: u8, cx: &mut Context<Self>) {
+        self.pending = None;
+        let go = move |this: &mut RxVolume, cx: &mut Context<Self>| {
+            this.last_sent = Some(cx.background_executor().now());
+            this.known = Some(pct);
+            let m = Method::AuracastSetReceiverVolume { address: this.address.clone(), volume: pct };
+            drop(app::request::<bool>(m, cx));
+        };
+        let now = cx.background_executor().now();
+        let since = self.last_sent.map_or(Duration::MAX, |t| now.saturating_duration_since(t));
+        let Some(wait) = Duration::from_millis(100).checked_sub(since).filter(|w| !w.is_zero()) else {
+            go(self, cx);
+            return;
+        };
+        self.pending = Some(cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| go(this, cx));
+        }));
+    }
+}
+
+/// [`RxVolume`] in its row, with the number beside it
+#[derive(IntoElement)]
+struct RxVolumeView {
+    v: Entity<RxVolume>,
+    percent: f32,
+}
+
+impl gpui_kit::RenderOnce for RxVolumeView {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = *cx.palette();
+        let (shown, slider) = {
+            let v = self.v.read(cx);
+            (v.held.or(v.known), v.slider.clone())
+        };
+        let at = f32::from(shown.unwrap_or(0));
+        if self.v.read(cx).held.is_none() && (slider.read(cx).value().end() - at).abs() >= 0.5 {
+            slider.update(cx, |s, cx| s.set_value(at, window, cx));
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(theme::S2)
+            .child(div().flex_1().min_w_0().child(Slider::new(&slider).accessibility_label(t("volume.label"))))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(self.percent))
+                    .text_right()
+                    .text_color(p.text)
+                    .child(shown.map_or("–".to_owned(), |v| format!("{v}%"))),
+            )
+    }
+}
+
+/// The receiver of `channel` says `text`: spoken by Windows' voice of the
+/// app's language, played once on that output in place of its audio
+fn say(channel: String, text: String, cx: &mut App) {
+    let lang = ui_model::i18n::lang().to_string();
+    let spoken = cx.background_spawn(async move { win_sys::speech::speak(&text, &lang) });
+    cx.spawn(async move |cx: &mut AsyncApp| match spoken.await {
+        Ok(s) => {
+            let bytes: Vec<u8> = s.samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let pcm = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let m = Method::AuracastAnnounce { channel, rate: s.rate, pcm };
+            cx.update(|cx| app::run(app::request::<bool>(m, cx), cx).detach());
+        }
+        Err(e) => {
+            tracing::warn!("auracast: the channel was not spoken: {e}");
+            cx.update(|cx| app::notify(t("ui.dev.auracast_rx_say_failed"), NoticeKind::Error, cx));
+        }
+    })
+    .detach();
+}

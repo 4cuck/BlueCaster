@@ -448,11 +448,15 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
         sel.preferred = Some(a.device.instance_id.clone());
     }
     let detected: Vec<&Adapter> = chosen.map_or_else(|| winusb.clone(), |a| vec![a]);
-    let pid = chips::resolve_chip_pid(
-        settings.bt_chip_pid,
-        &settings.bt_chip_fw_stem,
-        detected.iter().map(|a| a.realtek_pid),
-    );
+    // Custom: custom_fw.bin and custom_config.bin, downloaded as the
+    // adapter's own chip's files are. BTstack picks the download by the
+    // chip's PID and knows no 0xFFFF (issue #808: nothing was loaded).
+    let custom = settings.bt_chip_pid == chips::CUSTOM_CHIP_PID;
+    let pid = if custom {
+        chips::resolve_chip_pid(0, "", detected.iter().map(|a| a.realtek_pid))
+    } else {
+        chips::resolve_chip_pid(settings.bt_chip_pid, &settings.bt_chip_fw_stem, detected.iter().map(|a| a.realtek_pid))
+    };
     if pid != 0 {
         let chip_name = chips::realtek_chip_name(pid);
         // The adapter's own VID:PID when it differs from the PID BTstack is
@@ -465,7 +469,13 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
         tracing::info!(
             "chip: {} ({usb}0x{pid:04X}){}",
             chip_name.unwrap_or("unknown"),
-            if auto { " (auto)" } else { "" }
+            if auto {
+                " (auto)"
+            } else if custom {
+                " with the custom firmware"
+            } else {
+                ""
+            }
         );
         if chip_name.is_none() && settings.bt_chip_fw_stem.is_empty() {
             tracing::warn!(
@@ -490,13 +500,18 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
             );
             sel.preferred = Some(a.device.instance_id.clone());
         }
+    } else if custom {
+        tracing::warn!(
+            "custom firmware: the adapter is no Realtek chip BlueCaster knows, so custom_fw.bin is not loaded (the adapter runs the firmware it has)"
+        );
     } else {
         tracing::info!(
             "no Realtek chip {}, skipping the Realtek chipset init",
             if auto { "detected" } else { "selected" }
         );
     }
-    config.realtek_files = chips::firmware_files(pid, &settings.bt_chip_fw_stem).map(|(fw, cfg)| {
+    let files_pid = if custom && pid != 0 { chips::CUSTOM_CHIP_PID } else { pid };
+    config.realtek_files = chips::firmware_files(files_pid, &settings.bt_chip_fw_stem).map(|(fw, cfg)| {
         let stem = |s: String| s.strip_suffix(".bin").map(str::to_owned).unwrap_or(s);
         (stem(fw), stem(cfg))
     });
@@ -504,9 +519,13 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
     // Realtek's Windows driver's firmware first (issue #86), else the
     // firmware folder's; custom firmware: the folder's only
     if pid != 0
-        && let Some((fw, _)) = &config.realtek_files
+        && let Some((fw, cfg)) = &config.realtek_files
     {
-        if settings.realtek_custom_firmware {
+        if custom {
+            let dir = crate::paths::firmware_dir(config_dir);
+            config.realtek_firmware_file = Some(dir.join(format!("{fw}.bin")));
+            config.realtek_config_file = Some(dir.join(format!("{cfg}.bin")));
+        } else if settings.realtek_custom_firmware {
             tracing::info!("custom firmware: the firmware folder's {fw}");
         } else {
             // The adapter's own driver package first (its

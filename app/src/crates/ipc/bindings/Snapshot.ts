@@ -3,6 +3,7 @@ import type { AdapterState } from "./AdapterState";
 import type { CaptureState } from "./CaptureState";
 import type { CrashReport } from "./CrashReport";
 import type { Device } from "./Device";
+import type { GaiaState } from "./GaiaState";
 import type { HidCheck } from "./HidCheck";
 import type { HidDevice } from "./HidDevice";
 import type { HidHealth } from "./HidHealth";
@@ -109,6 +110,10 @@ outputs: Array<OutputState>,
  * PC audio link (developer mode), while its role is not "off"
  */
 pc_link: PcLinkState | null, 
+/**
+ * Developer > Tools > GAIA while it is shown (gaia.watch)
+ */
+gaia: GaiaState | null, 
 /**
  * The core runs as a Windows service: its data folder is protected.
  * `config_dir` and `log_dir` are empty, results name files in the

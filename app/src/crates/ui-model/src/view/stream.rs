@@ -700,8 +700,9 @@ impl FixAction {
 /// The device turned down the saved pairing (another adapter's, or it
 /// forgot it): its fix pairs it again
 const REPAIR_KEYS: [&str; 2] = ["error.le_audio_pairing_lost", "error.connect_auth_failed"];
-const RETRY_KEYS: [&str; 7] = [
+const RETRY_KEYS: [&str; 8] = [
     "error.connect_no_answer",
+    "error.le_audio_pairing_refused",
     "error.connect_link_lost",
     "error.connect_refused",
     "error.connect_auth_failed",
@@ -846,7 +847,8 @@ const FIRMWARE_ERRORS: [&str; 4] = [
 /// Errors with a cause on the user's side (the device off or out of range,
 /// pairing, the adapter's setup, a choice the profile lacks): their fix is
 /// the answer, a bug report would only say "it does not connect"
-const USER_SIDE_ERRORS: [&str; 46] = [
+const USER_SIDE_ERRORS: [&str; 47] = [
+    "error.le_audio_pairing_refused",
     "error.firmware_missing",
     "error.firmware_driver_missing",
     "error.firmware_not_in_driver",

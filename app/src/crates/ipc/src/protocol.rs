@@ -8,7 +8,7 @@
 //!    with the next revision. A gap in the revisions means a lost event: the
 //!    client asks for a new snapshot ([`Method::StateSnapshot`]). Events
 //!    that are not state (link, log, receiver, rfcomm_data, rfcomm_closed,
-//!    media_button) carry the current revision: they are not compared with it.
+//!    gatt_notification, gatt_closed, media_button) carry the current revision: they are not compared with it.
 //! 4. Requests ([`ClientMessage::Request`]) are answered by a
 //!    [`ServerMessage::Response`] with the same id. A request this core
 //!    cannot read (a method it does not know, or bad parameters) is
@@ -35,7 +35,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// for adapter.repair, "driver_packages" for AdapterInfo::driver_packages
 /// and the `remove_packages` of adapter.repair and adapter.restore_driver,
 /// "pc_link_pairing" for pc_link.scan, pc_link.pairing_open,
-/// pc_link.pairing_close, pc_link.pair and pc_link.forget
+/// pc_link.pairing_close, pc_link.pair and pc_link.forget, "gatt" for the
+/// gatt.* methods and their events (LE devices' vendor services)
 pub const FEATURES: &[&str] = &[
     "rfcomm",
     "media_button",
@@ -45,6 +46,7 @@ pub const FEATURES: &[&str] = &[
     "adapter_repair",
     "driver_packages",
     "pc_link_pairing",
+    "gatt",
 ];
 
 /// The largest step of `stream.volume_step`, either way: the whole AVRCP
@@ -1428,6 +1430,11 @@ pub struct AuracastReceiverCandidate {
     /// It has BASS (a connection found it), not (found none), or None:
     /// not known yet (never connected)
     pub bass: Option<bool>,
+    /// Its own volume (0-100 %) kept for its broadcasts
+    /// (auracast.set_receiver_volume, or as it was last read from it);
+    /// absent: none kept
+    #[serde(default)]
+    pub volume: Option<u8>,
 }
 
 /// A receiver of the broadcast running (or of the last one) and what it
@@ -1438,6 +1445,14 @@ pub struct AuracastReceiverStatus {
     pub name: String,
     /// The BIS asked for (1-based, in its broadcast)
     pub asked: Vec<u8>,
+    /// The outputs it plays ("FL", "FR", "RL", "RR", "C", "M", as
+    /// stream.start_broadcast's receivers name them)
+    #[serde(default)]
+    pub channels: Vec<String>,
+    /// Its own volume (0-100 %, its Volume Control Service) as last read
+    /// or set; absent: not known
+    #[serde(default)]
+    pub volume: Option<u8>,
     /// "waiting", "looking", "connecting", "ready", "added", "synced",
     /// "playing", "done", "not_found", "no_bass" or "failed"
     pub phase: String,
@@ -1906,6 +1921,23 @@ pub struct DevOverrides {
     /// stream
     #[serde(default)]
     pub silence_behind: bool,
+    /// Seconds of continuous silence before suspending A2DP (0 = off)
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub idle_suspend_secs: u32,
+    /// LHDC V5's encoder bit rate (kbps, 64..=1000, any rate); 0 = the
+    /// quality's. ABR is off while it is set
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub lhdcv5_bitrate_kbps: u32,
+    /// Opus' encoder bit rate (kbps, 6..=510); 0 = the quality's
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub opus_bitrate_kbps: u32,
+    /// Opus 05's, as Opus'
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub opus05_bitrate_kbps: u32,
 }
 
 /// le_mode "both": one device's choices (Settings.device_modes)
@@ -1989,6 +2021,15 @@ pub struct DevDebug {
     pub le_rtn_p_to_c: Option<u8>,
     /// LE Audio CIG: interleaved packing
     pub le_interleaved: bool,
+    /// Auracast BIG: interleaved BIS packing (the BIS take turns instead
+    /// of one after the other)
+    pub auracast_big_interleaved: bool,
+    /// Auracast: a BIG that sends slowly while LE links are up beside it
+    /// is not set up again
+    pub auracast_keep_big_with_links: bool,
+    /// Auracast assistant: receivers not reached, not playing or with a
+    /// closed link are looked at again while the broadcast runs
+    pub auracast_check_receivers: bool,
     /// LE Audio jitter buffer: frames over the prefill base at the
     /// start (0..=7); None: the default (3)
     #[ts(optional = nullable)]
@@ -2124,6 +2165,9 @@ pub struct DevFeatures {
     /// Developer > Tools > PC audio link: another PC's audio plays through
     /// this PC's headphones, sent over the local network
     pub pc_link: bool,
+    /// Developer > Tools > GAIA: the equalizer and noise control of
+    /// headphones with a Qualcomm chip, over their GAIA service
+    pub gaia: bool,
 }
 
 impl DevFeatures {
@@ -2145,6 +2189,7 @@ impl DevFeatures {
         tray_battery: true,
         realtek_package_patch: true,
         pc_link: true,
+        gaia: true,
     };
 }
 
@@ -2188,11 +2233,15 @@ pub enum HotkeyAction {
     NoiseCancellation,
     NoiseTransparency,
     NoiseAdaptive,
+    /// The earbuds' next listening mode, in the order they offer them
+    NoiseCycle,
+    /// Turns the earbuds' noise control off
+    NoiseOff,
 }
 
 impl HotkeyAction {
     /// Every action, in the order Settings lists them
-    pub const ALL: [HotkeyAction; 7] = [
+    pub const ALL: [HotkeyAction; 9] = [
         HotkeyAction::ConnectToggle,
         HotkeyAction::NextDevice,
         HotkeyAction::MicMute,
@@ -2200,6 +2249,8 @@ impl HotkeyAction {
         HotkeyAction::NoiseCancellation,
         HotkeyAction::NoiseTransparency,
         HotkeyAction::NoiseAdaptive,
+        HotkeyAction::NoiseCycle,
+        HotkeyAction::NoiseOff,
     ];
 
     /// The key in Settings.hotkeys
@@ -2212,6 +2263,8 @@ impl HotkeyAction {
             HotkeyAction::NoiseCancellation => "noise_cancellation",
             HotkeyAction::NoiseTransparency => "noise_transparency",
             HotkeyAction::NoiseAdaptive => "noise_adaptive",
+            HotkeyAction::NoiseCycle => "noise_cycle",
+            HotkeyAction::NoiseOff => "noise_off",
         }
     }
 
@@ -2220,7 +2273,12 @@ impl HotkeyAction {
         HotkeyAction::ALL.into_iter().find(|a| a.as_str() == name)
     }
 
-    /// The listening mode the action turns on or off
+    /// A noise control action (Settings lists them under a heading of their own)
+    pub fn is_noise(self) -> bool {
+        matches!(self, HotkeyAction::NoiseCycle | HotkeyAction::NoiseOff) || self.noise_mode().is_some()
+    }
+
+    /// The listening mode a mode key turns on or off (not Next mode or Off)
     pub fn noise_mode(self) -> Option<NoiseMode> {
         match self {
             HotkeyAction::NoiseCancellation => Some(NoiseMode::NoiseCancellation),
@@ -2300,6 +2358,10 @@ pub struct Settings {
     /// again.
     #[serde(default = "yes")]
     pub volume_sync: bool,
+    /// A volume change made on the headphones shows Windows' volume
+    /// indicator (off by default; with Volume Sync only). Applied at once.
+    #[serde(default)]
+    pub volume_indicator: bool,
     /// The default output device is muted while streaming, so only the
     /// audio device plays (developer mode; off by default). A change
     /// starts the profile in use again.
@@ -2349,6 +2411,9 @@ pub struct Settings {
     /// PC audio link (developer mode, DevFeatures::pc_link)
     #[serde(default)]
     pub pc_link: PcLinkSettings,
+    /// Developer > Tools > GAIA (DevFeatures::gaia)
+    #[serde(default)]
+    pub gaia: GaiaSettings,
     /// 0 = auto, a Realtek PID, 0xFFFE = not Realtek
     pub bt_chip_pid: u16,
     pub bt_chip_fw_stem: String,
@@ -2530,6 +2595,9 @@ pub struct Snapshot {
     /// PC audio link (developer mode), while its role is not "off"
     #[serde(default)]
     pub pc_link: Option<PcLinkState>,
+    /// Developer > Tools > GAIA while it is shown (gaia.watch)
+    #[serde(default)]
+    pub gaia: Option<GaiaState>,
     /// The core runs as a Windows service: its data folder is protected.
     /// `config_dir` and `log_dir` are empty, results name files in the
     /// user's folder (handed over through the session agent), and
@@ -3184,6 +3252,13 @@ pub enum Event {
     /// An RFCOMM channel closed without its connection's rfcomm.close (to
     /// that connection only); its last event
     RfcommClosed(RfcommClosed),
+    /// A notification or indication of a characteristic a gatt.subscribe
+    /// asked for (to the connection that opened the session only, not part
+    /// of the state)
+    GattNotification(GattNotification),
+    /// A GATT session ended without its connection's gatt.close (to that
+    /// connection only); its last event
+    GattClosed(GattClosed),
     /// A headphone button arrived (to every connection, not part of the
     /// state), also with the "media keys" setting off
     MediaButton(ButtonPress),
@@ -3213,6 +3288,8 @@ pub enum Event {
     /// PC audio link turned on or off, or its state changed; about once a
     /// second while on (state, pc_link)
     PcLink(Option<PcLinkState>),
+    /// The GAIA tool's state changed, or it ended (state, gaia)
+    Gaia(Option<GaiaState>),
     /// The shortcut keys were registered again (state, hotkeys_failed)
     HotkeysFailed(Vec<String>),
     /// The core is shutting down
@@ -3611,6 +3688,28 @@ pub enum Method {
         #[serde(default)]
         source_name: Option<String>,
     },
+    /// -> bool: the assistant of the receiver at `address` (one of the
+    /// running broadcast's receivers) reaches it again now, without a stop:
+    /// looked for if it was not reached, connected to if its link was
+    /// closed, told the source again if it does not play; false: it is not
+    /// one of them (auracast.receivers shows what it does next)
+    #[serde(rename = "auracast.reconnect_receiver")]
+    AuracastReconnectReceiver { address: String },
+    /// -> bool: the own volume (0-100 %, VCP) of the receiver at `address`:
+    /// kept for it and set each time it is connected for a broadcast; while
+    /// one runs it is set now (its link connected again for it if it was
+    /// closed). false: it is not a receiver of the running broadcast (the
+    /// volume is still kept for its next one)
+    #[serde(rename = "auracast.set_receiver_volume")]
+    AuracastSetReceiverVolume { address: String, volume: u8 },
+    /// -> bool: the running broadcast plays `pcm` (mono 16-bit samples,
+    /// little-endian, base64; `rate` Hz, at most 10 s) once on the output
+    /// `channel` ("FL", "RR", as a receiver's channels) in place of its
+    /// audio: the receiver of that output says it; false: no broadcast
+    /// streams, or it has no such output. Error stream.bad_receiver for
+    /// another channel.
+    #[serde(rename = "auracast.announce")]
+    AuracastAnnounce { channel: String, rate: u32, pcm: String },
     /// -> bool: the running broadcast takes another quality and latency in
     /// place (`quality`, `rear_quality`, `latency` as for
     /// stream.start_broadcast): its advertising stays, its BIGs are set up
@@ -3701,6 +3800,19 @@ pub enum Method {
     /// Measurements only.
     #[serde(rename = "measure.mic_record")]
     MeasureMicRecord { on: bool },
+    /// The headset microphone of the stream's profile on (`on`: mode On)
+    /// for a measurement, or off: the profile's own mode and mute put back
+    /// when this turned it on, muted otherwise (as profile.set_headset_mic
+    /// Off). The settings put back are kept by the core until then, also
+    /// over Exit. Errors as profile.set_headset_mic. Developer mode with
+    /// Features > Measurements only.
+    #[serde(rename = "measure.mic_open")]
+    MeasureMicOpen { on: bool },
+    /// The profile's own headset microphone settings put back after
+    /// measure.mic_open (the tab closes), when the profile has not changed
+    /// since; nothing is muted. Nothing to put back: nothing happens.
+    #[serde(rename = "measure.mic_put_back")]
+    MeasureMicPutBack,
     /// -> AuracastReceivers: the saved LE Audio devices an assistant can
     /// tell (`bass` as their GATT services were kept at the last
     /// connection), and what the receivers of the broadcast running (or of
@@ -4094,6 +4206,77 @@ pub enum Method {
     /// rfcomm.timeout.
     #[serde(rename = "rfcomm.close")]
     RfcommClose { channel_id: u32 },
+    /// The LE devices connected to BlueCaster and the services gatt.open
+    /// takes on them (vendor services only) -> `Vec<GattDevice>`
+    #[serde(rename = "gatt.devices")]
+    GattDevices,
+    /// Opens a session on the vendor GATT service `service` (UUID, as for
+    /// rfcomm.open) of the LE device at `address`, over the link the core
+    /// has to it: the core never connects or pairs for this (error
+    /// gatt.not_connected). Services of the Bluetooth SIG (16-bit UUIDs below
+    /// 0xFD00: LE Audio, battery, ...) and the member services BlueCaster
+    /// uses (hearing aids, 0xFDF0) are BlueCaster's own: error
+    /// gatt.service_reserved, as is a vendor service a tool of BlueCaster's
+    /// uses at the time (gatt::claim: Developer > Tools > GAIA). The session ends when this connection ends,
+    /// gatt.close, or the link goes (gatt_closed "disconnected").
+    /// -> GattOpened. Errors: gatt.not_connected, gatt.service_not_found,
+    /// gatt.service_reserved.
+    #[serde(rename = "gatt.open")]
+    GattOpen { address: String, service: String },
+    /// Reads a characteristic (`characteristic`: its UUID) of a session of
+    /// this connection, a long value whole -> GattValue. Errors:
+    /// gatt.no_session, gatt.no_characteristic, gatt.failed (the ATT error),
+    /// gatt.timeout.
+    #[serde(rename = "gatt.read")]
+    GattRead { session_id: u32, characteristic: String },
+    /// Writes `data` (base64) to a characteristic of a session of this
+    /// connection, in the order of the requests -> null. A Write Request
+    /// (answered by the device; a long write when it does not fit the MTU),
+    /// or with `without_response` a Write Command (at most the MTU - 3
+    /// bytes). At most 512 bytes (else gatt.bad_request). Errors:
+    /// gatt.no_session, gatt.no_characteristic, gatt.failed, gatt.timeout.
+    #[serde(rename = "gatt.write")]
+    GattWrite {
+        session_id: u32,
+        characteristic: String,
+        data: String,
+        #[serde(default)]
+        without_response: bool,
+    },
+    /// Turns on notifications (indications for a characteristic that only
+    /// indicates) of a characteristic of a session of this connection: they
+    /// come as gatt_notification events -> null. Errors: gatt.no_session,
+    /// gatt.no_characteristic, gatt.failed, gatt.timeout.
+    #[serde(rename = "gatt.subscribe")]
+    GattSubscribe { session_id: u32, characteristic: String },
+    /// Ends a session of this connection; no gatt_closed follows -> null.
+    /// Errors: gatt.no_session.
+    #[serde(rename = "gatt.close")]
+    GattClose { session_id: u32 },
+    /// Developer > Tools > GAIA is shown: starts its session with the
+    /// headphones streamed to, and keeps it: a session not asked about for
+    /// 6 s ends (state `gaia` None) -> null
+    #[serde(rename = "gaia.watch")]
+    GaiaWatch,
+    /// Chooses one of GaiaState::presets (its id) -> null; the state shows
+    /// it once the headphones confirm it. Errors: gaia.not_ready.
+    #[serde(rename = "gaia.set_preset")]
+    GaiaSetPreset { preset: u8 },
+    /// Sets the user bands, one gain per GaiaState::bands in tenths of a dB
+    /// (the user set is chosen first) -> null. Errors: gaia.not_ready.
+    #[serde(rename = "gaia.set_gains")]
+    GaiaSetGains { gains: Vec<i16> },
+    /// Sets the user bands to one of GaiaState::user_presets (its index)
+    /// -> null. Errors: gaia.not_ready.
+    #[serde(rename = "gaia.set_user_preset")]
+    GaiaSetUserPreset { index: u8 },
+    /// Noise control: `mode` 1..=GaiaState::anc_modes, or None (Auto: the
+    /// headphones choose, nothing is sent) -> null. Errors: gaia.not_ready.
+    #[serde(rename = "gaia.set_anc_mode")]
+    GaiaSetAncMode { mode: Option<u8> },
+    /// Noise cancelling on or off -> null. Errors: gaia.not_ready.
+    #[serde(rename = "gaia.set_anc")]
+    GaiaSetAnc { on: bool },
     /// Keyboards and mice through BlueCaster (experimental, developer mode,
     /// feature "hid-host"): a new code the user has to type into hid.enable,
     /// valid for 120 s and once -> HidCode
@@ -4992,6 +5175,144 @@ pub struct RfcommClosed {
     pub reason: String,
 }
 
+/// Developer > Tools > GAIA's choices (Settings::gaia)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct GaiaSettings {
+    /// Which equalizer plays: "bluecaster" (BlueCaster's own; the
+    /// headphones' is set to Off), "headphones" (theirs; BlueCaster's is
+    /// turned off) or "both"
+    pub eq_source: String,
+    /// Which noise control is used: "bluecaster" (BlueCaster's own, Home
+    /// and the tray; the tool's is shown only) or "gaia" (the tool's;
+    /// BlueCaster's own steps aside while the tool is shown)
+    pub anc_source: String,
+}
+
+impl Default for GaiaSettings {
+    fn default() -> Self {
+        GaiaSettings { eq_source: "both".into(), anc_source: "gaia".into() }
+    }
+}
+
+/// The GAIA tool's session (Snapshot::gaia, Event::Gaia)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct GaiaState {
+    /// "connecting", "ready", "no_device" (nothing streams), "unsupported"
+    /// (the headphones have no GAIA), "taken" (BlueCaster's own control
+    /// holds their channel), "taken_app" (an app's gatt.open has their
+    /// GAIA service), "lost" (the link went; tried again)
+    pub status: String,
+    /// The headphones' name
+    pub device: String,
+    /// Over LE Audio (GATT), else Classic (RFCOMM)
+    pub le: bool,
+    /// The equalizer answered
+    pub eq: bool,
+    /// The built-in presets: id and English name
+    pub presets: Vec<GaiaPreset>,
+    /// The preset in force (an id of `presets`, or 0x3F: the user bands)
+    #[ts(optional = nullable)]
+    pub preset: Option<u8>,
+    /// The user bands, low to high
+    pub bands: Vec<GaiaBand>,
+    /// The gains' step in tenths of a dB (5 on headphones that take 0.5 dB
+    /// steps)
+    pub step: i16,
+    /// The fixed user presets' names (gaia.set_user_preset)
+    pub user_presets: Vec<String>,
+    /// Noise control answered
+    pub anc: bool,
+    /// The noise control modes offered: 1..=anc_modes
+    pub anc_modes: u8,
+    /// The mode in force, as the headphones report it
+    #[ts(optional = nullable)]
+    pub anc_mode: Option<u8>,
+    /// The mode chosen here; None: Auto (the headphones choose)
+    #[ts(optional = nullable)]
+    pub anc_choice: Option<u8>,
+    /// Noise cancelling on or off; None while unknown
+    #[ts(optional = nullable)]
+    pub anc_on: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GaiaPreset {
+    pub id: u8,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GaiaBand {
+    pub hz: u32,
+    /// Tenths of a dB
+    pub gain: i16,
+}
+
+/// An LE device connected to BlueCaster (gatt.devices)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattDevice {
+    /// "XX:XX:XX:XX:XX:XX": the identity address once known
+    pub address: String,
+    pub name: String,
+    /// The services gatt.open takes
+    pub services: Vec<GattServiceInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattServiceInfo {
+    /// 128-bit, lower case ("00001100-d102-11e1-9b23-00025b00a5a5")
+    pub uuid: String,
+    pub characteristics: Vec<GattCharacteristic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattCharacteristic {
+    /// 128-bit, lower case
+    pub uuid: String,
+    /// "read", "write", "write_without_response", "notify", "indicate"
+    pub properties: Vec<String>,
+}
+
+/// gatt.open's result
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattOpened {
+    pub session_id: u32,
+    pub characteristics: Vec<GattCharacteristic>,
+}
+
+/// gatt.read's result
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattValue {
+    /// base64 (standard alphabet, padded)
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattNotification {
+    pub session_id: u32,
+    /// The characteristic's UUID, as in GattOpened
+    pub characteristic: String,
+    /// base64 (standard alphabet, padded)
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct GattClosed {
+    pub session_id: u32,
+    /// "disconnected": the LE link went down; "stopped": the Bluetooth
+    /// stack stopped; "overflow": this connection did not read the
+    /// notifications (over 1 MiB waiting)
+    pub reason: String,
+}
+
 /// A keyboard or mouse added for the HID host (experimental)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 
@@ -5504,6 +5825,7 @@ mod tests {
             sink: None,
             outputs: Vec::new(),
             pc_link: None,
+            gaia: None,
             service_mode: false,
             hotkeys_failed: Vec::new(),
         })
@@ -5514,6 +5836,50 @@ mod tests {
         let j = serde_json::to_value(&e).unwrap();
         assert_eq!(j, serde_json::json!({"type": "event", "rev": 4, "event": {"kind": "le_scanning", "value": true}}));
         assert_eq!(serde_json::from_value::<ServerMessage>(j).unwrap(), e);
+    }
+
+    /// GATT passthrough: the requests and the per-connection events
+    #[test]
+    fn gatt_wire_format() {
+        let m = |v: serde_json::Value| serde_json::from_value::<Method>(v).unwrap();
+        assert_eq!(m(serde_json::json!({"method": "gatt.devices"})), Method::GattDevices);
+        assert_eq!(
+            m(serde_json::json!({"method": "gatt.open", "params": {"address": "A", "service": "fe2c"}})),
+            Method::GattOpen { address: "A".into(), service: "fe2c".into() }
+        );
+        assert_eq!(
+            m(serde_json::json!({"method": "gatt.write",
+                "params": {"session_id": 3, "characteristic": "1101", "data": "AQI="}})),
+            Method::GattWrite {
+                session_id: 3,
+                characteristic: "1101".into(),
+                data: "AQI=".into(),
+                without_response: false
+            }
+        );
+        assert_eq!(
+            m(serde_json::json!({"method": "gatt.subscribe", "params": {"session_id": 3, "characteristic": "1102"}})),
+            Method::GattSubscribe { session_id: 3, characteristic: "1102".into() }
+        );
+        assert_eq!(
+            m(serde_json::json!({"method": "gatt.close", "params": {"session_id": 3}})),
+            Method::GattClose { session_id: 3 }
+        );
+        let n = Event::GattNotification(GattNotification {
+            session_id: 3,
+            characteristic: "1102".into(),
+            data: "AQI=".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&n).unwrap(),
+            serde_json::json!({"kind": "gatt_notification",
+                "value": {"session_id": 3, "characteristic": "1102", "data": "AQI="}})
+        );
+        let closed = Event::GattClosed(GattClosed { session_id: 3, reason: "disconnected".into() });
+        assert_eq!(
+            serde_json::to_value(&closed).unwrap(),
+            serde_json::json!({"kind": "gatt_closed", "value": {"session_id": 3, "reason": "disconnected"}})
+        );
     }
 
     /// RFCOMM passthrough: the requests and the per-connection events

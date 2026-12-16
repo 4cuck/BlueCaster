@@ -20,11 +20,16 @@
 //!   sound, written with 0x78 (0 off, 1 noise cancelling, 2 ambient sound);
 //! - Buds3, Buds3 Pro, Buds4, Buds4 Pro: also adaptive (3).
 //!
-//! Other models (the first Galaxy Buds, Buds+, Buds Core, Buds3 FE, models
-//! not known yet) get no noise control. A write is confirmed by the earbuds'
-//! acknowledgement (0x42: the id and the value now in force), by 0x77 or by
-//! 0x61; an acknowledgement with another value, or a refusal (0x51 with a
-//! result other than 0), drops the mode asked for.
+//! A model number not known yet, from the Buds Pro on, gets off, noise
+//! cancelling and ambient sound: the extended status keeps its first 22
+//! bytes the same on all those models. Other models (the first Galaxy Buds,
+//! Buds+, Buds Core, Buds3 FE, older numbers not known) get no noise
+//! control. A write is confirmed by the earbuds' acknowledgement (0x42: the
+//! id and the value now in force), by 0x77 or by 0x61. An acknowledgement
+//! with another value leaves the write not confirmed; a refusal (0x51 with
+//! a result other than 0) drops the mode asked for only when it comes a
+//! second time. A mode value not known leaves the mode in force unset, the
+//! modes still offered.
 //!
 //! The equalizer preset in force is payload byte 9 of 0x61; 0x86 chooses
 //! one of the six presets (0 Normal to 5 Treble boost), confirmed like a
@@ -192,6 +197,17 @@ enum Family {
     Adaptive,
 }
 
+/// Model numbers from the Buds Pro on, whose extended status keeps the same
+/// bytes up to [`LATER_LENGTH`]: a number in it not known yet is taken for
+/// the common noise control of those models ([`Family::of_later`])
+const LATER_MODELS: std::ops::RangeInclusive<u16> = 0x012A..=0x01FF;
+/// The payload bytes of an extended status that hold what is read here
+const LATER_LENGTH: usize = 22;
+/// Known models left out of noise control (first Galaxy Buds, Buds+, Buds
+/// Core, Buds3 FE): never taken for the common family
+const LEFT_OUT: [std::ops::RangeInclusive<u16>; 5] =
+    [0x0101..=0x0101, 0x3800..=0x3800, 0x0102..=0x010A, 0x0142..=0x0143, 0x015B..=0x015C];
+
 impl Family {
     fn of(model: u16) -> Option<Family> {
         match model {
@@ -203,6 +219,15 @@ impl Family {
             0x014D..=0x014E | 0x0154..=0x0155 | 0x0163..=0x0164 | 0x0167..=0x0169 => Some(Family::Adaptive),
             _ => None,
         }
+    }
+
+    /// A model number not known yet, from the Buds Pro on, in an extended
+    /// status long enough: off, noise cancelling and ambient sound, which
+    /// all those models have (adaptive is not offered; reported, it leaves
+    /// the mode unset)
+    fn of_later(model: u16, length: usize) -> Option<Family> {
+        let known = Family::of(model).is_some() || LEFT_OUT.iter().any(|r| r.contains(&model));
+        (!known && LATER_MODELS.contains(&model) && length >= LATER_LENGTH).then_some(Family::Later)
     }
 
     fn modes(self) -> &'static [NoiseMode] {
@@ -280,8 +305,12 @@ struct Buds {
     eq_asked: Option<EqAsked>,
     /// An unknown model was logged
     unknown_logged: bool,
-    /// Modes the earbuds turned down
+    /// Modes the earbuds turned down twice: no longer offered
     refused: Vec<NoiseMode>,
+    /// Modes the earbuds turned down once
+    refused_once: Vec<NoiseMode>,
+    /// A listening mode value not of ours was logged
+    odd_logged: bool,
     asked: Option<Asked>,
     /// Frames that did not parse as expected
     skipped: u32,
@@ -314,6 +343,7 @@ impl Buds {
     fn in_force(&mut self, mode: NoiseMode, out: &mut Out) {
         let changed = out.status.noise.is_some_and(|m| m != mode);
         // Reported in force: they have it after all
+        self.refused_once.retain(|&m| m != mode);
         if self.refused.contains(&mode) {
             self.refused.retain(|&m| m != mode);
             self.offer(out);
@@ -416,8 +446,15 @@ impl Buds {
         }
     }
 
-    fn refuse(&mut self, mode: NoiseMode, out: &mut Out) {
-        tracing::info!("Samsung: {mode:?} refused, no longer offered");
+    /// A write refused with `result`: the mode is no longer offered only
+    /// once refused a second time (a refusal may be of the moment)
+    fn refuse(&mut self, mode: NoiseMode, result: u8, out: &mut Out) {
+        if !self.refused_once.contains(&mode) {
+            tracing::info!("Samsung: {mode:?} refused (result {result})");
+            self.refused_once.push(mode);
+            return;
+        }
+        tracing::info!("Samsung: {mode:?} refused again (result {result}), no longer offered");
         if !self.refused.contains(&mode) {
             self.refused.push(mode);
         }
@@ -454,7 +491,12 @@ impl Buds {
             // The left bud's model number, else the right one's
             let left = u16::from_le_bytes([p[14], p[15]]);
             let right = u16::from_le_bytes([p[16], p[17]]);
-            match Family::of(left).map(|f| (left, f)).or(Family::of(right).map(|f| (right, f))) {
+            let known = Family::of(left).map(|f| (left, f)).or(Family::of(right).map(|f| (right, f)));
+            let later = || {
+                let of = |m| Family::of_later(m, p.len()).map(|f| (m, f));
+                of(left).or_else(|| of(right))
+            };
+            match known {
                 Some((model, f)) => {
                     self.custom_eq = has_custom_eq(model);
                     tracing::info!(
@@ -465,17 +507,44 @@ impl Buds {
                     self.family = Some(f);
                     self.offer(out);
                 }
-                None if !self.unknown_logged => {
-                    self.unknown_logged = true;
-                    tracing::info!("Samsung: model 0x{left:04X} not known, no noise control");
-                }
-                None => {}
+                None => match later() {
+                    Some((model, f)) => {
+                        tracing::info!(
+                            "Samsung: model 0x{model:04X} not known (revision {}, {} bytes), \
+                             taken as a later model: {} listening modes",
+                            p[0],
+                            p.len(),
+                            f.modes().len()
+                        );
+                        self.family = Some(f);
+                        self.offer(out);
+                    }
+                    None if !self.unknown_logged => {
+                        self.unknown_logged = true;
+                        tracing::info!(
+                            "Samsung: model 0x{left:04X} not known (revision {}, {} bytes), no noise control",
+                            p[0],
+                            p.len()
+                        );
+                    }
+                    None => {}
+                },
             }
         }
         if let Some(f) = self.family
-            && let Some(mode) = p.get(12).and_then(|&v| f.mode(v))
+            && let Some(&value) = p.get(12)
         {
-            self.in_force(mode, out);
+            match f.mode(value) {
+                Some(mode) => self.in_force(mode, out),
+                // The modes stay offered; the one in force is unknown
+                None => {
+                    if out.status.noise.is_some() || !self.odd_logged {
+                        tracing::info!("Samsung: listening mode value {value} is not one of ours");
+                        self.odd_logged = true;
+                    }
+                    out.status.noise = None;
+                }
+            }
         }
         if let Some(&preset) = p.get(9) {
             self.eq_in_force(preset, out);
@@ -488,26 +557,36 @@ impl Buds {
             MSG_EXTENDED_STATUS => self.extended_status(p, out),
             MSG_NOISE_CHANGED => {
                 if let Some(f) = self.family.filter(|&f| f != Family::Live)
-                    && let Some(mode) = p.first().and_then(|&v| f.mode(v))
+                    && let Some(&value) = p.first()
                 {
-                    self.in_force(mode, out);
+                    match f.mode(value) {
+                        Some(mode) => self.in_force(mode, out),
+                        None => {
+                            tracing::info!("Samsung: listening mode value {value} is not one of ours");
+                            out.status.noise = None;
+                        }
+                    }
                 }
             }
             MSG_ACK | MSG_RESULT if p.first() == Some(&MSG_EQ) => self.eq_answer(id, p, out),
+            // The value now in force, also when it answers nothing asked
+            // (late, or after a write that timed out)
             MSG_ACK => {
-                let (Some(f), Some(asked)) = (self.family, self.asked) else { return };
+                let Some(f) = self.family else { return };
                 if p.len() < 2 || p[0] != f.message() {
                     return;
                 }
-                match f.mode(p[1]) {
-                    Some(mode) if mode == asked.mode => self.in_force(mode, out),
-                    other => {
-                        self.asked = None;
-                        self.refuse(asked.mode, out);
-                        if let Some(mode) = other {
-                            self.in_force(mode, out);
-                        }
-                    }
+                let mode = f.mode(p[1]);
+                if let Some(asked) = self.asked
+                    && mode != Some(asked.mode)
+                {
+                    // Not confirmed: the mode stays offered, the next
+                    // report tells what is in force
+                    tracing::info!("Samsung: {:?} not confirmed, the earbuds report value {}", asked.mode, p[1]);
+                    self.asked = None;
+                }
+                if let Some(mode) = mode {
+                    self.in_force(mode, out);
                 }
             }
             MSG_RESULT => {
@@ -519,7 +598,7 @@ impl Buds {
                     self.in_force(asked.mode, out);
                 } else {
                     self.asked = None;
-                    self.refuse(asked.mode, out);
+                    self.refuse(asked.mode, p[1], out);
                 }
             }
             _ => {}
@@ -757,16 +836,68 @@ mod tests {
 
     #[test]
     fn unknown_and_left_out_models_get_nothing() {
-        // Buds+ (0x0104), Buds3 FE (0x015B), an unknown number
-        for model in [0x0104, 0x015B, 0x0200] {
+        // Buds+ (0x0104), Buds Core (0x0142), Buds3 FE (0x015B), the
+        // first Buds, a number before the Buds Pro's, one far past the
+        // known ones
+        for model in [0x0104, 0x0142, 0x015B, 0x0101, 0x3800, 0x0120, 0x0200] {
             let (b, out) = buds(&extended(model, 1));
-            assert_eq!(b.family, None);
+            assert_eq!(b.family, None, "{model:04X}");
             assert!(out.status.noise_modes.is_empty());
             assert_eq!(out.status.noise, None);
         }
         let (_, out) = buds(&extended(0x0167, 3));
         assert_eq!(out.status.noise_modes, vec![Off, NoiseCancellation, Transparency, Adaptive]);
         assert_eq!(out.status.noise, Some(Adaptive));
+    }
+
+    #[test]
+    fn a_later_model_not_known_gets_the_common_modes() {
+        // Was: no noise control for any number not in the table. A gap
+        // between known numbers, and numbers after the Buds4 Pro's
+        for model in [0x0144, 0x0150, 0x016A, 0x0175] {
+            let (b, out) = buds(&extended(model, 2));
+            assert_eq!(b.family, Some(Family::Later), "{model:04X}");
+            assert_eq!(out.status.noise_modes, vec![Off, NoiseCancellation, Transparency]);
+            assert_eq!(out.status.noise, Some(Transparency));
+            assert!(!b.custom_eq);
+        }
+        // Adaptive reported: not one of the modes offered, the mode unset,
+        // the modes still offered
+        let (mut b, mut out) = buds(&extended(0x0175, 3));
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.noise_modes, vec![Off, NoiseCancellation, Transparency]);
+        b.set_noise(Off, &mut out);
+        assert_eq!(out.take_sent(), [frame(MSG_NOISE, &[0])]);
+        // The right bud's number when the left one's is zero
+        let mut p = vec![0x04, 0, 80, 70, 1, 1, 0x11, 60, 0, 0, 0, 0, 1, 0, 0, 0];
+        p.extend(0x0170u16.to_le_bytes());
+        p.extend([0; 6]);
+        let (b, out) = buds(&frame(MSG_EXTENDED_STATUS, &p));
+        assert_eq!(b.family, Some(Family::Later));
+        assert_eq!(out.status.noise, Some(NoiseCancellation));
+        // Too short to hold the bytes up to 21: nothing
+        let mut p = vec![0x04, 0, 80, 70, 1, 1, 0x11, 60, 0, 0, 0, 0, 1, 0];
+        p.extend(0x0175u16.to_le_bytes());
+        p.extend(0x0175u16.to_le_bytes());
+        p.extend([0; 2]);
+        let (b, out) = buds(&frame(MSG_EXTENDED_STATUS, &p));
+        assert_eq!(b.family, None);
+        assert!(out.status.noise_modes.is_empty());
+    }
+
+    #[test]
+    fn a_mode_value_not_known_keeps_the_modes() {
+        let (mut b, mut out) = buds(&hex(BUDS2));
+        assert_eq!(out.status.noise, Some(NoiseCancellation));
+        // Adaptive is no mode of the Buds2: reported, the mode is unset
+        b.received(&frame(MSG_NOISE_CHANGED, &[3]), &mut out);
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.noise_modes, vec![Off, NoiseCancellation, Transparency]);
+        b.received(&extended(0x013C, 2), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        b.received(&extended(0x013C, 9), &mut out);
+        assert_eq!(out.status.noise, None);
+        assert_eq!(out.status.noise_modes.len(), 3);
     }
 
     #[test]
@@ -788,16 +919,25 @@ mod tests {
 
     #[test]
     fn refused_mode_is_dropped() {
+        // Was: an acknowledgement with another value, and a single
+        // refusal, dropped the mode. Now the first stays offered.
         let (mut b, mut out) = buds(&extended(0x0167, 1));
         b.set_noise(Adaptive, &mut out);
-        // Acknowledged with noise cancelling still in force
+        // Acknowledged with noise cancelling still in force: not confirmed,
+        // still offered
         b.received(&frame(MSG_ACK, &[MSG_NOISE, 1]), &mut out);
         assert_eq!(out.status.noise, Some(NoiseCancellation));
-        assert_eq!(out.status.noise_modes, vec![Off, NoiseCancellation, Transparency]);
-        // A refusal by result code
+        assert_eq!(out.status.noise_modes, vec![Off, NoiseCancellation, Transparency, Adaptive]);
+        assert!(b.deadline().is_none());
+        // A refusal by result code: still offered the first time
         b.set_noise(Off, &mut out);
         b.received(&frame(MSG_RESULT, &[MSG_NOISE, 0x1B]), &mut out);
-        assert_eq!(out.status.noise_modes, vec![NoiseCancellation, Transparency]);
+        assert_eq!(out.status.noise_modes, vec![Off, NoiseCancellation, Transparency, Adaptive]);
+        assert!(b.deadline().is_none());
+        // Refused again: dropped
+        b.set_noise(Off, &mut out);
+        b.received(&frame(MSG_RESULT, &[MSG_NOISE, 0x1B]), &mut out);
+        assert_eq!(out.status.noise_modes, vec![NoiseCancellation, Transparency, Adaptive]);
         assert_eq!(out.status.noise, Some(NoiseCancellation));
         // Set on the earbuds after all: offered again
         b.received(&frame(MSG_NOISE_CHANGED, &[0]), &mut out);
@@ -829,9 +969,13 @@ mod tests {
         assert!(b.deadline().is_none());
         assert_eq!(out.status.noise, Some(NoiseCancellation));
         assert_eq!(out.status.noise_modes.len(), 3);
-        // A late acknowledgement changes nothing
+        // A late acknowledgement (was: ignored) carries the value now in
+        // force: shown
         b.received(&frame(MSG_ACK, &[MSG_NOISE, 0]), &mut out);
-        assert_eq!(out.status.noise, Some(NoiseCancellation));
+        assert_eq!(out.status.noise, Some(Off));
+        assert_eq!(out.status.noise_modes.len(), 3);
+        // Nothing written again
+        assert_eq!(out.take_sent(), [frame(MSG_NOISE, &[0])]);
     }
 
     /// Bytes fed to a watching protocol, each piece with its direction

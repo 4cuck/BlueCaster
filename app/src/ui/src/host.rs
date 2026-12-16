@@ -260,6 +260,13 @@ pub fn save_text_file(name: &str, text: String, cx: &App) -> Task<Result<bool, S
     cx.background_spawn(async move { rx.await.unwrap_or_else(|_| Err("the dialog did not open".into())) })
 }
 
+/// Reads a .txt file picked in the Open dialog -> its text, None when
+/// cancelled; the error's text when it failed
+pub fn open_text_file(cx: &App) -> Task<Result<Option<String>, String>> {
+    let rx = ui_host::shell::open_text_file(crate::windows::main_hwnd(cx));
+    cx.background_spawn(async move { rx.await.unwrap_or_else(|_| Err("the dialog did not open".into())) })
+}
+
 /// Asks where a settings backup goes (Save As, `name` suggested) -> the
 /// path, None when cancelled; the error's text when the dialog failed
 pub fn pick_backup_save_path(name: &str, cx: &App) -> Task<Result<Option<PathBuf>, String>> {

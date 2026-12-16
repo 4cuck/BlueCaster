@@ -400,6 +400,25 @@ fn fitting_bitrate_index(sample_rate: u32, block_size: usize, mtu: usize) -> u32
     inx
 }
 
+/// Size in bytes of one encoded frame at `kbps`, as the encoder computes it
+/// (lhdc_enc_lossy_nbyte_num_read: the bytes per channel of a 5 ms frame,
+/// rounded down, plus a 2-byte frame header)
+fn frame_bytes(sample_rate: u32, kbps: u32) -> usize {
+    let per_channel_divisor = if sample_rate == 44100 { 73_500 } else { 80_000 };
+    2 + 2 * (u64::from(kbps) * 1000 * 50 / (per_channel_divisor * 2)) as usize
+}
+
+/// The highest bit rate, up to 1000 kbps, whose frames fit `mtu`
+fn fitting_kbps(sample_rate: u32, mtu: usize) -> u32 {
+    (1..=1000).rev().find(|&k| frame_bytes(sample_rate, k) <= mtu).unwrap_or(1)
+}
+
+/// Frames the encoder puts in one packet at `kbps`: as many as fit `mtu`,
+/// at most one encode interval's worth (5 ms frames)
+fn frames_per_packet(sample_rate: u32, kbps: u32, mtu: usize, interval_ms: u32) -> usize {
+    (mtu / frame_bytes(sample_rate, kbps)).clamp(1, (interval_ms / 5) as usize)
+}
+
 impl LhdcV5Encoder {
     pub fn new(config: &EncoderConfig) -> Result<LhdcV5Encoder, EncoderError> {
         let unsupported = |what: String| EncoderError::Unsupported { codec: CODEC, what };
@@ -418,10 +437,15 @@ impl LhdcV5Encoder {
             n => return Err(unsupported(format!("{n}-bit samples (use 16 or 24)"))),
         };
 
+        // Developer mode: a bit rate set in kbps (issue #897), any rate the
+        // encoder takes, not only its table's. It replaces ABR and the queue
+        // guard: both work in table steps.
+        let set_kbps = crate::dev::overrides().lhdcv5_bitrate_kbps;
+        let use_abr = config.abr && set_kbps == 0;
         // Quality mode -> target bit rate index (clamped to the sink's
         // limits below), the four fixed levels Android offers. ABR starts at
         // 400 kbps regardless (LHDC_QUALITY_AUTO).
-        let bitrate_inx = if config.abr {
+        let bitrate_inx = if use_abr {
             ffi::LHDC_QUALITY_AUTO
         } else {
             match config.quality {
@@ -463,7 +487,7 @@ impl LhdcV5Encoder {
         // failure leaves the encoder's own limits (as v1)
         let p7 = config.peer.lhdcv5_bitrate_limits;
         let (mut max_inx, min_inx) = (peer_max_bitrate_index(p7), peer_min_bitrate_index(p7));
-        let peer_capped = peer_caps_bitrate(config.abr, bitrate_inx, p7);
+        let peer_capped = peer_caps_bitrate(use_abr, bitrate_inx, p7);
         // The encoder never splits a frame: one that does not fit the MTU
         // goes out whole, over the sink's MTU, and is dropped. Only 1000 kbps
         // at 44.1 kHz with the smallest MTUs gets there (a 5 ms frame sized
@@ -474,7 +498,7 @@ impl LhdcV5Encoder {
             "LHDC V5: quality {:?}, abr {} -> bitrate index {bitrate_inx}; sink limits byte 0x{p7:02x} -> index \
              {min_inx}..{max_inx}, fits the {enc_mtu}-byte mtu up to index {fitting}, frame {block_size} samples",
             config.quality,
-            config.abr
+            use_abr
         );
         if fitting < max_inx {
             tracing::info!(
@@ -490,11 +514,31 @@ impl LhdcV5Encoder {
         if let Err(e) = enc.set_min_bitrate_index(min_inx) {
             tracing::warn!("LHDC V5: set_min_bitrate_index({min_inx}) failed: {e}");
         }
+        // A rate set in developer mode, kept within the sink's limits and
+        // the frames that fit the MTU
+        let mut peer_capped = peer_capped;
+        if set_kbps != 0 {
+            let table = bitrate_table(config.sample_rate);
+            let sink_max = table[peer_max_bitrate_index(p7) as usize];
+            let lo = table[min_inx as usize];
+            let hi = sink_max.min(fitting_kbps(config.sample_rate, enc_mtu)).max(lo);
+            let kbps = set_kbps.clamp(lo, hi);
+            peer_capped = set_kbps > sink_max;
+            match enc.set_bitrate_kbps(kbps) {
+                Ok(()) => tracing::info!(
+                    "LHDC V5: {kbps} kbps set in developer mode ({set_kbps} asked, {lo}..{hi} possible): {}-byte \
+                     frames, {} per packet",
+                    frame_bytes(config.sample_rate, kbps),
+                    frames_per_packet(config.sample_rate, kbps, enc_mtu, interval)
+                ),
+                Err(e) => tracing::warn!("LHDC V5: set_bitrate_kbps({kbps}) failed: {e}"),
+            }
+        }
 
         let packed = vec![0u8; block_size * 2 * (encoder_bits as usize / 8)];
 
         // ABR table for this sample rate; start at Android's top (400 kbps)
-        let abr = config.abr.then(|| {
+        let abr = use_abr.then(|| {
             let table: &[u32] = match config.sample_rate {
                 44100 => &ABR_TABLE_44K,
                 96000 => &ABR_TABLE_96K,
@@ -522,7 +566,8 @@ impl LhdcV5Encoder {
             peer_capped,
         };
         if config.peer.lhdcv5_low_latency
-            && !config.abr
+            && !use_abr
+            && set_kbps == 0
             && let Some(target) = encoder.current_index()
         {
             encoder.guard = Some(Guard::new(target, Instant::now()));
@@ -539,7 +584,7 @@ impl LhdcV5Encoder {
             enc_mtu,
             block_size,
             encoder.bitrate_kbps(),
-            if config.abr { " ABR" } else { "" },
+            if use_abr { " ABR" } else { "" },
             min_inx,
             max_inx,
             if peer_capped { ", capped by the sink's maximum" } else { "" }

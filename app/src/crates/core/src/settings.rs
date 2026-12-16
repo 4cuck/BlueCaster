@@ -276,6 +276,10 @@ pub struct Settings {
     /// another device, set in developer mode); off for every stream
     #[serde(default = "default_true")]
     pub volume_sync: bool,
+    /// A volume change made on the headphones shows Windows' volume
+    /// indicator (issue #900; off by default): Volume Sync sends Windows a
+    /// volume key, see win_sys::volume_indicator
+    pub volume_indicator: bool,
     /// The default output device is muted while streaming, while debug_mode
     /// is on too (issues #86, #223). A key of its own: the `mute_output` of
     /// earlier versions was on by default.
@@ -328,6 +332,9 @@ pub struct Settings {
     /// dev_features.pc_link are on)
     #[serde(default)]
     pub pc_link: ipc::PcLinkSettings,
+    /// Developer > Tools > GAIA's choices
+    #[serde(default)]
+    pub gaia: ipc::GaiaSettings,
 
     /// Realtek chip for the firmware download: 0 = auto; a Realtek PID for
     /// OEM adapters whose VID is not Realtek's
@@ -463,6 +470,16 @@ pub struct DevDebug {
     pub le_rtn_p_to_c: Option<u8>,
     /// Interleaved CIS packing instead of sequential
     pub le_interleaved: bool,
+    /// Auracast: interleaved BIS packing in a BIG instead of sequential
+    /// (receivers of BIS 2 and 3 of 4 did not sync to a BIG set up again)
+    pub auracast_big_interleaved: bool,
+    /// Auracast: a BIG that sends slowly while LE links are up beside it
+    /// stays (the links took its air; set up again, receivers of BIS 2 and
+    /// 3 often did not sync again)
+    pub auracast_keep_big_with_links: bool,
+    /// Auracast assistant: while the broadcast runs, receivers not found,
+    /// not playing again or with their link closed are looked at again
+    pub auracast_check_receivers: bool,
     /// LE Audio jitter buffer: frames buffered over the prefill base
     /// at the start (0..=7); None: the default (3)
     pub le_buffer_margin: Option<u8>,
@@ -605,6 +622,7 @@ impl Default for Settings {
             saved_volumes: BTreeMap::new(),
             device_options: None,
             volume_sync: true,
+            volume_indicator: false,
             mute_output: false,
             volume_mixer: false,
             all_audio_devices: false,
@@ -620,6 +638,7 @@ impl Default for Settings {
             dev_debug: DevDebug::default(),
             dev_features: ipc::DevFeatures::default(),
             pc_link: ipc::PcLinkSettings::default(),
+            gaia: ipc::GaiaSettings::default(),
             bt_chip_pid: 0,
             bt_chip_fw_stem: String::new(),
             realtek_custom_firmware: false,
@@ -829,6 +848,12 @@ impl Settings {
     /// Measurements on
     pub fn measurements(&self) -> bool {
         self.debug_mode && self.dev_features.measure
+    }
+
+    /// Developer > Tools > GAIA is offered (developer mode and its feature
+    /// are on)
+    pub fn gaia(&self) -> bool {
+        self.debug_mode && self.dev_features.gaia
     }
 
     /// The PC audio link's role in force (Developer > Tools): "send" or

@@ -222,9 +222,19 @@ unsafe extern "C" {
     pub fn btstack_chipset_realtek_set_config_folder_path(path: *const c_char);
     /// csrc/realtek.c: a firmware file instead of the folder's (NULL: none)
     pub fn bluecaster_realtek_set_firmware_file(path: *const c_char);
+    /// csrc/realtek.c: a config file instead of the folder's (NULL: none)
+    pub fn bluecaster_realtek_set_config_file(path: *const c_char);
     /// csrc/realtek.c: the patch length BTstack's download builds (tests)
     #[cfg(test)]
     pub fn bluecaster_realtek_patch_length(pid: u16, firmware: *const c_char, config: *const c_char, rom: u8) -> u32;
+    /// csrc/realtek.c: the files the Realtek init names (tests)
+    #[cfg(test)]
+    pub fn bluecaster_realtek_init_files(
+        pid: u16,
+        folder: *const c_char,
+        firmware: *mut *const c_char,
+        config: *mut *const c_char,
+    );
     /// csrc/realtek.c: the Realtek chipset opening the .bin files
     pub fn bluecaster_realtek_instance() -> *const core::ffi::c_void;
     pub fn btstack_chipset_bcm_set_hcd_file_path(path: *const c_char);

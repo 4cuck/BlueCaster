@@ -379,6 +379,12 @@ where
     Ok(())
 }
 
+/// Called with "BTstack check failed: <file>:<line>" when a btstack_assert
+/// fails, before the process ends (a crash report). The first one set stays.
+pub fn on_check_failed(f: fn(&str)) {
+    let _ = callbacks::ON_CHECK_FAILED.set(f);
+}
+
 /// Whether a callback panicked during the last run (the run loop was stopped)
 pub fn poisoned() -> bool {
     POISONED.load(Ordering::Acquire)
@@ -476,6 +482,47 @@ mod realtek_download_tests {
         assert_eq!(without, 600);
         assert_eq!(with, 606);
         assert_eq!(missing_fw, 0);
+    }
+
+    /// The files the Realtek init names for the RTL8761BU in `folder`, with
+    /// these overrides
+    fn init_files(folder: &Path, firmware: Option<&Path>, config: Option<&Path>) -> (String, String) {
+        let cstr = |p: &Path| CString::new(p.to_string_lossy().as_bytes()).unwrap();
+        let dir = cstr(folder);
+        let (fw, cfg) = (firmware.map(cstr), config.map(cstr));
+        let ptr = |c: &Option<CString>| c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+        let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut out_fw, mut out_cfg) = (std::ptr::null(), std::ptr::null());
+        // SAFETY: NUL-terminated paths that outlive the call (the overrides
+        // are cleared before they are dropped); the outputs point into the
+        // driver's static buffers, copied before the lock is released
+        unsafe {
+            ffi::bluecaster_realtek_set_firmware_file(ptr(&fw));
+            ffi::bluecaster_realtek_set_config_file(ptr(&cfg));
+            ffi::bluecaster_realtek_init_files(RTL8761BU, dir.as_ptr(), &mut out_fw, &mut out_cfg);
+            ffi::bluecaster_realtek_set_firmware_file(std::ptr::null());
+            ffi::bluecaster_realtek_set_config_file(std::ptr::null());
+            let s = |p: *const std::ffi::c_char| std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+            (s(out_fw), s(out_cfg))
+        }
+    }
+
+    /// Custom firmware (issue #808): custom_fw.bin and custom_config.bin
+    /// instead of the chip's files; without overrides the chip's .bin files
+    #[test]
+    fn overrides_replace_the_chips_files() {
+        // Not temp_dir(): the other test removes that one when it ends
+        let dir = std::env::temp_dir().join(format!("bc-rtk-overrides-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rtl8761bu_fw.bin"), b"x").unwrap();
+        std::fs::write(dir.join("rtl8761bu_config.bin"), b"x").unwrap();
+        let (fw, cfg) = (dir.join("custom_fw.bin"), dir.join("custom_config.bin"));
+        let custom = init_files(&dir, Some(&fw), Some(&cfg));
+        let chip = init_files(&dir, None, None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(custom, (fw.to_string_lossy().into_owned(), cfg.to_string_lossy().into_owned()));
+        assert!(chip.0.ends_with("rtl8761bu_fw.bin"), "{}", chip.0);
+        assert!(chip.1.ends_with("rtl8761bu_config.bin"), "{}", chip.1);
     }
 
     /// The RTL8761B firmware of Realtek's Windows driver on this PC, without

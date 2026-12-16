@@ -166,12 +166,16 @@ pub use driver_files::{
 pub use events::{addr_str, parse_addr};
 pub use hid::{HidConfig, HidCounters, HidEvent, Passkey};
 pub use l2cap::{L2capAccept, L2capCloseReason, L2capError, L2capEvent, L2capOpened, L2capReply, L2capSink};
-pub use le::api::{LE_NO_ANSWER, LE_NO_LINK, LE_SECURING_CUT};
+pub use le::api::{
+    LE_CONNECT_BUSY, LE_CONNECT_TIMED_OUT, LE_LINK_DOWN, LE_NO_ANSWER, LE_NO_LINK, LE_PAIRING_NOT_ASKED,
+    LE_PAIRING_REFUSED, LE_SECURING_CUT,
+};
 pub use le::bap::{
     CigOverrides, GAME_FLUSH_TIMEOUT_DEFAULT, SEND_LEAD_MAX, game_mic, set_buffer_margin, set_buffer_trim,
     set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,
     set_game_presentation_delay, set_realign_off, set_send_lead,
 };
+pub use le::broadcast::{set_big_interleaved, set_keep_big_with_links};
 pub use le::core::LeLinkParams;
 pub use le::gatt_cache as le_gatt_cache;
 pub use le::gatt_client::{GattChar as LeGattChar, GattService as LeGattService};
@@ -324,8 +328,11 @@ pub struct HostConfig {
     /// ("rtl8761bu_fw", "rtl8761bu_config")
     pub realtek_files: Option<(String, String)>,
     /// A Realtek firmware file loaded instead of the folder's (Realtek's
-    /// Windows driver's, Developer > Debug: issue #427)
+    /// Windows driver's, Developer > Debug: issue #427; custom_fw.bin)
     pub realtek_firmware_file: Option<PathBuf>,
+    /// A Realtek config file loaded instead of the folder's one of the
+    /// chip (custom_config.bin)
+    pub realtek_config_file: Option<PathBuf>,
     /// Run the Intel bootloader firmware download first
     pub intel_loader: bool,
     /// Run the MediaTek MT79xx firmware download first
@@ -425,6 +432,7 @@ impl HostConfig {
             realtek_pid: 0,
             realtek_files: None,
             realtek_firmware_file: None,
+            realtek_config_file: None,
             intel_loader: false,
             mediatek_loader: false,
             qualcomm_loader: false,
@@ -905,6 +913,7 @@ impl BtHost {
                         realtek_pid,
                         realtek_files,
                         realtek_firmware_file,
+                        realtek_config_file,
                         intel_loader,
                         mediatek_loader,
                         qualcomm_loader,
@@ -927,6 +936,8 @@ impl BtHost {
                         firmware_adapter,
                     } = config;
                     let failed_shared = shared.clone();
+                    // A failed BTstack check: a crash report that names it
+                    btstack_sys::on_check_failed(win_sys::crash::before_fatal_end);
                     let result = btstack_sys::run(move |stack, remote| {
                         // LE Audio, keyboards and mice, or the LE keys of
                         // classic devices (SM): the controller's LE support
@@ -998,6 +1009,7 @@ impl BtHost {
                             realtek_pid: if virtual_controller { 0 } else { realtek_pid },
                             realtek_files,
                             realtek_firmware_file,
+                            realtek_config_file,
                             broadcom_ids,
                             broadcom_marks,
                             battery,

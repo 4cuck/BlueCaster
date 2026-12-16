@@ -40,6 +40,20 @@ pub const LE_NO_LINK: &str = "no answer at that address";
 /// [`BtHost::le_connect_within`]: the link went down (or SM timed out)
 /// while the stored key secured it: the bond is fine, another try may do
 pub const LE_SECURING_CUT: &str = "the link went down while it was being secured";
+/// [`BtHost::le_connect_with_keys`]: the device wanted a new pairing (or
+/// refused the stored key), which that connection does not do
+pub const LE_PAIRING_NOT_ASKED: &str = "the device wanted to pair, which was not asked for";
+/// [`BtHost::le_connect`]: the device turned the pairing down (and may
+/// have closed the link), with its SMP reason after it: it keeps a pairing
+/// of its own until it is put in pairing mode or reset
+pub const LE_PAIRING_REFUSED: &str = "the device refused pairing";
+/// [`BtHost::le_connect`]: BTstack sets up one LE connection at a time
+pub const LE_CONNECT_BUSY: &str = "another LE connection is being set up";
+/// [`BtHost::le_connect`]: the link went down before it was secured or
+/// ready, with the HCI reason after it ("(0x3e)")
+pub const LE_LINK_DOWN: &str = "the link went down during setup";
+/// [`BtHost::le_connect`]: nothing ended the attempt before its timeout
+pub const LE_CONNECT_TIMED_OUT: &str = "no answer (timeout)";
 /// [`BtHost::le_read`]: the device is gone or gave no answer (not an ATT
 /// error)
 pub const LE_NO_ANSWER: u8 = 0xFF;
@@ -283,6 +297,16 @@ impl BtHost {
         self.le_connect_as(addr, name, timeout, timeout, ConnectOptions { bare: true, ..Default::default() })
     }
 
+    /// [`BtHost::le_connect_bare`] with the keys stored for the device
+    /// only: never a pairing, never a bond created or deleted. Fails with
+    /// [`LE_PAIRING_NOT_ASKED`] when the device wants to pair. For a look at
+    /// the services of a device whose LE keys came from its classic pairing
+    /// (issue #814).
+    pub fn le_connect_with_keys(&self, addr: LeAddr, timeout: Duration) -> Result<LeDeviceId, String> {
+        let options = ConnectOptions { bare: true, keys_only: true, ..Default::default() };
+        self.le_connect_as(addr, "", timeout, timeout, options)
+    }
+
     /// [`BtHost::le_connect_bare`] for a hearing aid: the link starts with
     /// `link`, the parameters a hearing aid streams with (one may drop a
     /// link that does not), and a link that fails to be established is not
@@ -357,7 +381,7 @@ impl BtHost {
                 } else if no_link {
                     LE_NO_LINK.into()
                 } else {
-                    "no answer (timeout)".into()
+                    LE_CONNECT_TIMED_OUT.into()
                 };
                 tracing::warn!("LE Audio: connecting to {addr} failed: {error}");
                 // Abandon the attempt: cancel the connect or drop the link
@@ -903,9 +927,27 @@ impl BtHost {
 
     /// Turns on notifications of a characteristic of a connected device
     /// (one of [`BtHost::le_services`]): each value comes on the receiver,
-    /// until the link goes. Err: the ATT error, [`LE_NO_ANSWER`], or 0x0A
+    /// until the link goes or the receiver is dropped (the notifications
+    /// stay on in the device). Err: the ATT error, [`LE_NO_ANSWER`], or 0x0A
     /// when the device has no such characteristic.
     pub fn le_watch(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        self.le_watch_as(device, value_handle, false)
+    }
+
+    /// [`BtHost::le_watch`] with indications for a characteristic that
+    /// indicates and does not notify (the IPC GATT passthrough: any
+    /// characteristic a vendor service has)
+    pub fn le_watch_any(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        self.le_watch_as(device, value_handle, true)
+    }
+
+    fn le_watch_as(
+        &self,
+        device: LeDeviceId,
+        value_handle: u16,
+        indicate_if_only: bool,
+    ) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        use super::gatt_client::{PROPERTY_INDICATE, PROPERTY_NOTIFY};
         let (tx, rx) = mpsc::channel();
         let out = Arc::new(Mutex::new(None::<u8>));
         let o = out.clone();
@@ -917,18 +959,14 @@ impl BtHost {
                 *o.lock().unwrap_or_else(|e| e.into_inner()) = Some(0x0A);
                 return done(false);
             };
-            ctx.gatt().listen(
-                con,
-                value_handle,
-                Box::new(move |_, value| {
-                    let _ = tx.send(value.to_vec());
-                }),
-            );
+            ctx.gatt().watch(con, value_handle, tx.clone());
             let o = o.clone();
+            let indications =
+                indicate_if_only && chr.properties & PROPERTY_NOTIFY == 0 && chr.properties & PROPERTY_INDICATE != 0;
             ctx.gatt().subscribe(
                 con,
                 &chr,
-                false,
+                indications,
                 Some(Box::new(move |_, status| {
                     *o.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
                     done(status == 0);
