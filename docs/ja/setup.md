@@ -232,7 +232,7 @@ Realtek の Windows ドライバーがインストールされていれば、RTL
 | **自動**（既定） | 既知の Realtek アダプターにはそのチップを選ぶ。ほかのアダプターには Realtek のファームウェアを書き込まない |
 | **Realtek 以外** | Realtek のファームウェアを書き込まない |
 | **RTL8761BU**、**RTL8822CU** など | 自動で認識できない Realtek のアダプター（OEM 製品など）に使う |
-| **Custom** | ファームウェアフォルダーの `custom_fw.bin` と `custom_config.bin` を使う |
+| **Custom** | チップ本来のファイルの代わりに、ファームウェアフォルダーの `custom_fw.bin` と `custom_config.bin` を書き込む。自動で認識できる Realtek のアダプターでのみ使える |
 
 {: .warning }
 Realtek 以外のアダプターに Realtek のチップや **Custom** を選ばないでください。アダプターが起動しなくなることがあります。

@@ -83,6 +83,7 @@ fn a_windows_bond_is_the_classic_devices_le_keys() {
         irk: Some([0x22; 16]),
         ltk: Some(bond(0xAB).ltk),
         key_size: 16,
+        generation: 1,
     };
     assert_eq!(one_run(&tlv, Some(bond(0xAB))), (Some(LeBondAdded::Added), Some(expected)));
     // Kept across a restart; a second import does not replace the keys

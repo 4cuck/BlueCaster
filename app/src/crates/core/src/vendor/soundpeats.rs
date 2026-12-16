@@ -6,18 +6,27 @@
 //! The app speaks to the earbuds over their serial port service, which has no
 //! service class of SoundPEATS' own. The earbuds of one model answered on
 //! RFCOMM channel 11 and the same on 12, so those two are tried when the
-//! service is not found. A packet is `FF | version | flags (00: no checksum) |
+//! service is not found, then channel 1, where SoundPEATS' app looks last. A packet is `FF | version | flags (00: no checksum) |
 //! payload length | vendor (2 bytes) | command (2 bytes) | payload`, big
 //! endian. A request has version 04; an answer was seen with 03 and with 04.
 //! The commands are under vendor 0x000A. An answer carries the request's
 //! command with the top bit set, and its payload starts with a status (0: done)
-//! followed by the value. Commands sent right after the channel opens go
-//! unanswered, so the first one waits a moment. Answers do not always come, so
-//! a read is sent again when none does; a write is never sent twice.
+//! followed by the value. Some firmware answers without the top bit: such an
+//! answer is taken only for the read waiting for it, and only with a status
+//! in it (a read itself has no payload). Commands sent right after the channel
+//! opens go unanswered, so the first one waits a moment. Answers do not always
+//! come, so a read is sent again when none does; a write is never sent twice.
+//!
+//! A place where the firmware read gets no answer, or one not of SoundPEATS'
+//! shape, is closed, and the places after it are tried, each once. Noise
+//! control first reads the firmware string again a few times with growing
+//! pauses (about 40 seconds in all), as the earbuds may take a while to
+//! settle once connected.
 //!
 //! Commands used, and nothing else:
 //!
-//! - 0x0309 reads the firmware string, `<model>_<yyyymmdd>_V<x.y.z>`;
+//! - 0x0309 reads the firmware string, `<model>_<yyyymmdd>_V<x.y.z>` (`v` or
+//!   `V`, two version numbers or more), with or without a status before it;
 //! - 0x0338 reads LDAC (00 off, 01 on), 0x0339 writes it;
 //! - 0x0314 reads multipoint (00 off, 01 on). It is never written: only
 //!   the write that turns it on is known, so multipoint is not offered;
@@ -34,10 +43,11 @@
 //!
 //! The vendor id 0x000A is not SoundPEATS' own: other makers' earbuds (EarFun's
 //! among them, see [`super::earfun`]) use it on the same service with commands
-//! of their own. So nothing is written unless the earbuds first answer the
-//! firmware read with a string of that shape, then the LDAC and multipoint
-//! reads with exactly a status of 0 and a value of 00 or 01, each answer with
-//! the top bit set.
+//! of their own, and EarFun's answer the firmware read in the same shape. So
+//! nothing is written unless the earbuds first answer the firmware read with
+//! a string of that shape whose model code is SoundPEATS' (`S<n>`, `T<n>`,
+//! `ZKLX...` or one listed; EarFun's start `TW`), then the LDAC and
+//! multipoint reads with exactly a status of 0 and a value of 00 or 01.
 //!
 //! Noise control reads the firmware string first, the same way. Off, noise
 //! cancelling and transparency are offered once the noise mode reads as one
@@ -72,9 +82,12 @@
 //! answered that app's firmware read with a string of
 //! SoundPEATS' shape: before it, the earbuds may be another maker's.
 //!
-//! No Device ID record or service of SoundPEATS' own is known: only developer
-//! mode's "Always" uses the protocol. Not tried with real earbuds yet
-//! ([`super::Vendor::untested`]); the LDAC write was never seen on the wire.
+//! No Device ID record or service of SoundPEATS' own is known: developer
+//! mode's "Always" uses the protocol, and earbuds that name no maker get a
+//! probe ([`super::probe`]): the firmware read alone, up to three times
+//! 1.5 s apart, on a serial port record SDP lists. Not tried with real
+//! earbuds yet ([`super::Vendor::untested`]); the LDAC write was never seen
+//! on the wire.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -92,7 +105,7 @@ use super::{Asked, CodecSwitch};
 
 /// The serial port service
 const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
-const PLACES: [Place; 3] = [Place::Service(SERIAL_PORT), Place::Channel(11), Place::Channel(12)];
+const PLACES: [Place; 4] = [Place::Service(SERIAL_PORT), Place::Channel(11), Place::Channel(12), Place::Channel(1)];
 
 /// What the generic codec switch calls ([`super::Vendor::switch`])
 pub const SWITCH: CodecSwitch = CodecSwitch { codecs: &[CodecKind::Ldac], ask, set_back };
@@ -124,6 +137,10 @@ const READ_TRIES: usize = 2;
 const WRITE_WAIT: Duration = Duration::from_secs(4);
 /// Bytes kept while no packet fits (more: not SoundPEATS' protocol)
 const MAX_BUFFER: usize = 1024;
+/// Bytes a packet may lack of the length it announces ([`Packets::short`])
+const MAX_SHORT: usize = 2;
+/// How long the rest of a packet begun is waited for while a stream runs
+const SHORT_WAIT: Duration = Duration::from_millis(200);
 
 /// Everything ever sent
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +262,29 @@ impl Packets {
         }
         out
     }
+
+    /// The packet begun in the buffer, taken as it is once its last bytes
+    /// were waited for long enough: some firmware announces a length 1 or 2
+    /// bytes longer than it sends. None when more is missing, or no packet
+    /// is begun.
+    fn short(&mut self) -> Option<Packet> {
+        let b = &self.buf;
+        // `feed` left a valid header at the start, if 8 bytes are there
+        if b.len() < 8 {
+            return None;
+        }
+        let missing = (8 + usize::from(b[3])).checked_sub(b.len())?;
+        if !(1..=MAX_SHORT).contains(&missing) {
+            return None;
+        }
+        let p = Packet {
+            vendor: u16::from_be_bytes([b[4], b[5]]),
+            command: u16::from_be_bytes([b[6], b[7]]),
+            payload: b[8..].to_vec(),
+        };
+        self.buf.clear();
+        Some(p)
+    }
 }
 
 /// What an answer to a command says
@@ -261,14 +301,40 @@ enum Reply {
 /// The packet as the answer to `command`: SoundPEATS' vendor id and the
 /// command with the top bit set, nothing else
 fn reply(p: &Packet, command: u16) -> Option<Reply> {
-    if p.vendor != VENDOR || p.command != command | ANSWER {
+    answer(p, command, false)
+}
+
+/// The packet as the answer to the read `command`, sent and not answered
+/// yet: as [`reply`], or the command without the top bit (some firmware
+/// answers so) with something in it. A read carries no payload, so the read
+/// itself, echoed, is never taken for its answer. Only for reads: a write's
+/// own bytes would pass for a status.
+fn read_reply(p: &Packet, command: u16) -> Option<Reply> {
+    answer(p, command, true)
+}
+
+/// [`reply`], or with `waiting` [`read_reply`]. The firmware string comes
+/// with a status before it or without one: it is always [`Reply::Done`]
+/// with the status taken off, if there was one.
+fn answer(p: &Packet, command: u16, waiting: bool) -> Option<Reply> {
+    let ours = p.vendor == VENDOR
+        && (p.command == command | ANSWER || (waiting && p.command == command && !p.payload.is_empty()));
+    if !ours {
         return None;
     }
-    Some(match *p.payload.as_slice() {
+    if command == FIRMWARE_READ {
+        let text = p.payload.strip_prefix(&[0x00]).unwrap_or(&p.payload);
+        return Some(Reply::Done(text.to_vec()));
+    }
+    Some(status(&p.payload))
+}
+
+fn status(payload: &[u8]) -> Reply {
+    match *payload {
         [0x00, ref rest @ ..] => Reply::Done(rest.to_vec()),
         [status, ..] => Reply::Refused(status),
         [] => Reply::Empty,
-    })
+    }
 }
 
 /// An on/off value: exactly one byte, 00 or 01
@@ -281,25 +347,133 @@ fn switch_value(r: &Reply) -> Option<bool> {
 }
 
 /// The model code of a firmware string `<model>_<yyyymmdd>_V<x.y.z>`; None
-/// when the string is not of that shape
-fn model_code(firmware: &[u8]) -> Option<&str> {
-    let text = std::str::from_utf8(firmware).ok()?.trim_end_matches('\0');
-    let mut parts = text.split('_');
-    let (model, date, version) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() {
-        return None;
-    }
+/// when the string is not of that shape. The model code may hold `_` and
+/// `-` itself (`T28_Pro`, EarFun's `TW500_3072`).
+pub(super) fn model_code(firmware: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(firmware).ok()?.trim_end_matches(['\0', ' ']);
+    let mut parts = text.rsplitn(3, '_');
+    let (version, date, model) = (parts.next()?, parts.next()?, parts.next()?);
     let model_ok = model.len() <= 32
         && model.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-        && model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        && model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let date_ok = date.len() == 8 && digits(date) && {
         let n = |r: std::ops::Range<usize>| date[r].parse::<u32>().unwrap_or(0);
         (2000..2100).contains(&n(0..4)) && (1..=12).contains(&n(4..6)) && (1..=31).contains(&n(6..8))
     };
     let version_ok =
-        version.strip_prefix(['V', 'v']).is_some_and(|v| v.split('.').count() == 3 && v.split('.').all(digits));
+        version.strip_prefix(['V', 'v']).is_some_and(|v| v.split('.').count() >= 2 && v.split('.').all(digits));
     (model_ok && date_ok && version_ok).then_some(model)
+}
+
+/// Whose earbuds a firmware string's model code names. SoundPEATS' and
+/// EarFun's earbuds answer the same firmware read in the same shape: only
+/// the code tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Maker {
+    SoundPeats,
+    EarFun,
+    /// Neither code known: another maker's earbuds, or a model not known
+    Other,
+}
+
+/// SoundPEATS' model codes that follow no pattern of [`maker_of`]
+const SOUNDPEATS_CODES: [&str; 60] = [
+    "AIR4-BS590R2E",
+    "AIR4PRO-BS588R2E",
+    "Air3Pro",
+    "BS343RB",
+    "BS390RB",
+    "BS519W2D",
+    "BT5106-3040",
+    "BT5107",
+    "BT893X",
+    "BT893XPro",
+    "QCC3040",
+    "QCC3040Q30HD",
+    "QCC3046Q30HD",
+    "QCC3046Q35HD",
+    "QCC3046FORCEPRO",
+    "QCC3091AIR5",
+    "Q35HD",
+    "HILISTENING",
+    "ECHO7018",
+    "JIELILIFE3",
+    "JL6973Clear",
+    "JL6973D8C1",
+    "JL6973D8ClearPods",
+    "JEILIClearDot",
+    "JLLinkFree",
+    "JLChatFree",
+    "JLSPACELITE",
+    "R1292A7018F",
+    "TS03WINGS2",
+    "ATS3019DK12",
+    "JULI3025Lite2",
+    "JULIRUNFREE",
+    "JULIATS3025HearFit",
+    "3007AGOFREE",
+    "7034MXGOFREE",
+    "7034MXGoFree2S",
+    "NEW-WQ7034MXGoFree2",
+    "WQ7034MXGoFree2",
+    "WQT7033",
+    "WUQIAIRLITE",
+    "WUQIMINIHS",
+    "WuQi7034MXF2",
+    "WuQiEngine4",
+    "WUQIRFLite2",
+    "WUQIGoFree2J",
+    "FREELITE",
+    "RUNFREEHS",
+    "OPERA03",
+    "OPERA05",
+    "AIR3DELUXEHSW53D",
+    "CAPSULE3_PROV2",
+    "CAPSULE3_PRO",
+    "WINGS2",
+    "SPACE_PRO",
+    "AIR5_LLITE",
+    "PearClipPro_Ldac",
+    "T28Pro",
+    "T28_Pro",
+    "T57",
+    "T2",
+];
+
+/// The maker a model code names: SoundPEATS' `S<n>` and `T<n>` codes, their
+/// `ZKLX...` ones and those listed; EarFun's start `TW`, `HP1000` or
+/// `ATVEL_` ([`super::earfun`] takes only those it knows)
+pub(super) fn maker_of(code: &str) -> Maker {
+    let number_after = |prefix: char| {
+        code.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if number_after('S') || number_after('T') || code.starts_with("ZKLX") || SOUNDPEATS_CODES.contains(&code) {
+        Maker::SoundPeats
+    } else if code.starts_with("TW") || code.starts_with("HP1000") || code.starts_with("ATVEL_") {
+        Maker::EarFun
+    } else {
+        Maker::Other
+    }
+}
+
+/// The model code when a firmware string is SoundPEATS'; logs why not
+fn soundpeats_code(firmware: &[u8]) -> Option<&str> {
+    let Some(code) = model_code(firmware) else {
+        tracing::info!("SoundPEATS: the firmware string is not in SoundPEATS' format, nothing written");
+        return None;
+    };
+    match maker_of(code) {
+        Maker::SoundPeats => Some(code),
+        Maker::EarFun => {
+            tracing::info!("SoundPEATS: model code {code} is EarFun's, nothing written");
+            None
+        }
+        Maker::Other => {
+            tracing::info!("SoundPEATS: model code not known as SoundPEATS', nothing written");
+            None
+        }
+    }
 }
 
 /// What the read of LDAC and multipoint says to do for LDAC on
@@ -359,28 +533,58 @@ struct Link<'a> {
     packets: Packets,
 }
 
+/// What came of the firmware read at one place
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Identified {
+    /// SoundPEATS' firmware string
+    Yes,
+    /// No answer, or not SoundPEATS' answer: the next place may have it
+    No,
+    /// The channel closed: the earbuds went away, or restart
+    Closed,
+}
+
 impl<'a> Link<'a> {
     /// Opens the channel, gives the earbuds a moment, and reads the firmware
-    /// string: None unless it is of SoundPEATS' shape
+    /// string: None unless it is of SoundPEATS' shape. A place where nothing
+    /// answers so is closed, and the places after it are tried, each once.
     fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
-        let channel = Channel::open(host, addr, "SoundPEATS", &PLACES)?;
-        let mut link = Link { channel, packets: Packets::default() };
-        if !link.pause(OPEN_SETTLE) {
-            return None;
-        }
-        let firmware = match link.read(Request::FirmwareRead)? {
-            Reply::Done(f) => f,
-            r => {
-                tracing::info!("SoundPEATS: the firmware string was not read ({r:?}), nothing written");
+        let mut first = 0;
+        loop {
+            let (at, channel) = Channel::open_from(host, addr, "SoundPEATS", &PLACES[first..])?;
+            tracing::info!("SoundPEATS: control channel open ({:?})", PLACES[first + at]);
+            let mut link = Link { channel, packets: Packets::default() };
+            match link.identify() {
+                Identified::Yes => return Some(link),
+                Identified::Closed => return None,
+                Identified::No => {}
+            }
+            first += at + 1;
+            if first >= PLACES.len() {
+                tracing::info!("SoundPEATS: nothing answers at this place, and no other place is left");
                 return None;
             }
+            tracing::info!("SoundPEATS: nothing answers at this place, trying the next one");
+        }
+    }
+
+    /// Gives the earbuds a moment and reads the firmware string
+    fn identify(&mut self) -> Identified {
+        if !self.pause(OPEN_SETTLE) {
+            return Identified::Closed;
+        }
+        let firmware = match self.read(Request::FirmwareRead) {
+            Some(Reply::Done(f)) => f,
+            None if self.channel.closed() => return Identified::Closed,
+            None => return Identified::No,
+            Some(r) => {
+                tracing::info!("SoundPEATS: the firmware string was not read ({r:?}), nothing written");
+                return Identified::No;
+            }
         };
-        let Some(model) = model_code(&firmware) else {
-            tracing::info!("SoundPEATS: the firmware string is not in SoundPEATS' format, nothing written");
-            return None;
-        };
+        let Some(model) = soundpeats_code(&firmware) else { return Identified::No };
         tracing::info!("SoundPEATS: model code {model}");
-        Some(link)
+        Identified::Yes
     }
 
     fn send(&mut self, request: Request) -> Result<(), Wait> {
@@ -390,15 +594,31 @@ impl<'a> Link<'a> {
     /// The first answer to one of `commands` until `deadline`; other packets
     /// are passed over
     fn answer(&mut self, commands: &[u16], deadline: Instant) -> Result<(u16, Reply), Wait> {
+        self.answer_by(|p| commands.iter().find_map(|&c| reply(p, c).map(|r| (c, r))), deadline)
+    }
+
+    /// The first packet `take` makes an answer of, until `deadline`; other
+    /// packets are passed over
+    fn answer_by(
+        &mut self,
+        take: impl Fn(&Packet) -> Option<(u16, Reply)>,
+        deadline: Instant,
+    ) -> Result<(u16, Reply), Wait> {
         loop {
             let data = match self.channel.receive(deadline) {
                 Received::Data(d) => d,
-                Received::Timeout => return Err(Wait::Timeout),
+                Received::Timeout => {
+                    // A packet shorter than it announced
+                    if let Some(found) = self.packets.short().and_then(|p| take(&p)) {
+                        return Ok(found);
+                    }
+                    return Err(Wait::Timeout);
+                }
                 Received::Closed => return Err(Wait::Closed),
             };
             let mut others = 0;
             for p in self.packets.feed(&data) {
-                if let Some(found) = commands.iter().find_map(|&c| reply(&p, c).map(|r| (c, r))) {
+                if let Some(found) = take(&p) {
                     return Ok(found);
                 }
                 others += 1;
@@ -430,7 +650,8 @@ impl<'a> Link<'a> {
             if self.send(request).is_err() {
                 return None;
             }
-            match self.answer(&[request.command()], Instant::now() + ANSWER_TIMEOUT) {
+            let command = request.command();
+            match self.answer_by(|p| read_reply(p, command).map(|r| (command, r)), Instant::now() + ANSWER_TIMEOUT) {
                 Ok((_, r)) => return Some(r),
                 Err(Wait::Timeout) => {}
                 Err(Wait::Closed) => return None,
@@ -539,8 +760,16 @@ fn protocol(_: &[super::Place]) -> Box<dyn Protocol> {
 const READ_WAIT: Duration = Duration::from_millis(1500);
 /// How often such a read is sent when no answer comes
 const CONTROL_READ_TRIES: u8 = 3;
-/// From a write to its read-back, unless the earbuds answered with the mode
+/// When the firmware read went unanswered that often: the pauses before it
+/// is read again, as the earbuds may take a while to settle once connected.
+/// Then the place counts as one where nothing answers.
+const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
+/// From an equalizer write to its read-back
 const READ_BACK: Duration = Duration::from_millis(1500);
+/// From a noise mode write to its read-backs, unless the earbuds reported
+/// the mode before. The write has no answer of its own: the earbuds send
+/// the mode in force unasked a second or two after it.
+const NOISE_BACK: [Duration; 2] = [Duration::from_millis(400), Duration::from_millis(1600)];
 /// Between reads of the noise mode (no notice of a change is known)
 const REFRESH: Duration = Duration::from_secs(30);
 /// Batteries are read every this many refreshes
@@ -600,7 +829,7 @@ enum Phase {
     Identifying,
     /// SoundPEATS' earbuds: reads and writes
     Ready,
-    /// Not SoundPEATS' earbuds, or no answer: nothing more is sent
+    /// Not SoundPEATS' earbuds, or no answer: nothing more is sent here
     Stopped,
 }
 
@@ -622,6 +851,10 @@ struct Noise {
     asked: Option<NoiseMode>,
     /// The settling's end, then a write's read-back
     wake: Option<Instant>,
+    /// A noise mode write's second read-back
+    back_again: Option<Instant>,
+    /// When a packet begun is taken short of its announced length
+    partial: Option<Instant>,
     refresh: Option<Instant>,
     refreshes: u32,
     left: Option<BudBattery>,
@@ -648,6 +881,14 @@ struct Noise {
     /// Another app's traffic is watched: answers are taken without a read
     /// of ours
     watching: bool,
+    /// The firmware read's rounds gone unanswered after the first
+    /// ([`SETTLE_AGAIN`])
+    rounds: u8,
+    /// The firmware read found nothing of SoundPEATS' here
+    wrong_place: bool,
+    /// Only the firmware read tells whether the earbuds are SoundPEATS'
+    /// ([`Protocol::probe`]): no pauses to read it again
+    probing: bool,
 }
 
 impl Noise {
@@ -673,9 +914,12 @@ impl Noise {
         }
     }
 
+    /// Identification failed: nothing more is sent on this channel, and the
+    /// session moves on to the next place
     fn stop(&mut self, why: &str) {
-        tracing::info!("SoundPEATS: {why}, no noise control");
+        tracing::info!("SoundPEATS: {why}, no noise control here");
         self.phase = Phase::Stopped;
+        self.wrong_place = true;
         self.reads.clear();
         self.pending = None;
         self.wake = None;
@@ -830,22 +1074,31 @@ impl Noise {
         }
         const COMMANDS: [u16; 7] =
             [FIRMWARE_READ, NOISE_READ, NOISE_WRITE, LEFT_READ, RIGHT_READ, CASE_READ, MULTIPOINT_READ];
-        let Some((command, r)) = COMMANDS.iter().find_map(|&c| reply(p, c).map(|r| (c, r))) else { return };
+        // Or the read waiting for its answer, answered without the top bit
+        let bare = || {
+            let (q, ..) = self.pending.filter(|(q, ..)| q.is_read())?;
+            read_reply(p, q.command()).map(|r| (q.command(), r))
+        };
+        let Some((command, r)) = COMMANDS.iter().find_map(|&c| reply(p, c).map(|r| (c, r))).or_else(bare) else {
+            return;
+        };
         if self.pending.is_some_and(|(q, ..)| q.command() == command) {
             self.pending = None;
         }
         match self.phase {
             Phase::Identifying if command == FIRMWARE_READ => {
                 let model = match &r {
-                    Reply::Done(f) => model_code(f).map(str::to_owned),
+                    Reply::Done(f) => soundpeats_code(f).map(str::to_owned),
                     _ => None,
                 };
                 let Some(model) = model else {
-                    self.stop("the firmware string is not in SoundPEATS' format");
+                    self.stop("the firmware string does not name SoundPEATS' earbuds");
                     return;
                 };
                 tracing::info!("SoundPEATS: model code {model}");
                 self.phase = Phase::Ready;
+                // A late answer: no read again after a pause
+                self.wake = None;
                 self.queue(Request::NoiseRead);
                 self.read_batteries();
                 // Whether the chip maker's equalizer is there
@@ -882,6 +1135,7 @@ impl Noise {
                             // Confirmed: no read-back
                             self.asked = None;
                             self.wake = None;
+                            self.back_again = None;
                         }
                     }
                     None => tracing::info!("SoundPEATS: the noise mode answered {r:?}"),
@@ -894,6 +1148,7 @@ impl Noise {
                         self.refused.push(m);
                     }
                     self.wake = None;
+                    self.back_again = None;
                 }
             }
             LEFT_READ => self.left = battery(r),
@@ -925,6 +1180,7 @@ impl Protocol for Noise {
         for p in self.packets.feed(data) {
             self.take(&p, now);
         }
+        self.partial = (!self.packets.buf.is_empty()).then_some(now + SHORT_WAIT);
         self.pump(now, out);
         self.show(out);
     }
@@ -941,7 +1197,9 @@ impl Protocol for Noise {
         // Sent once, never again
         out.send(Request::Noise(value).packet());
         self.asked = Some(mode);
-        self.wake = Some(Instant::now() + READ_BACK);
+        let now = Instant::now();
+        self.wake = Some(now + NOISE_BACK[0]);
+        self.back_again = Some(now + NOISE_BACK[1]);
     }
 
     /// Writes the user bands' gains (the earbuds keep their frequencies),
@@ -991,14 +1249,37 @@ impl Protocol for Noise {
         out.status.eq = self.eq_status();
     }
 
+    /// The firmware read went unanswered through every pause, or answered
+    /// with something not SoundPEATS'
+    fn wrong_place(&self) -> bool {
+        self.wrong_place && !self.watching
+    }
+
+    /// The firmware read alone, sent up to three times 1.5 s apart, after
+    /// the moment the earbuds need once the channel opened
+    fn probe(&mut self) {
+        self.probing = true;
+    }
+
+    fn identified(&self) -> bool {
+        self.phase == Phase::Ready
+    }
+
     fn deadline(&self) -> Option<Instant> {
-        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.wake, self.eq_back, self.refresh]
+        [self.pending.map(|(_, at, _)| at + READ_WAIT), self.wake, self.eq_back, self.refresh, self.partial]
             .into_iter()
             .flatten()
             .min()
     }
 
     fn timer(&mut self, now: Instant, out: &mut Out) {
+        // First: a packet shorter than it announced may answer the read
+        if self.partial.is_some_and(|t| t <= now) {
+            self.partial = None;
+            if let Some(p) = self.packets.short() {
+                self.take(&p, now);
+            }
+        }
         if let Some((r, at, tries)) = self.pending
             && at + READ_WAIT <= now
         {
@@ -1006,7 +1287,19 @@ impl Protocol for Noise {
                 out.send(r.packet());
                 self.pending = Some((r, now, tries + 1));
             } else if self.phase == Phase::Identifying {
-                self.stop("no answer to the firmware read");
+                self.pending = None;
+                match SETTLE_AGAIN.get(usize::from(self.rounds)).filter(|_| !self.probing) {
+                    // Read again after a pause; a read only, never a write
+                    Some(&pause) => {
+                        self.rounds += 1;
+                        tracing::info!(
+                            "SoundPEATS: no answer to the firmware read yet, reading it again in {} s",
+                            pause.as_secs()
+                        );
+                        self.wake = Some(now + pause);
+                    }
+                    None => self.stop("no answer to the firmware read"),
+                }
             } else {
                 tracing::info!("SoundPEATS: no answer to {:#06X}", r.command());
                 self.pending = None;
@@ -1019,8 +1312,13 @@ impl Protocol for Noise {
                     self.phase = Phase::Identifying;
                     self.queue(Request::FirmwareRead);
                 }
-                // The write's read-back
-                Phase::Ready => self.queue(Request::NoiseRead),
+                // The pause after a round without an answer
+                Phase::Identifying => self.queue(Request::FirmwareRead),
+                // The write's read-backs
+                Phase::Ready => {
+                    self.queue(Request::NoiseRead);
+                    self.wake = self.back_again.take();
+                }
                 _ => {}
             }
         }
@@ -1128,7 +1426,8 @@ mod tests {
 
     #[test]
     fn answers_not_taken() {
-        // Without the top bit: not an answer
+        // Without the top bit: an answer only to a read waiting for it
+        // (`read_reply`)
         assert_eq!(reply(&one(&hex("FF 03 00 02 00 0A 03 38 00 01")), LDAC_READ), None);
         // Another vendor id; another command (EarFun's codec answer)
         assert_eq!(reply(&one(&hex("FF 03 00 02 00 1D 83 38 00 01")), LDAC_READ), None);
@@ -1150,7 +1449,13 @@ mod tests {
         assert_eq!(model_code(b"S28_20251231_v0.3.8"), Some("S28"));
         assert_eq!(model_code(b"AIR4PRO-BS588R2E_20241112_v0.2.1"), Some("AIR4PRO-BS588R2E"));
         assert_eq!(model_code(b"S5_20250605_V0.4.9\0\0"), Some("S5"));
-        let bad: [&[u8]; 14] = [
+        // A lower-case v; two version parts; trailing spaces
+        assert_eq!(model_code(b"S27_20260811_v0.2.5"), Some("S27"));
+        assert_eq!(model_code(b"S2_20250816_V1.2"), Some("S2"));
+        assert_eq!(model_code(b"S1_20250410_V2.2"), Some("S1"));
+        assert_eq!(model_code(b"ZKLXT3PRO_20250428_v0.0.31"), Some("ZKLXT3PRO"));
+        assert_eq!(model_code(b"S19_20260713_v0.2.9 \0 "), Some("S19"));
+        let bad: [&[u8]; 18] = [
             b"",
             b"S5",
             b"S5_20250605",
@@ -1159,7 +1464,11 @@ mod tests {
             b"S5_20251305_V0.4.9",
             b"S5_20250600_V0.4.9",
             b"S5_20250605_0.4.9",
-            b"S5_20250605_V0.4",
+            b"S5_20250605_V0",
+            b"S5_20250605_V",
+            b"S5_20250605_V1.",
+            b"S5_20250605_V.1",
+            b" S5_20250605_V0.4.9",
             b"S5_20250605_V0.4.x",
             b"S5_20250605_V0.4.9_x",
             b"S 5_20250605_V0.4.9",
@@ -1288,9 +1597,14 @@ mod tests {
         assert_eq!(out.status.noise, Some(Off));
         n.set_noise(Transparency, &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 11 02")]);
+        let written = n.deadline().unwrap() - NOISE_BACK[0];
         let t = n.deadline().unwrap();
         n.timer(t, &mut out);
         assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+        // The second read-back finds that read still waiting: nothing more
+        assert_eq!(n.deadline(), Some(written + NOISE_BACK[1]));
+        n.timer(written + NOISE_BACK[1], &mut out);
+        assert!(out.take_sent().is_empty());
         // The read is sent again; the write never
         let t = n.deadline().unwrap();
         n.timer(t, &mut out);
@@ -1336,24 +1650,255 @@ mod tests {
         n.start(&mut out);
         n.timer(n.deadline().unwrap(), &mut out);
         out.take_sent();
+        assert!(!n.wrong_place());
         n.received(&hex("FF 04 00 05 00 0A 83 09 00 41 42 43 44"), &mut out);
         assert!(out.take_sent().is_empty());
         assert_eq!(n.deadline(), None);
         assert!(out.status.noise_modes.is_empty());
-        // No answer at all: three firmware reads, then nothing
-        let mut n = Noise::default();
-        n.start(&mut out);
-        let mut sent = 0;
-        while let Some(t) = n.deadline() {
-            n.timer(t, &mut out);
-            sent += out.take_sent().len();
-        }
-        assert_eq!(sent, 3);
+        // The session tries the next place
+        assert!(n.wrong_place());
+        // No answer at all: covered by `the_firmware_read_gives_up_after_its_pauses`
         // A noise mode refused: no noise control, batteries still read
         let (_, out) = started("FF 03 00 01 00 0A 83 10 01");
         assert!(out.status.noise_modes.is_empty());
         assert_eq!(out.status.noise, None);
         assert_eq!(out.status.left.map(|b| b.percent), Some(100));
+    }
+
+    /// A fresh protocol after the settling: the firmware read sent once
+    fn identifying() -> (Noise, Out) {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        n.timer(n.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        (n, out)
+    }
+
+    /// An answer under vendor 0x000A with `command` as it is (no top bit
+    /// added): status 0 and `value`
+    fn bare_answer(command: u16, value: &[u8]) -> Vec<u8> {
+        let mut p = vec![0xFF, 0x03, 0x00, (value.len() + 1) as u8, 0x00, 0x0A];
+        p.extend(command.to_be_bytes());
+        p.push(0x00);
+        p.extend(value);
+        p
+    }
+
+    #[test]
+    fn answers_without_the_top_bit_are_taken_for_reads_only() {
+        // The read's command as it is, with a status
+        let p = one(&hex("FF 03 00 02 00 0A 03 38 00 01"));
+        assert_eq!(read_reply(&p, LDAC_READ), Some(Reply::Done(vec![ON])));
+        assert_eq!(read_reply(&one(&hex("FF 03 00 02 00 0A 83 38 00 01")), LDAC_READ), Some(Reply::Done(vec![ON])));
+        // The read itself, echoed: no status, not an answer
+        assert_eq!(read_reply(&one(&Request::LdacRead.packet()), LDAC_READ), None);
+        assert_eq!(read_reply(&one(&Request::FirmwareRead.packet()), FIRMWARE_READ), None);
+        // Another vendor id, another read's command
+        assert_eq!(read_reply(&one(&hex("FF 03 00 02 00 1D 03 38 00 01")), LDAC_READ), None);
+        assert_eq!(read_reply(&one(&hex("FF 03 00 02 00 0A 03 14 00 01")), LDAC_READ), None);
+
+        // Noise control on such firmware
+        let (mut n, mut out) = identifying();
+        n.received(&bare_answer(FIRMWARE_READ, b"S27_20250101_V0.2.5"), &mut out);
+        assert_eq!(n.phase, Phase::Ready);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+        // An echo of the read is passed over: the read still waits
+        n.received(&Request::NoiseRead.packet(), &mut out);
+        assert!(n.pending.is_some());
+        n.received(&bare_answer(NOISE_READ, &[NOISE_TRANSPARENCY]), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 06")]);
+        n.received(&bare_answer(LEFT_READ, &[90]), &mut out);
+        assert_eq!(out.status.left.map(|b| b.percent), Some(90));
+        // A packet of no read waiting (here a noise mode nobody asked for):
+        // not taken
+        out.take_sent();
+        n.received(&bare_answer(NOISE_READ, &[NOISE_OFF]), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        // A write's bytes, echoed, are not a refusal (the write's 01 would
+        // pass for a status)
+        n.pending = None;
+        n.reads.clear();
+        n.set_noise(Anc, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 11 01")]);
+        n.received(&hex("FF 04 00 01 00 0A 03 11 01"), &mut out);
+        assert_eq!(out.status.noise_modes, [Off, Anc, Transparency]);
+        // The read-back, answered without the top bit
+        n.timer(n.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+        n.received(&bare_answer(NOISE_READ, &[NOISE_ANC]), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert!(!n.wrong_place());
+    }
+
+    #[test]
+    fn the_firmware_string_with_or_without_a_status() {
+        // As the Air6 Pro sends it: a status, then the text
+        let mut with = vec![0xFF, 0x03, 0x00, 0x14, 0x00, 0x0A, 0x83, 0x09, 0x00];
+        with.extend(b"S27_20260811_v0.2.5");
+        let Some(Reply::Done(f)) = reply(&one(&with), FIRMWARE_READ) else { panic!() };
+        assert_eq!(model_code(&f), Some("S27"));
+        // The text alone (no status), padded, also without the top bit
+        let mut without = vec![0xFF, 0x03, 0x00, 0x13, 0x00, 0x0A, 0x83, 0x09];
+        without.extend(b"S22_20250101_v1.0\0\0");
+        let Some(Reply::Done(f)) = reply(&one(&without), FIRMWARE_READ) else { panic!() };
+        assert_eq!(model_code(&f), Some("S22"));
+        without[6] = 0x03;
+        let Some(Reply::Done(f)) = read_reply(&one(&without), FIRMWARE_READ) else { panic!() };
+        assert_eq!(model_code(&f), Some("S22"));
+        // Only the firmware read: other commands keep the status rule
+        assert_eq!(reply(&one(&hex("FF 03 00 01 00 0A 83 10 02")), NOISE_READ), Some(Reply::Refused(2)));
+        // Noise control takes it
+        let (mut n, mut out) = identifying();
+        let mut bare = vec![0xFF, 0x03, 0x00, 0x13, 0x00, 0x0A, 0x83, 0x09];
+        bare.extend(b"ZKLXT3PRO_20250428_v0.0.31");
+        bare[3] = (bare.len() - 8) as u8;
+        n.received(&bare, &mut out);
+        assert_eq!(n.phase, Phase::Ready);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+    }
+
+    #[test]
+    fn unasked_frames_neither_answer_nor_block_a_read() {
+        let (mut n, mut out) = identifying();
+        // A frame nobody asked for, a few seconds after the connect, before
+        // the firmware string: passed over, the read still waits
+        n.received(&hex("FF 03 00 02 00 0A 83 17 00 01"), &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 10 00 01"), &mut out);
+        assert!(matches!(n.pending, Some((Request::FirmwareRead, ..))));
+        assert_eq!(n.phase, Phase::Identifying);
+        // In one piece with the answer: the answer is taken
+        let mut joined = hex("FF 03 00 02 00 0A 83 17 00 01");
+        joined.extend(firmware_answer("S27_20260811_v0.2.5"));
+        n.received(&joined, &mut out);
+        assert_eq!(n.phase, Phase::Ready);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+        n.received(&hex("FF 03 00 02 00 0A 83 10 00 00"), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 06")]);
+        // While the left battery's read waits: an unasked frame and an
+        // unasked mode (a press on the earbuds) leave it waiting; the mode
+        // shows
+        n.received(&hex("FF 03 00 02 00 0A 83 17 00 01 FF 03 00 02 00 0A 83 10 00 02"), &mut out);
+        assert!(matches!(n.pending, Some((Request::LeftRead, ..))));
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert!(out.take_sent().is_empty());
+        n.received(&hex("FF 03 00 02 00 0A 83 06 00 64"), &mut out);
+        assert_eq!(out.status.left.map(|b| b.percent), Some(100));
+    }
+
+    #[test]
+    fn a_mode_write_is_read_back_twice_unless_reported_before() {
+        let (mut n, mut out) = started("FF 03 00 02 00 0A 83 10 00 00");
+        n.set_noise(Anc, &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 01 00 0A 03 11 01")]);
+        let written = n.deadline().unwrap() - NOISE_BACK[0];
+        // The first read-back is answered with the old mode (not switched yet)
+        n.timer(written + NOISE_BACK[0], &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+        n.received(&hex("FF 03 00 02 00 0A 83 10 00 00"), &mut out);
+        assert_eq!(out.status.noise, Some(Off));
+        // The second, at its time
+        assert_eq!(n.deadline(), Some(written + NOISE_BACK[1]));
+        n.timer(written + NOISE_BACK[1], &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+        // Before its answer, the earbuds' own report: the result
+        n.received(&hex("FF 03 00 02 00 0A 83 10 00 01"), &mut out);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert_eq!(n.asked, None);
+        // Reported unasked before any read-back: none is sent
+        n.set_noise(Transparency, &mut out);
+        out.take_sent();
+        n.received(&hex("FF 03 00 02 00 0A 83 10 00 02"), &mut out);
+        assert_eq!(out.status.noise, Some(Transparency));
+        assert_eq!(n.wake, None);
+        assert_eq!(n.back_again, None);
+        // The write was never sent again in all this
+        while let Some(t) = n.deadline().filter(|&t| t < written + Duration::from_secs(20)) {
+            n.timer(t, &mut out);
+            assert!(out.take_sent().iter().all(|p| p[3] == 0), "a write sent again");
+        }
+    }
+
+    #[test]
+    fn a_frame_shorter_than_it_announces() {
+        // The length byte 2 too large; nothing follows
+        let mut p = Packets::default();
+        assert!(p.feed(&hex("FF 03 00 04 00 0A 83 10 00 01")).is_empty());
+        assert_eq!(p.short(), Some(Packet { vendor: VENDOR, command: 0x8310, payload: vec![0x00, 0x01] }));
+        assert!(p.buf.is_empty());
+        // 3 too large, or no packet begun: nothing taken
+        assert!(p.feed(&hex("FF 03 00 05 00 0A 83 10 00 01")).is_empty());
+        assert_eq!(p.short(), None);
+        let mut p = Packets::default();
+        assert!(p.feed(&hex("FF 03 00 02")).is_empty());
+        assert_eq!(p.short(), None);
+        // Noise control takes it once a moment passed without the rest
+        let (mut n, mut out) = identifying();
+        let mut long = firmware_answer("S27_20260811_v0.2.5");
+        long[3] += 1;
+        n.received(&long, &mut out);
+        assert_eq!(n.phase, Phase::Identifying);
+        let t = n.deadline().unwrap();
+        assert!(t < n.pending.unwrap().1 + READ_WAIT);
+        n.timer(t, &mut out);
+        assert_eq!(n.phase, Phase::Ready);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+    }
+
+    #[test]
+    fn the_firmware_read_waits_for_the_earbuds_to_settle() {
+        let (mut n, mut out) = identifying();
+        let opened = n.deadline().unwrap() - READ_WAIT;
+        // Two more tries, then a pause before the next round
+        for _ in 0..2 {
+            n.timer(n.deadline().unwrap(), &mut out);
+            assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        }
+        let last = n.deadline().unwrap();
+        n.timer(last, &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(n.deadline(), Some(last + SETTLE_AGAIN[0]));
+        assert!(!n.wrong_place());
+        // Read again: a read only
+        n.timer(n.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        // Answered now: noise control as usual, no pause left due
+        n.received(&firmware_answer("S27_20250101_V0.2.5"), &mut out);
+        assert_eq!(n.phase, Phase::Ready);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
+        assert!(n.wake.is_none());
+        assert!(!n.wrong_place());
+        assert!(n.deadline().unwrap() < opened + Duration::from_secs(60));
+    }
+
+    #[test]
+    fn the_firmware_read_gives_up_after_its_pauses() {
+        let mut n = Noise::default();
+        let mut out = Out::default();
+        n.start(&mut out);
+        let begin = n.deadline().unwrap() - OPEN_SETTLE;
+        let mut sent = Vec::new();
+        let mut end = begin;
+        while let Some(t) = n.deadline() {
+            n.timer(t, &mut out);
+            sent.extend(out.take_sent());
+            end = t;
+        }
+        // Every round's tries, all of them the firmware read
+        assert_eq!(sent.len(), (SETTLE_AGAIN.len() + 1) * usize::from(CONTROL_READ_TRIES));
+        assert!(sent.iter().all(|p| *p == hex("FF 04 00 00 00 0A 03 09")));
+        // Bounded: under 45 seconds from the open
+        let total = end - begin;
+        assert!(total > Duration::from_secs(20) && total < Duration::from_secs(45), "{total:?}");
+        assert_eq!(n.phase, Phase::Stopped);
+        assert!(n.wrong_place());
+        assert!(out.status.noise_modes.is_empty());
+        // Nothing more is sent here, not even a setting
+        n.set_noise(Anc, &mut out);
+        n.received(&hex("FF 03 00 02 00 0A 83 10 00 01"), &mut out);
+        assert!(out.take_sent().is_empty());
     }
 
     #[test]
@@ -1628,5 +2173,82 @@ mod tests {
         n.observe(&hex("FF 03 00 01 00 1D 0A 81 01"), true, &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, 0, 0, 0]);
         assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn model_codes_tell_soundpeats_from_earfun() {
+        for code in ["S5", "S27", "S2", "T2", "T57", "T28_Pro", "ZKLXT3PRO", "AIR4PRO-BS588R2E", "QCC3091AIR5"] {
+            assert_eq!(maker_of(code), Maker::SoundPeats, "{code}");
+        }
+        for code in ["TW600-3091", "TW700", "TW500_3072", "TW230", "ATVEL_TW201", "HP1000"] {
+            assert_eq!(maker_of(code), Maker::EarFun, "{code}");
+        }
+        for code in ["F3-3071", "QCC3091", "S", "SX5", "T", "Tw600", "AIR6PRO"] {
+            assert_eq!(maker_of(code), Maker::Other, "{code}");
+        }
+        // Codes with `_` in them, as EarFun's and some of SoundPEATS' have
+        assert_eq!(model_code(b"TW500_3072_20250101_v1.0.2"), Some("TW500_3072"));
+        assert_eq!(model_code(b"ATVEL_TW201_20250101_v1.0"), Some("ATVEL_TW201"));
+        assert_eq!(model_code(b"T28_Pro_20250101_V1.0"), Some("T28_Pro"));
+        assert_eq!(model_code(b"TW600-3091_20250919_v0.4.1"), Some("TW600-3091"));
+    }
+
+    #[test]
+    fn earfuns_firmware_string_is_not_soundpeats() {
+        // EarFun's Air Pro 4 answers the same read in the same shape
+        for text in ["TW600-3091_20250919_v0.4.1", "TW700_20260805_v1.3.7", "F3-3071_20240101_v1.0.0"] {
+            let (mut n, mut out) = identifying();
+            n.received(&firmware_answer(text), &mut out);
+            assert!(n.wrong_place(), "{text}");
+            assert!(!n.identified());
+            assert!(out.take_sent().is_empty(), "{text}");
+            assert!(out.status.noise_modes.is_empty());
+        }
+    }
+
+    /// A protocol probing, its firmware read sent
+    fn probing() -> (Noise, Out) {
+        let mut n = Noise::default();
+        n.probe();
+        let mut out = Out::default();
+        n.start(&mut out);
+        assert!(out.take_sent().is_empty());
+        n.timer(n.deadline().unwrap(), &mut out);
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 09")]);
+        (n, out)
+    }
+
+    #[test]
+    fn a_probe_reads_the_firmware_three_times_at_most() {
+        let (mut n, mut out) = probing();
+        let first = n.deadline().unwrap() - READ_WAIT;
+        let mut sent = 1;
+        let mut last = first;
+        while let Some(t) = n.deadline() {
+            n.timer(t, &mut out);
+            sent += out.take_sent().len();
+            last = t;
+        }
+        // 1.5 s apart, no pauses after them: the place is given up 4.5 s
+        // after the first
+        assert_eq!(sent, 3);
+        assert_eq!(last - first, READ_WAIT * 3);
+        assert!(n.wrong_place() && !n.identified());
+        // A refusal (status 01), as stock firmware answers a command it does not have
+        let (mut n, mut out) = probing();
+        n.received(&hex("FF 03 00 01 00 0A 83 09 01"), &mut out);
+        assert!(n.wrong_place());
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn a_probe_answered_by_soundpeats_goes_on() {
+        let (mut n, mut out) = probing();
+        // Unasked frames before the answer change nothing
+        n.received(&hex("FF 03 00 02 00 0A 83 17 00 01"), &mut out);
+        assert!(out.take_sent().is_empty() && !n.identified());
+        n.received(&firmware_answer("S27_20260811_v0.2.5"), &mut out);
+        assert!(n.identified() && !n.wrong_place());
+        assert_eq!(out.take_sent(), [hex("FF 04 00 00 00 0A 03 10")]);
     }
 }

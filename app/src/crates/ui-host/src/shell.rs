@@ -99,6 +99,52 @@ pub fn pick_open_path(owner: isize, extension: &'static str) -> oneshot::Receive
     pick(move || win_sys::file_dialog::open_file(owner, extension).map_err(|e| e.to_string()))
 }
 
+/// A text file's contents: UTF-16 with its byte order mark (as Notepad may
+/// save it), else UTF-8 (a BOM dropped, anything invalid replaced)
+fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |be: bool| -> String {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| if be { u16::from_be_bytes(*c) } else { u16::from_le_bytes(*c) })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xFF, 0xFE, ..] => utf16(false),
+        [0xFE, 0xFF, ..] => utf16(true),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// Reads a .txt file the user picks in Windows' Open dialog (an EQ to
+/// import) -> its text, None when the dialog was cancelled. Runs as
+/// [`save_text_file`]'s dialog does; a file over [`SAVE_TEXT_MAX`] is
+/// refused.
+pub fn open_text_file(owner: isize) -> oneshot::Receiver<Result<Option<String>, String>> {
+    let (tx, rx) = oneshot::channel();
+    let spawned = std::thread::Builder::new().name("open-dialog".into()).spawn(move || {
+        let result = (|| {
+            let picked = win_sys::file_dialog::open_file(owner, "txt").map_err(|e| e.to_string())?;
+            let Some(path) = picked else { return Ok(None) };
+            let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+            if size > SAVE_TEXT_MAX as u64 {
+                return Err("the file is too large".to_owned());
+            }
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            tracing::info!("text file read ({} bytes)", bytes.len());
+            Ok(Some(decode_text(&bytes)))
+        })();
+        let _ = tx.send(result);
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("cannot start the Open dialog's thread: {e}");
+    }
+    rx
+}
+
 fn pick(
     dialog: impl FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static,
 ) -> oneshot::Receiver<Result<Option<PathBuf>, String>> {
@@ -161,5 +207,14 @@ mod tests {
         // Refused on the receiver, without a dialog
         let refused = crate::connection::tests_support::block_on(save_text_file(0, "a/b".into(), String::new()));
         assert!(refused.unwrap().is_err());
+    }
+
+    #[test]
+    fn reads_text_in_utf8_or_utf16_with_its_mark() {
+        assert_eq!(decode_text(b"Preamp: -1 dB"), "Preamp: -1 dB");
+        assert_eq!(decode_text(b"\xEF\xBB\xBFPK"), "PK");
+        assert_eq!(decode_text(b"\xFF\xFEP\0K\0"), "PK");
+        assert_eq!(decode_text(b"\xFE\xFF\0P\0K"), "PK");
+        assert_eq!(decode_text(b""), "");
     }
 }

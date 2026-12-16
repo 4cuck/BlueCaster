@@ -232,7 +232,7 @@ Realtek Windows 드라이버가 설치되어 있으면 RTL8761B 어댑터(예: T
 | **자동** (기본값) | 알려진 Realtek 어댑터에는 해당 칩을 선택합니다. 그 밖의 어댑터에는 Realtek 펌웨어를 업로드하지 않습니다 |
 | **Realtek 아님** | Realtek 펌웨어를 업로드하지 않습니다 |
 | **RTL8761BU**, **RTL8822CU**, ... | 자동이 인식하지 못하는 Realtek 어댑터(OEM 제품 등)에 사용합니다 |
-| **Custom** | 펌웨어 폴더의 `custom_fw.bin`과 `custom_config.bin`을 사용합니다 |
+| **Custom** | 칩 자체 파일 대신 펌웨어 폴더의 `custom_fw.bin`과 `custom_config.bin`을 업로드합니다. 자동으로 인식되는 Realtek 어댑터에서만 사용할 수 있습니다 |
 
 {: .warning }
 Realtek이 아닌 어댑터에는 Realtek 칩이나 **Custom**을 선택하지 마세요. 어댑터가 시작되지 않을 수 있습니다.

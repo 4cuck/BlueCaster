@@ -18,7 +18,7 @@ use bluecaster_core::settings::Settings as CoreSettings;
 use bluecaster_core::vendor;
 use bluecaster_core::{
     CodecStopKind, IdleListen, LeStreamDetails, ScannedDevice, Service, ServiceEvent, SourceRequest, StreamRequest,
-    StreamState as CoreStreamState, VolumeSync, devices, le_sets,
+    StreamState as CoreStreamState, VolumeSync, devices, le_sets, measure_mic,
 };
 use bt_host::chips::{self, ChipVendor};
 use bt_host::{HeadsetMic, LinkStats};
@@ -634,12 +634,14 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         cables_dialog_shown: s.cables_dialog_shown,
         unlisted_options_warned: s.unlisted_options_warned,
         volume_sync: s.volume_sync,
+        volume_indicator: s.volume_indicator,
         mute_output: s.mute_output,
         volume_mixer: s.volume_mixer,
         all_audio_devices: s.all_audio_devices,
         developer_mode: s.debug_mode,
         dev_features: s.dev_features,
         pc_link: s.pc_link.clone(),
+        gaia: s.gaia.clone(),
         shared_radio_enabled: s.shared_radio_enabled,
         shared_radio_adapter: s.shared_radio_adapter.clone(),
         shared_radio_peers: s
@@ -665,6 +667,9 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             abr_extended: s.dev_overrides.abr_extended,
             controller_media_max: s.dev_overrides.controller_media_max,
             silence_behind: s.dev_overrides.silence_behind,
+            lhdcv5_bitrate_kbps: s.dev_overrides.lhdcv5_bitrate_kbps,
+            opus_bitrate_kbps: s.dev_overrides.opus_bitrate_kbps,
+            opus05_bitrate_kbps: s.dev_overrides.opus05_bitrate_kbps,
         },
         dev_vendors: s
             .dev_vendors
@@ -703,6 +708,9 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             le_rtn_c_to_p: s.dev_debug.le_rtn_c_to_p,
             le_rtn_p_to_c: s.dev_debug.le_rtn_p_to_c,
             le_interleaved: s.dev_debug.le_interleaved,
+            auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
+            auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
+            auracast_check_receivers: s.dev_debug.auracast_check_receivers,
             le_buffer_margin: s.dev_debug.le_buffer_margin,
             le_buffer_trim: s.dev_debug.le_buffer_trim,
             le_send_lead: s.dev_debug.le_send_lead,
@@ -805,6 +813,9 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.le_rtn_c_to_p = b.le_rtn_c_to_p;
     d.le_rtn_p_to_c = b.le_rtn_p_to_c;
     d.le_interleaved = b.le_interleaved;
+    d.auracast_big_interleaved = b.auracast_big_interleaved;
+    d.auracast_keep_big_with_links = b.auracast_keep_big_with_links;
+    d.auracast_check_receivers = b.auracast_check_receivers;
     d.le_buffer_margin = b.le_buffer_margin;
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
@@ -912,6 +923,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.cables_dialog_shown = s.cables_dialog_shown;
     c.unlisted_options_warned = s.unlisted_options_warned;
     c.volume_sync = s.volume_sync;
+    c.volume_indicator = s.volume_indicator;
     c.mute_output = s.mute_output;
     c.volume_mixer = s.volume_mixer;
     c.all_audio_devices = s.all_audio_devices;
@@ -921,6 +933,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     let paired = std::mem::take(&mut c.pc_link.paired);
     c.pc_link.clone_from(&s.pc_link);
     c.pc_link.paired = paired;
+    c.gaia.clone_from(&s.gaia);
     c.shared_radio_enabled = s.shared_radio_enabled;
     c.shared_radio_adapter.clone_from(&s.shared_radio_adapter);
     c.shared_radio_peers = shared_radio_peers(&s.shared_radio_peers);
@@ -928,11 +941,8 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         rtp_marker: s.dev_overrides.rtp_marker,
         packet_dump: s.dev_overrides.packet_dump,
         aac_config_bitrate0: s.dev_overrides.aac_config_bitrate0,
-        // A bit rate AAC can use at all: 0 (off) or 32..=512 kbit/s
-        aac_bitrate_kbps: match s.dev_overrides.aac_bitrate_kbps {
-            0 => 0,
-            k => k.clamp(32, 512),
-        },
+        // A bit rate the encoder can use at all, or 0 (off)
+        aac_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.aac_bitrate_kbps, codec::dev::AAC_KBPS),
         aac_no_peak: s.dev_overrides.aac_no_peak,
         aac_no_afterburner: s.dev_overrides.aac_no_afterburner,
         aac_latm_v0: s.dev_overrides.aac_latm_v0,
@@ -950,6 +960,9 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         abr_extended: s.dev_overrides.abr_extended,
         controller_media_max: s.dev_overrides.controller_media_max.min(codec::dev::CONTROLLER_MEDIA_MAX),
         silence_behind: s.dev_overrides.silence_behind,
+        lhdcv5_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.lhdcv5_bitrate_kbps, codec::dev::LHDCV5_KBPS),
+        opus_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus_bitrate_kbps, codec::dev::OPUS_KBPS),
+        opus05_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus05_bitrate_kbps, codec::dev::OPUS_KBPS),
     };
     // Known vendors and options only, defaults left out
     c.dev_vendors = s
@@ -993,6 +1006,9 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         le_rtn_c_to_p: s.dev_debug.le_rtn_c_to_p.map(|r| r.min(15)),
         le_rtn_p_to_c: s.dev_debug.le_rtn_p_to_c.map(|r| r.min(15)),
         le_interleaved: s.dev_debug.le_interleaved,
+        auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
+        auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
+        auracast_check_receivers: s.dev_debug.auracast_check_receivers,
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_buffer_trim: s.dev_debug.le_buffer_trim,
         le_send_lead: s.dev_debug.le_send_lead.min(bt_host::SEND_LEAD_MAX),
@@ -2208,9 +2224,26 @@ fn assistant_log_line(line: &str, receivers: &[String]) -> String {
 /// Auracast tab asks every second, and they come from two files
 const RECEIVER_CANDIDATES_KEPT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// auracast.receivers; `candidates` as read from the saved devices
-fn auracast_receivers(candidates: Vec<ipc::AuracastReceiverCandidate>) -> ipc::AuracastReceivers {
+/// A receiver's own volume (VCP Volume_Setting 0-255) in percent
+fn volume_percent(setting: u8) -> u8 {
+    ((u32::from(setting) * 100 + 127) / 255) as u8
+}
+
+/// A percent as a VCP Volume_Setting (0-255)
+fn volume_setting(percent: u8) -> u8 {
+    ((u32::from(percent.min(100)) * 255 + 50) / 100) as u8
+}
+
+/// auracast.receivers; `candidates` as read from the saved devices, each
+/// with its own volume as `saved` keeps it (VCP Volume_Setting by address)
+fn auracast_receivers(
+    mut candidates: Vec<ipc::AuracastReceiverCandidate>,
+    saved: &std::collections::BTreeMap<String, u8>,
+) -> ipc::AuracastReceivers {
     use bluecaster_core::auracast_assist as assist;
+    for c in &mut candidates {
+        c.volume = saved.get(&c.address.to_ascii_uppercase()).copied().map(volume_percent);
+    }
     ipc::AuracastReceivers {
         candidates,
         live: assist::receivers()
@@ -2219,6 +2252,8 @@ fn auracast_receivers(candidates: Vec<ipc::AuracastReceiverCandidate>) -> ipc::A
                 address: r.address,
                 name: r.name,
                 asked: r.asked,
+                channels: r.channels,
+                volume: r.volume.map(volume_percent),
                 phase: r.phase.as_str().to_string(),
                 bis: r.bis,
                 detail: r.detail,
@@ -3147,6 +3182,10 @@ impl CoreState {
     ) -> Arc<CoreState> {
         let dir = service.config_dir().to_path_buf();
         bluecaster_core::measure::load(&dir);
+        // The headset microphone that Measurements turned on before the
+        // core ended without Exit: the profile's own settings back before
+        // anything connects
+        measure_mic::put_back_saved(&dir);
         let mut settings = service.settings();
         // Two earbuds of one set saved as two devices (a set learned in an
         // earlier session, or kept with their bonds): one entry
@@ -3199,6 +3238,7 @@ impl CoreState {
             sink: None,
             outputs: Vec::new(),
             pc_link: service.pc_link_status(),
+            gaia: None,
             capture: None,
             // Set by logging::init, first thing in main
             clock_ms: crate::logging::hub().clock(),
@@ -3375,6 +3415,7 @@ impl CoreState {
                 Event::Sink(v) => s.sink = v.clone(),
                 Event::Outputs(v) => s.outputs = v.clone(),
                 Event::PcLink(v) => s.pc_link = v.clone(),
+                Event::Gaia(v) => s.gaia = v.clone(),
                 Event::HotkeysFailed(v) => s.hotkeys_failed = v.clone(),
                 // Not state: no revision
                 Event::Link(_)
@@ -3382,6 +3423,8 @@ impl CoreState {
                 | Event::Receiver(_)
                 | Event::RfcommData(_)
                 | Event::RfcommClosed(_)
+                | Event::GattNotification(_)
+                | Event::GattClosed(_)
                 | Event::MediaButton(_)
                 | Event::UiClose
                 | Event::Bye => {
@@ -3814,6 +3857,15 @@ impl CoreState {
             }
             ServiceEvent::LeIdentityLearned(moved) => {
                 self.move_to_identity(&moved);
+                return;
+            }
+            // A device's LE Audio side found and saved, classic first
+            ServiceEvent::LeSideAdded => {
+                let now = to_ipc_settings(&self.service.settings());
+                if now != s.settings {
+                    self.publish(Event::Settings(now));
+                }
+                self.refresh_devices();
                 return;
             }
             // The adapter a stack opened, or none any more
@@ -4634,7 +4686,17 @@ impl CoreState {
         self.developer_only()?;
         let settings = self.service.settings();
         let mut req = broadcast_request(b, settings.legacy_max_media_payload())?;
-        let jobs = assistant_jobs(b, &req)?;
+        let check = settings.dev_debug.auracast_check_receivers;
+        // Each speaker's own volume as last set: their balance stays
+        let config = self.config_dir();
+        let volumes = bluecaster_core::auracast_assist::saved_volumes(&config);
+        let jobs: Vec<_> = assistant_jobs(b, &req)?
+            .into_iter()
+            .map(|j| {
+                let volume = volumes.get(&j.address).copied();
+                bluecaster_core::auracast_assist::Job { check, volume, config: Some(config.clone()), ..j }
+            })
+            .collect();
         req.source = settings.received_source(req.source);
         req.mute_output = settings.mutes_output();
         if let Some(level) = b.volume {
@@ -4660,7 +4722,7 @@ impl CoreState {
         }
         let list: Vec<_> = bluecaster_core::auracast_assist::candidates(&self.config_dir())
             .into_iter()
-            .map(|c| ipc::AuracastReceiverCandidate { address: c.address, name: c.name, bass: c.bass })
+            .map(|c| ipc::AuracastReceiverCandidate { address: c.address, name: c.name, bass: c.bass, volume: None })
             .collect();
         *kept = Some((Instant::now(), list.clone()));
         list
@@ -4976,6 +5038,65 @@ impl CoreState {
         }
     }
 
+    /// measure.mic_open: the headset microphone of the stream's profile on
+    /// for a measurement, the profile's own settings kept until they are put
+    /// back (measure_mic.rs); off puts them back, or mutes as
+    /// profile.set_headset_mic Off when this did not turn it on
+    fn measure_mic_open(self: &Arc<Self>, on: bool) -> Result<Value, ErrorInfo> {
+        let dir = self.config_dir();
+        let (_, s) = self.snapshot();
+        let p = tool_profile(&s, s.stream.profile.as_deref())?.clone();
+        // Kept for another profile (an earlier stream): that one first
+        let kept = match measure_mic::read(&dir) {
+            Some(k) if k.profile != p.name => {
+                self.measure_mic_put_back(Some(k))?;
+                None
+            }
+            k => k,
+        };
+        let developer = self.service.settings().debug_mode;
+        if on {
+            let keep = measure_mic::kept_for_on(&p.name, &p.headset_mic, p.mic_muted, kept);
+            measure_mic::write(&dir, keep.as_ref()).map_err(|e| {
+                tracing::warn!("measurements: the microphone settings were not kept: {e}");
+                err("profile.save_failed", "error.profile_save")
+            })?;
+            return self
+                .save_tool_change(Some(p.name), true, |p| tool_headset_mic(p, ipc::HeadsetMicMode::On, developer));
+        }
+        if let Err(e) = measure_mic::write(&dir, None) {
+            tracing::warn!("measurements: the kept microphone settings were not removed: {e}");
+        }
+        match kept.filter(|k| measure_mic::puts_back(k, &p.name, &p.headset_mic, p.mic_muted)) {
+            Some(k) => {
+                let back = Profile { headset_mic: k.headset_mic, mic_muted: k.mic_muted, ..p };
+                self.save_profile(&back, Some(back.name.clone()))
+            }
+            // Not turned on here, or changed since: muted
+            None => {
+                self.save_tool_change(Some(p.name), true, |p| tool_headset_mic(p, ipc::HeadsetMicMode::Off, developer))
+            }
+        }
+    }
+
+    /// measure.mic_put_back: the settings `kept` (None: those in
+    /// measure_mic.json) back in their profile, when it has not changed
+    /// since the On; either way they are no longer kept
+    fn measure_mic_put_back(self: &Arc<Self>, kept: Option<measure_mic::Kept>) -> Result<Value, ErrorInfo> {
+        let dir = self.config_dir();
+        let Some(k) = kept.or_else(|| measure_mic::read(&dir)) else { return Ok(Value::Null) };
+        if let Err(e) = measure_mic::write(&dir, None) {
+            tracing::warn!("measurements: the kept microphone settings were not removed: {e}");
+        }
+        let (_, s) = self.snapshot();
+        let Some(p) = s.profiles.iter().find(|p| measure_mic::puts_back(&k, &p.name, &p.headset_mic, p.mic_muted))
+        else {
+            return Ok(Value::Null);
+        };
+        let back = Profile { headset_mic: k.headset_mic, mic_muted: k.mic_muted, ..p.clone() };
+        self.save_profile(&back, Some(back.name.clone()))
+    }
+
     /// A tool's change of one value of a profile (profile.set_headset_mic,
     /// set_mic_muted, set_media_eq): `change` gives the profile `name` (None:
     /// [`tool_profile`]) with it, None when it has it already: nothing
@@ -4983,6 +5104,15 @@ impl CoreState {
     /// stream takes it as from the window and every client gets the profiles.
     /// `mic`: a change the stream may start again for, refused while that
     /// stream connects (a tool that repeats it cannot keep it reconnecting).
+    /// Developer > Tools > GAIA with the headphones' equalizer chosen:
+    /// BlueCaster's playback EQ of `profile` turned off (nothing saved when
+    /// it is off already)
+    pub(crate) fn media_eq_off(self: &Arc<Self>, profile: &str) {
+        if let Err(e) = self.save_tool_change(Some(profile.to_owned()), false, |p| Ok(tool_media_eq(p, false))) {
+            tracing::info!("GAIA: BlueCaster's equalizer not turned off: {}", e.code);
+        }
+    }
+
     fn save_tool_change(
         self: &Arc<Self>,
         name: Option<String>,
@@ -5155,6 +5285,9 @@ impl CoreState {
     /// nothing. Windows shutting down ends the process without it.
     pub fn quit(&self) {
         self.remember_session(false);
+        // The headset microphone that Measurements turned on: the profile's
+        // own settings back (no stream after this)
+        measure_mic::put_back_saved(&self.config_dir());
         self.default_input.release_now();
         self.publish(Event::Bye);
         (self.quit)();
@@ -5245,6 +5378,15 @@ impl CoreState {
                 match self.service.toggle_noise_control(mode) {
                     Some(asked) => tracing::info!("shortcut key {name}: {asked:?}"),
                     None => tracing::info!("shortcut key {name}: the earbuds take no {mode:?} now"),
+                }
+            }
+            HotkeyAction::NoiseCycle => match self.service.cycle_noise_control() {
+                Some(mode) => tracing::info!("shortcut key {name}: {mode:?}"),
+                None => tracing::info!("shortcut key {name}: no earbuds with noise control"),
+            },
+            HotkeyAction::NoiseOff => {
+                if !self.service.set_noise_control(ipc::NoiseMode::Off) {
+                    tracing::info!("shortcut key {name}: the earbuds take no Off now");
                 }
             }
         }
@@ -5956,6 +6098,56 @@ impl CoreState {
                 }
                 Ok(Value::Bool(taken))
             }
+            Method::AuracastAnnounce { channel, rate, pcm } => {
+                use base64::Engine as _;
+                self.developer_only()?;
+                let bad = |why: String| bad_request("stream.bad_receiver", "auracast.announce", why);
+                let source = bluecaster_core::auracast_assist::channel_source(&channel)
+                    .ok_or_else(|| bad(format!("unknown channel \"{channel}\"")))?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(pcm.as_bytes())
+                    .map_err(|_| bad("pcm: not base64".into()))?;
+                let samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+                if !(8000..=48000).contains(&rate) || samples.len() > rate as usize * 10 {
+                    return Err(bad("pcm: 8-48 kHz, 10 s at most".into()));
+                }
+                let (_, s) = self.snapshot();
+                let streaming = s.stream.broadcast.is_some() && s.stream.state == StreamState::Streaming;
+                let on = streaming && pipeline::le::announce(source, samples, rate);
+                tracing::info!(
+                    "IPC: auracast.announce {channel}: {}",
+                    if on {
+                        "plays"
+                    } else if streaming {
+                        "no such output in the broadcast"
+                    } else {
+                        "no broadcast streams"
+                    }
+                );
+                Ok(Value::Bool(on))
+            }
+            Method::AuracastSetReceiverVolume { address, volume } => {
+                self.developer_only()?;
+                let setting = volume_setting(volume);
+                let asked = bluecaster_core::auracast_assist::set_volume(&address, setting);
+                if let Err(e) = bluecaster_core::auracast_assist::save_volume(&self.config_dir(), &address, setting) {
+                    tracing::warn!("Auracast: a receiver's volume not saved ({e})");
+                }
+                tracing::info!(
+                    "IPC: auracast.set_receiver_volume {volume}%: {}",
+                    if asked { "asked" } else { "kept for its next broadcast" }
+                );
+                Ok(Value::Bool(asked))
+            }
+            Method::AuracastReconnectReceiver { address } => {
+                self.developer_only()?;
+                let asked = bluecaster_core::auracast_assist::reconnect(&address);
+                tracing::info!(
+                    "IPC: auracast.reconnect_receiver: {}",
+                    if asked { "asked" } else { "not a receiver of the broadcast" }
+                );
+                Ok(Value::Bool(asked))
+            }
             Method::AuracastSetQuality { quality, rear_quality, latency } => {
                 self.developer_only()?;
                 let (preset, rear_preset, level) =
@@ -6099,9 +6291,15 @@ impl CoreState {
                 let dir = self.config_dir().join("measurements");
                 blocking(Box::new(move |_| Ok(json(&mic_record(&dir, on)?)))).await
             }
+            Method::MeasureMicOpen { on } => {
+                self.feature_only(CoreSettings::measurements)?;
+                self.measure_mic_open(on)
+            }
+            Method::MeasureMicPutBack => self.measure_mic_put_back(None),
             Method::AuracastReceivers => {
                 self.developer_only()?;
-                Ok(json(&auracast_receivers(self.receiver_candidates())))
+                let saved = bluecaster_core::auracast_assist::saved_volumes(&self.config_dir());
+                Ok(json(&auracast_receivers(self.receiver_candidates(), &saved)))
             }
             Method::AuracastMixGet { channels, rear, sub } => {
                 self.developer_only()?;
@@ -6713,6 +6911,21 @@ impl CoreState {
             Method::RfcommOpen { .. } | Method::RfcommSend { .. } | Method::RfcommClose { .. } => {
                 Err(err("rfcomm.no_channel", "ipc.error.rfcomm_no_channel"))
             }
+            Method::GattDevices
+            | Method::GattOpen { .. }
+            | Method::GattRead { .. }
+            | Method::GattWrite { .. }
+            | Method::GattSubscribe { .. }
+            | Method::GattClose { .. } => Err(err("gatt.no_session", "ipc.error.gatt_no_session")),
+            Method::GaiaWatch => {
+                self.developer_only()?;
+                crate::gaia::watch(self).map(|()| Value::Null)
+            }
+            Method::GaiaSetPreset { preset } => crate::gaia::set_preset(self, preset).map(|()| Value::Null),
+            Method::GaiaSetGains { gains } => crate::gaia::set_gains(self, gains).map(|()| Value::Null),
+            Method::GaiaSetUserPreset { index } => crate::gaia::set_user_preset(self, index).map(|()| Value::Null),
+            Method::GaiaSetAncMode { mode } => crate::gaia::set_anc_mode(self, mode).map(|()| Value::Null),
+            Method::GaiaSetAnc { on } => crate::gaia::set_anc(self, on).map(|()| Value::Null),
             Method::DiagCaptureStart => self.start_capture().map(Value::String),
             Method::DiagCaptureStop => Ok(json(&self.stop_capture())),
             Method::DiagInfo(params) => {
@@ -7198,6 +7411,17 @@ fn local_stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_receivers_volume_goes_between_percent_and_vcp_and_back() {
+        assert_eq!(
+            (volume_setting(0), volume_setting(50), volume_setting(100), volume_setting(200)),
+            (0, 128, 255, 255)
+        );
+        for p in 0..=100 {
+            assert_eq!(volume_percent(volume_setting(p)), p);
+        }
+    }
 
     #[test]
     fn shared_radio_peers_are_valid_addresses_once_each() {
@@ -9278,7 +9502,9 @@ mod tests {
                 }],
                 hi_res_asked: false,
                 le_audio_asked: false,
+                le_gatt: None,
                 vendor: None,
+                probed: None,
                 assumed: Vec::new(),
                 switch_asked: Vec::new(),
             },
@@ -10219,6 +10445,64 @@ mod tests {
         assert!(saved.media_eq.enabled && saved.mic_muted);
         assert_eq!(state.snapshot().1.profiles[0].media_eq.bands.len(), 10);
         assert_eq!(profiles_events(&mut events), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// measure.mic_open: On for the measurement; off, the tab's close and
+    /// Exit put the profile's own mode and mute back. Off of a microphone
+    /// not turned on there mutes it; a profile changed since stays.
+    #[test]
+    fn measure_mic_puts_the_profile_back() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-state-measure-mic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
+        let p = Profile { mic_muted: true, ..tool_test_profile() };
+        profiles::save(&dir, &[merge_profile(None, &p)]).unwrap();
+        let state = state_in(&dir);
+        let mut s = state.service.settings();
+        s.debug_mode = true;
+        s.dev_features = ipc::DevFeatures { measure: true, ..Default::default() };
+        state.service.set_settings(s);
+        state.publish(Event::Stream(StreamStatus { profile: Some("WH".into()), ..StreamStatus::default() }));
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let call = |m: Method| rt.block_on(state.handle(m)).unwrap();
+        let saved = || {
+            let p = &profiles::load(&dir)[0];
+            (p.headset_mic.clone(), p.mic_muted)
+        };
+        let set = |headset_mic: &str, mic_muted: bool| {
+            let p = state.snapshot().1.profiles[0].clone();
+            let p = Profile { headset_mic: headset_mic.into(), mic_muted, ..p };
+            call(Method::ProfileSave { profile: Box::new(p), original_name: Some("WH".into()) });
+        };
+        let open = |on| call(Method::MeasureMicOpen { on });
+
+        // Auto and muted: On, then the switch's off puts both back
+        open(true);
+        assert_eq!(saved(), ("on".into(), false));
+        open(false);
+        assert_eq!(saved(), ("auto".into(), true));
+        assert!(measure_mic::read(&dir).is_none());
+        // Off comes back as Off, not as a mute with mode On (the tab closes)
+        set("off", false);
+        open(true);
+        open(true);
+        call(Method::MeasureMicPutBack);
+        assert_eq!(saved(), ("off".into(), false));
+        // Not turned on here: off mutes, the mode kept
+        set("on", false);
+        open(false);
+        assert_eq!(saved(), ("on".into(), true));
+        // Changed since the On: it stays
+        set("off", false);
+        open(true);
+        set("auto", false);
+        call(Method::MeasureMicPutBack);
+        assert_eq!(saved(), ("auto".into(), false));
+        // Kept over the end of the core: put back at Exit or the next start
+        set("off", false);
+        open(true);
+        assert_eq!(measure_mic::put_back_saved(&dir).map(|l| l[0].headset_mic.clone()), Some("off".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

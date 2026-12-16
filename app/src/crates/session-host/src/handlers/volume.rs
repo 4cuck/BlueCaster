@@ -61,6 +61,10 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn open(&self, device: &str) -> Result<Box<dyn Volume>, String>;
     fn mixer_apps(&self) -> Vec<MixerApp>;
     fn set_mixer_app(&self, key: &str, volume: Option<u8>, muted: Option<bool>) -> bool;
+    /// Shows Windows' volume indicator ([`win_sys::volume_indicator::show`])
+    fn show_indicator(&self, up: bool) -> bool;
+    /// The indicator's keys may still unmute the default output
+    fn indicator_keys_in_flight(&self) -> bool;
 }
 
 struct Windows;
@@ -100,6 +104,14 @@ impl Backend for Windows {
     fn set_mixer_app(&self, key: &str, volume: Option<u8>, muted: Option<bool>) -> bool {
         audio_capture::set_mixer_app(key, volume, muted)
     }
+
+    fn show_indicator(&self, up: bool) -> bool {
+        win_sys::volume_indicator::show(up).is_ok()
+    }
+
+    fn indicator_keys_in_flight(&self) -> bool {
+        win_sys::volume_indicator::keys_in_flight()
+    }
 }
 
 /// Outputs in memory: volume scalar and mute per device, the default
@@ -107,6 +119,10 @@ impl Backend for Windows {
 pub(crate) struct FakeOutputs {
     pub(crate) devices: Mutex<HashMap<String, (f32, bool)>>,
     pub(crate) default: Mutex<Option<String>>,
+    /// The volume indicator's keys sent (`up` of each)
+    pub(crate) indicators: Mutex<Vec<bool>>,
+    /// The indicator's keys are taken as still in flight
+    pub(crate) keys_in_flight: AtomicBool,
 }
 
 impl FakeOutputs {
@@ -182,6 +198,15 @@ impl Backend for Arc<FakeOutputs> {
 
     fn set_mixer_app(&self, key: &str, _volume: Option<u8>, _muted: Option<bool>) -> bool {
         key == "fake.exe"
+    }
+
+    fn show_indicator(&self, up: bool) -> bool {
+        lock(&self.indicators).push(up);
+        true
+    }
+
+    fn indicator_keys_in_flight(&self) -> bool {
+        self.keys_in_flight.load(Ordering::Acquire)
     }
 }
 
@@ -335,6 +360,7 @@ impl<B: Backend> Handler for Volumes<B> {
                 let unmuted = self.shared.backend.open(&device).is_ok_and(|v| v.set_muted(false));
                 reply(unmuted)
             }
+            Request::ShowIndicator { up } => reply(self.shared.backend.show_indicator(up)),
             Request::MixerApps => reply(self.shared.backend.mixer_apps()),
             Request::SetMixerApp { key, volume, muted } => {
                 reply(self.shared.backend.set_mixer_app(&key, volume, muted))
@@ -400,6 +426,14 @@ fn watch<B: Backend>(shared: &Shared<B>) {
             let changed = volume != *last;
             *last = volume;
             if v.muted() != Some(false) {
+                continue;
+            }
+            if shared.backend.indicator_keys_in_flight() {
+                // The keys that show Windows' volume indicator: muted
+                // again, and no key of the user's
+                if !v.set_muted(true) {
+                    tracing::warn!("volume: a held output was unmuted by the volume indicator and cannot be muted again");
+                }
                 continue;
             }
             // Unmuted in Windows: muted again; with the volume as it was,
@@ -487,6 +521,25 @@ mod tests {
     }
 
     #[test]
+    fn the_volume_indicators_keys_are_not_a_key_of_the_users() {
+        let fake = FakeOutputs::with(&[("spk", 0.5, false)]);
+        let (mut h, events) = handler(&fake);
+        assert!(ask::<bool>(&mut h, Request::ShowIndicator { up: true }).unwrap());
+        assert_eq!(*lock(&fake.indicators), [true]);
+        assert!(ask::<bool>(&mut h, Request::HoldMute { device: "spk".into() }).unwrap());
+        // The indicator's keys unmute the output: muted again, no key reported
+        fake.keys_in_flight.store(true, Ordering::Release);
+        fake.set("spk", 0.52, false);
+        wait_for("the mute again", || fake.get("spk") == Some((0.52, true)));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!has(&events, |e| matches!(e, Event::MuteKey { .. })));
+        // Later a key of the user's is reported again
+        fake.keys_in_flight.store(false, Ordering::Release);
+        fake.set("spk", 0.52, false);
+        wait_for("the mute key", || has(&events, |e| matches!(e, Event::MuteKey { volume_changed: false, .. })));
+    }
+
+    #[test]
     fn a_held_mute_is_kept_against_windows_keys() {
         let fake = FakeOutputs::with(&[("spk", 0.5, false)]);
         let (mut h, events) = handler(&fake);
@@ -558,6 +611,12 @@ mod tests {
                 Vec::new()
             }
             fn set_mixer_app(&self, _: &str, _: Option<u8>, _: Option<bool>) -> bool {
+                false
+            }
+            fn show_indicator(&self, _: bool) -> bool {
+                false
+            }
+            fn indicator_keys_in_flight(&self) -> bool {
                 false
             }
         }

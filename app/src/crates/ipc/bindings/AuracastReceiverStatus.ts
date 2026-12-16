@@ -10,6 +10,16 @@ export type AuracastReceiverStatus = { address: string, name: string,
  */
 asked: Array<number>, 
 /**
+ * The outputs it plays ("FL", "FR", "RL", "RR", "C", "M", as
+ * stream.start_broadcast's receivers name them)
+ */
+channels: Array<string>, 
+/**
+ * Its own volume (0-100 %, its Volume Control Service) as last read
+ * or set; absent: not known
+ */
+volume: number | null, 
+/**
  * "waiting", "looking", "connecting", "ready", "added", "synced",
  * "playing", "done", "not_found", "no_bass" or "failed"
  */

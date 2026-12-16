@@ -43,7 +43,8 @@ Giriş ekranında kayıtlı her ses cihazı için durumunu ve pil düzeyini gös
     - **Gürültü denetimi**: Her tıklamada, modelinizin desteklediği bir sonraki moda geçilir (**Kapalı**, **Gürültü engelleme**, **Şeffaflık**, **Uyarlamalı**). Bu düğme, kulaklığın üzerindeki düğme gibi çalışır.
     - **Çoklu bağlantı** (aynı anda iki cihaza bağlanma): Tıklamak ayarı açar veya kapatır. Bazı kulaklıklar bu ayar değiştiğinde yeniden başlar. Ardından akış otomatik olarak yeniden bağlanır. Aynı anahtar, Ses cihazları ekranındaki **Diğer ayarlar** bölümünde de bulunur.
   - Kulaklığın kendi ekolayzeri [Ekolayzer](#equalizer) iletişim kutusundadır.
-  - Desteklenen üreticiler: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme ve TOZO. Gösterilen bilgiler, her modelin bildirdiklerine bağlıdır.
+  - Desteklenen üreticiler: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO ve OnePlus ile OPPO'nun yeni modelleri. Gösterilen bilgiler, her modelin bildirdiklerine bağlıdır.
+  - BlueCaster; SoundPEATS, EarFun, UGREEN, 1MORE ve Moondrop kulaklıklarını verdikleri yanıttan tanıyabilir. Gürültü denetimi görünmezse [Üreticiler](advanced#developer-vendors) altında üretici için **Her zaman**'ı seçin, ardından kulaklığı yeniden bağlayın.
   - Bu bilgisayardaki başka bir uygulama kulaklıkları BlueCaster üzerinden denetlerken bu ayarlar, o uygulamada ayarlanan değerleri gösterir. Değiştirmek için o uygulamayı kullanın. O uygulama kapandığında denetim yeniden BlueCaster'a geçer.
 - **Hatalar** nedenlerini ve varsa sorunu gideren bir düğmeyi gösterir (**WinUSB sürücüsüyle değiştir**, **Bluetooth'u yeniden başlat**, **Yeniden dene**, ...).
 - Kartların üstündeki **bildirimler** siz kapatana kadar görünür: Windows'ta başka bir Bluetooth bağdaştırıcısı etkin veya OPPO kulak içi kulaklıklar Hi-Res'i açtı (bkz. [OPPO Hi-Res](#oppo-hi-res)).
@@ -248,6 +249,7 @@ Bir kablo yüklüyse yeni bir cihazın mikrofonu bu kabloya verilir: öncelikle 
 | Tam değerleri ayarlama | Bir noktaya tıklayın ve grafiğin altındaki alanları kullanın |
 | Klavyeyle kullanma | Tab tuşuyla bir noktaya gidin. Ok tuşları noktayı taşır (Shift ile daha büyük adımlar), Page Up / Page Down Q'yu değiştirir, Delete noktayı siler |
 | Noktaları dosyaya kaydetme | **Dışarı aktar**: AutoEq'in ve diğer birçok ekolayzer uygulamasının da kullandığı Equalizer APO biçimi |
+| Noktaları dosyadan yükleme | **İçeri aktar**: noktaları bir Equalizer APO veya AutoEq parametrik EQ dosyasındaki (.txt) en fazla 16 filtreyle değiştirir. Ön kazancı BlueCaster kendisi ayarlar |
 
 - Değişiklikler, cihaz akış yaparken yeniden bağlanmadan uygulanır.
 - BlueCaster, yükseltmelerin sesi bozmasını önlemek için düzeyi eğrinin en yüksek yükseltmesi kadar düşürür. Bu nedenle bir bandı yükseltmek, o bandı daha yüksek yapmak yerine geri kalan sesi kısar.
@@ -348,7 +350,7 @@ BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek ve Qualcom
 | Sekme | Ayarlar |
 |:------|:--------|
 | Genel | Görünüm: Dil, tema (Sistem / Açık / Koyu)<br>Başlangıç: **Windows ile başlat** ve **Bildirim alanında başlat** (bkz. [Windows ile başlatma](#autostart)), **Bildirim alanına küçült** ve **Bildirim alanı penceresini açan yer** (bkz. [Bildirim alanı ve pencere](#tray))<br>Bildirimler: **Bir cihaz bağlandığında bildir** (varsayılan olarak açık); **Pil azaldığında bildir**: **%20 altında** (varsayılan), **%10 altında**, **%5 altında** veya **Hiçbir zaman**, her bağlantıda bir kez |
-| Kısayollar | **Bağlan veya bağlantıyı kes**, **Sonraki cihaza geç**, **Mikrofonu sessize al veya sesini aç** ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) için kısayollar. **Gürültü denetimi** altında gürültü denetimi olan kulaklıklarda her mod için bir kısayol bulunur. Bir kez basınca o mod açılır, yeniden basınca gürültü denetimi kapanır. Kısayol atamak için kısayolun düğmesini seçip tuşlara basın: Ctrl, Alt, Shift veya Win ile birlikte bir harf, rakam, F1–F24, Boşluk, ok tuşu, Insert, Delete, Home, End, Page Up veya Page Down. Kısayollar oyunlar dahil her uygulamada çalışır. Başka bir uygulama bir kısayolu zaten kullanıyorsa, bu durum o kısayolun satırında belirtilir. |
+| Kısayollar | **Bağlan veya bağlantıyı kes**, **Sonraki cihaza geç**, **Mikrofonu sessize al veya sesini aç** ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) için kısayollar. **Gürültü denetimi** altında gürültü denetimi olan kulaklıklarda her mod için bir kısayol, ayrıca **Sonraki mod** ve **Kapalı** bulunur. Bir modun kısayoluna bir kez basınca o mod açılır, yeniden basınca gürültü denetimi kapanır. **Sonraki mod**, kulaklığın desteklediği bir sonraki moda geçer. Bu kısayollar geliştirici modunda veya bağlı kulaklık gürültü denetimi sunduğunda görünür. Kısayol atamak için kısayolun düğmesini seçip tuşlara basın: Ctrl, Alt, Shift veya Win ile birlikte bir harf, rakam, F1–F24, Boşluk, ok tuşu, Insert, Delete, Home, End, Page Up, Page Down veya sayısal tuş takımında Enter dışındaki bir tuş. Sayısal tuş takımındaki rakamlar ve ondalık tuşu yalnızca Num Lock açıkken çalışır. Kısayollar oyunlar dahil her uygulamada çalışır. Başka bir uygulama bir kısayolu zaten kullanıyorsa, bu durum o kısayolun satırında belirtilir. |
 | Güncelleştirmeler | **Güncelleştirmeleri denetle**, **Başlangıçta güncelleştirmeleri denetle**, **Güncelleştirme denetimine ön sürümleri dahil et**, **Şimdi güncelleştir** (bkz. [Güncelleştirmeler](#updates)) |
 | Gelişmiş | **Geliştirici modu** (bkz. [Gelişmiş özellikler ve geliştirici modu](advanced#developer-mode)), **Ayarlar klasörünü aç**, **Kurulumu başlat**, **Yedekle**, **Geri yükle**, **Tüm ayarları sıfırla** |
 
@@ -605,6 +607,7 @@ Akış sırasında Giriş ekranındaki ve bildirim alanı penceresindeki **Ses d
 - Ses yalnızca bir kez, kulaklıkta kısılır.
 - Eşitlenen ses düzeyi yakalanan sesi de değiştiriyorsa ses düzeyi iki kez uygulanır. Bu durumda eşitlemeyi kapatın (bkz. [Sistem genelinde efekt uygulamaları](#effects-apps)).
 - Sessize alma eşitlenmez: Çıkış cihazını sessize almak bilgisayarı sessiz tutar ve kulaklığı sessize almaz.
+- Kulaklıkta ses düzeyini değiştirdiğinizde yeni düzeyi ekranda görmek için **Ses cihazında ses düzeyi değiştirildiğinde Windows ses düzeyi göstergesini göster** seçeneğini açın. BlueCaster, Windows'a ilgili ses tuşunu (sesi açma veya kısma) gönderir. Gösterge yalnızca eşitlenen cihaz Windows'un varsayılan çıkış cihazıysa görünür. Ses tuşlarına tepki veren diğer programlar da bu tuşları alır.
 
 ### Kulaklık düğmeleri {#headphone-buttons}
 

@@ -70,6 +70,9 @@ const HID_DIRECT_TIMEOUT_MS: u32 = 5000;
 /// than Just Works gives: Passkey Entry Failed, Authentication
 /// Requirements, Pairing Not Supported
 const SMP_NEEDS_MORE_THAN_JUST_WORKS: [u8; 3] = [0x01, 0x03, 0x05];
+/// SMP Pairing Failed reason Pairing Not Supported: a device that keeps a
+/// pairing of its own turns ours down with it (HomeBuddy speakers)
+const SMP_PAIRING_NOT_SUPPORTED: u8 = 0x05;
 /// The connection interval range of a connection attempt that asks for
 /// none (BTstack's: 10 to 30 ms, 1.25 ms units)
 const CONNECT_INTERVAL_MIN: u16 = 0x0008;
@@ -189,6 +192,9 @@ pub struct LeDevice {
     /// SM pairing in progress
     pub pairing: bool,
     pub pair_attempts: u32,
+    /// The SMP reason of the last pairing it turned down in this attempt
+    /// (0: none): a link it then closes is told as that refusal
+    pub pair_refused: u8,
     /// Security done, discovery started
     pub secured: bool,
     /// GATT cache + PACS + ASCS read
@@ -239,6 +245,7 @@ impl LeDevice {
             encrypted: false,
             pairing: false,
             pair_attempts: 0,
+            pair_refused: 0,
             secured: false,
             gatt_ready: false,
             services_kept: false,
@@ -418,6 +425,10 @@ pub(crate) struct ConnectOptions {
     /// (the caller looks for the device anew: a hearing aid may advertise
     /// with a new address after it)
     pub no_retry: bool,
+    /// Secured with the stored keys only: a pairing that starts ends the
+    /// attempt, and a key the device refuses or lacks is neither paired
+    /// anew nor deleted (a look at a classic device's LE side, issue #814)
+    pub keys_only: bool,
 }
 
 /// The gap_connect in progress
@@ -442,6 +453,12 @@ struct ConnectAttempt {
     retries: u8,
     /// No retry here ([`ConnectOptions::no_retry`])
     no_retry: bool,
+    /// No pairing ([`ConnectOptions::keys_only`])
+    keys_only: bool,
+    /// The link is up and being secured with the stored keys: a link that
+    /// goes down now ends it as [`super::api::LE_SECURING_CUT`], with the
+    /// HCI reason
+    securing: bool,
 }
 
 struct Timer {
@@ -1221,13 +1238,13 @@ impl<'a> LeCtx<'a> {
         done: LeDone,
         options: ConnectOptions,
     ) {
-        let ConnectOptions { open, bare, link, no_retry } = options;
+        let ConnectOptions { open, bare, link, no_retry, keys_only } = options;
         tracing::debug!("LE Audio: connect request {addr} (type {}) name “{name}”", addr.addr_type);
         // BTstack has one LE connect at a time: also not while a keyboard or
         // mouse found by its private address is being connected (seconds)
         if self.core.connect.is_some() || self.core.hid_direct.is_some() {
             tracing::debug!("LE Audio: connect refused, another attempt is in progress");
-            result.lock().unwrap_or_else(|e| e.into_inner()).error = "another LE connection is being set up".into();
+            result.lock().unwrap_or_else(|e| e.into_inner()).error = super::api::LE_CONNECT_BUSY.into();
             done(false);
             return;
         }
@@ -1259,6 +1276,7 @@ impl<'a> LeCtx<'a> {
         );
         if !in_progress {
             d.pair_attempts = 0;
+            d.pair_refused = 0;
             d.last_error = 0;
             if target != addr || d.addr != addr {
                 tracing::info!(
@@ -1280,6 +1298,8 @@ impl<'a> LeCtx<'a> {
             link,
             retries: 0,
             no_retry,
+            keys_only,
+            securing: false,
         });
         if in_progress {
             // Set up in progress: wait for it
@@ -1538,6 +1558,11 @@ impl<'a> LeCtx<'a> {
             self.discover(dev, handle, None);
             return;
         }
+        if (stored_keys || self.device(dev).is_some_and(|d| d.identity_known))
+            && let Some(c) = self.core.connect.as_mut().filter(|c| c.device == dev)
+        {
+            c.securing = true;
+        }
         tracing::debug!("LE Audio: requesting security on 0x{handle:04X}");
         self.hid_pairing_io(dev);
         self.stack.sm_request_pairing(handle);
@@ -1794,6 +1819,12 @@ impl<'a> LeCtx<'a> {
         Ok(())
     }
 
+    /// The connection being set up to `dev` may not pair
+    /// ([`ConnectOptions::keys_only`])
+    fn keys_only(&self, dev: LeDeviceId) -> bool {
+        self.core.connect.as_ref().is_some_and(|c| c.device == dev && c.keys_only)
+    }
+
     fn fail_connect(&mut self, dev: LeDeviceId, why: String) {
         if self.device(dev).is_some_and(|d| d.services_kept && !d.ready) {
             self.forget_kept_services(dev, "the setup with them failed");
@@ -1858,6 +1889,9 @@ impl<'a> LeCtx<'a> {
         let con = d.acl;
         tracing::debug!("LE Audio: device {} secured, GATT discovery on 0x{con:04X}", id.0);
         let hid = d.hid;
+        if let Some(c) = self.core.connect.as_mut().filter(|c| c.device == id) {
+            c.securing = false;
+        }
         self.each_module_for(id, |m, ctx| m.on_encrypted(ctx, id));
         // Kept services, when the device's Database Hash says they are
         // still its services (crate::le::gatt_cache); not of a keyboard or
@@ -2089,6 +2123,7 @@ impl<'a> LeCtx<'a> {
 
     fn on_disconnected(&mut self, handle: u16, reason: u8) {
         if let Some(id) = self.device_by_handle(handle).map(|d| d.id) {
+            let refused = self.device(id).map_or(0, |d| d.pair_refused);
             self.core.gatt.detach(handle);
             self.core.server.on_disconnected(handle);
             self.core.sink_pacs_by_char.retain(|(c, _), _| *c != handle);
@@ -2114,7 +2149,15 @@ impl<'a> LeCtx<'a> {
             {
                 if c.error.is_empty() {
                     c.reason = reason;
-                    c.error = format!("the link went down during setup (0x{reason:02x})");
+                    // The reason the link went down, not SM's status for it
+                    c.error = if refused != 0 {
+                        // HomeBuddy speakers answer 0x05 and close the link
+                        // while they keep a pairing of their own
+                        format!("{} (reason 0x{refused:02x}, link 0x{reason:02x})", super::api::LE_PAIRING_REFUSED)
+                    } else {
+                        let what = if c.securing { super::api::LE_SECURING_CUT } else { super::api::LE_LINK_DOWN };
+                        format!("{what} (0x{reason:02x})")
+                    };
                 }
                 self.finish_connect(id, false);
             }
@@ -2200,6 +2243,11 @@ impl<'a> LeCtx<'a> {
         let Some(id) = self.device_by_handle(handle).map(|d| d.id) else { return };
         let addr = self.device(id).map(|d| d.shown()).unwrap_or_default();
         let hid = self.device(id).is_some_and(|d| d.hid);
+        if self.keys_only(id) && matches!(ty, SM_EVENT_JUST_WORKS_REQUEST | SM_EVENT_NUMERIC_COMPARISON_REQUEST) {
+            self.stack.sm_bonding_decline(handle);
+            self.fail_connect(id, super::api::LE_PAIRING_NOT_ASKED.into());
+            return;
+        }
         match ty {
             SM_EVENT_JUST_WORKS_REQUEST => {
                 tracing::info!("LE Audio: {addr}: pairing (Just Works)");
@@ -2235,6 +2283,10 @@ impl<'a> LeCtx<'a> {
                 if let Some(d) = self.device_mut(id) {
                     d.pairing = true;
                 }
+                // Ended before any key is given: no bond comes of it
+                if self.keys_only(id) {
+                    self.fail_connect(id, super::api::LE_PAIRING_NOT_ASKED.into());
+                }
             }
             SM_EVENT_PAIRING_COMPLETE => {
                 let Some(c) = events::sm_pairing_complete(p) else { return };
@@ -2265,10 +2317,13 @@ impl<'a> LeCtx<'a> {
                     // addresses is not recognized by its bond later
                     let identity = if d.identity_known { "identity key received" } else { "no identity key" };
                     tracing::info!("LE Audio: {addr} paired and bonded ({identity}, {bonds} bond(s) stored)");
+                    d.pair_refused = 0;
                     end_adding(self);
                     self.maybe_secured(id);
                 } else {
                     d.pair_attempts += 1;
+                    d.pair_refused = if c.reason == SMP_PAIRING_NOT_SUPPORTED { c.reason } else { 0 };
+                    let refused = d.pair_refused != 0;
                     if hid && SMP_NEEDS_MORE_THAN_JUST_WORKS.contains(&c.reason) {
                         // A wrong number typed, a device that wants a
                         // passkey while it is not being added (it lost its
@@ -2302,7 +2357,12 @@ impl<'a> LeCtx<'a> {
                             self.core.hid_blocked.push(a);
                         }
                         end_adding(self);
-                        self.fail_connect(id, format!("pairing failed (0x{:02x})", c.status));
+                        let error = if refused {
+                            format!("{} (reason 0x{:02x})", super::api::LE_PAIRING_REFUSED, c.reason)
+                        } else {
+                            format!("pairing failed (0x{:02x}, reason 0x{:02x})", c.status, c.reason)
+                        };
+                        self.fail_connect(id, error);
                     }
                 }
             }
@@ -2312,7 +2372,16 @@ impl<'a> LeCtx<'a> {
                 if status == ERROR_CODE_SUCCESS {
                     return;
                 }
-                match reencryption_failure(status) {
+                let failure = reencryption_failure(status);
+                if self.keys_only(id) && failure != ReencryptionFailure::Transient {
+                    // The stored bond stays as it is
+                    tracing::info!(
+                        "LE Audio: the device did not take the stored key (0x{status:02x}), not paired anew"
+                    );
+                    self.fail_connect(id, format!("{} (0x{status:02x})", super::api::LE_PAIRING_NOT_ASKED));
+                    return;
+                }
+                match failure {
                     ReencryptionFailure::KeyMissing => {
                         // The device lost its bond (reset or paired
                         // elsewhere): pair anew
@@ -2328,10 +2397,16 @@ impl<'a> LeCtx<'a> {
                             "LE Audio: the device refused the stored key (0x{status:02x}): pairing again, the stored bond stays until then"
                         );
                     }
-                    ReencryptionFailure::Transient => {
+                    ReencryptionFailure::Transient if status == ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION => {
                         // BTstack reports any disconnection during the
-                        // procedure as 0x13, its SM timeout as 0x08: no
-                        // word from the device on its key
+                        // procedure as 0x13: the Disconnection Complete
+                        // that follows ends the attempt with its reason
+                        tracing::info!("LE Audio: the link went down while the stored key secured it: bond kept");
+                        return;
+                    }
+                    ReencryptionFailure::Transient => {
+                        // Its SM timeout as 0x08: no word from the device on
+                        // its key
                         tracing::warn!(
                             "LE Audio: encryption with the stored key did not complete (0x{status:02x}): bond kept"
                         );

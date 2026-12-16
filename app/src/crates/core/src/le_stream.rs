@@ -2796,6 +2796,9 @@ fn connect_devices(
                     // another adapter, or reset): pairing again is the way
                     let key = if e.starts_with("encryption failed") {
                         "error.le_audio_pairing_lost"
+                    } else if e.starts_with(bt_host::LE_PAIRING_REFUSED) {
+                        // It keeps an old pairing: pairing mode, not "Pair again"
+                        "error.le_audio_pairing_refused"
                     } else {
                         "error.le_audio_connect"
                     };

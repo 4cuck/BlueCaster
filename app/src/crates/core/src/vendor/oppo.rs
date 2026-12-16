@@ -98,15 +98,12 @@ pub(super) struct Answer {
 }
 
 impl Answer {
-    /// From a whole message, its pieces joined
+    /// From a whole message, its pieces joined. The payload is the rest of
+    /// the message: some answers state a wrong payload length of their own,
+    /// the packet's length is the one to trust.
     fn parse(message: &[u8]) -> Option<Answer> {
-        let [low, high, sequence, length_low, length_high, payload @ ..] = message else { return None };
-        let length = usize::from(u16::from_le_bytes([*length_low, *length_high]));
-        Some(Answer {
-            command: u16::from_le_bytes([*low, *high]),
-            sequence: *sequence,
-            payload: payload.get(..length)?.to_vec(),
-        })
+        let [low, high, sequence, _, _, payload @ ..] = message else { return None };
+        Some(Answer { command: u16::from_le_bytes([*low, *high]), sequence: *sequence, payload: payload.to_vec() })
     }
 }
 
@@ -141,15 +138,17 @@ impl Packets {
         }
     }
 
-    /// The message a packet ends, if it ends one
+    /// The message a packet ends, if it ends one. The low two bits of its
+    /// first byte say which piece it is; some earbuds set flags above them.
     fn message(&mut self, body: &[u8]) -> Option<Vec<u8>> {
-        match body[0] {
-            0 => return Some(body[2..].to_vec()),
+        let piece = body[0] & 3;
+        match piece {
+            0 => return Some(body.get(2..)?.to_vec()),
             1 => self.pieces.clear(),
             _ => {}
         }
         self.pieces.extend_from_slice(body.get(3..)?);
-        (body[0] == 3).then(|| std::mem::take(&mut self.pieces))
+        (piece == 3).then(|| std::mem::take(&mut self.pieces))
     }
 }
 
@@ -176,6 +175,31 @@ pub(super) fn capability(caps: &[u8], n: usize) -> bool {
 pub(super) fn feature(features: &[u8], id: u8) -> Option<u8> {
     let [0, count, pairs @ ..] = features else { return None };
     pairs.as_chunks::<2>().0.iter().take(usize::from(*count)).find(|pair| pair[0] == id).map(|pair| pair[1])
+}
+
+/// Bestechnic's default ID plus HeyMelody is shared with realme.
+/// Only the product read on the same control link can confirm the X3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HiResTarget {
+    Known,
+    CheckEncoX3,
+}
+
+pub fn x3_candidate(records: &[bt_host::SdpRecord]) -> bool {
+    matches!(
+        bt_host::device_id(records),
+        Some(bt_host::DeviceId { source: bt_host::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 })
+    ) && records.iter().flat_map(|r| &r.classes).any(|c| c.eq_ignore_ascii_case(OWN_SERVICE))
+}
+
+fn product_id(answer: &[u8], target: HiResTarget) -> Option<u32> {
+    let [0, low, middle, high] = answer else { return None };
+    let id = u32::from_le_bytes([*low, *middle, *high, 0]);
+    if target == HiResTarget::CheckEncoX3 && id != 0x067410 {
+        tracing::info!("OPPO: product {id:06X} is not the Enco X3, leaving Hi-Res alone");
+        return None;
+    }
+    Some(id)
 }
 
 /// The earbuds as they report themselves
@@ -236,12 +260,9 @@ impl<'a> Link<'a> {
         Some(answer)
     }
 
-    fn state(&mut self) -> Option<State> {
+    fn state(&mut self, target: HiResTarget) -> Option<State> {
         let capabilities = self.read(CAPABILITIES_READ, &[]).filter(|c| c.first() == Some(&0))?;
-        let product = match self.read(PRODUCT_READ, &[])?.as_slice() {
-            [0, low, middle, high] => u32::from_le_bytes([*low, *middle, *high, 0]),
-            _ => return None,
-        };
+        let product = product_id(&self.read(PRODUCT_READ, &[])?, target)?;
         let features = self.read(FEATURES_READ, &FEATURES_ASKED)?;
         let codec = if capability(&capabilities, CAN_READ_CODEC) {
             self.read(CODEC_READ, &[]).filter(|c| c.first() == Some(&0)).and_then(|c| c.get(1).copied())
@@ -288,9 +309,9 @@ impl<'a> Link<'a> {
 /// from a phone: it is that mode and no more that BlueCaster was offered (issue
 /// #237). Spatial audio excludes Hi-Res and is the user's: then nothing is
 /// written.
-pub fn ask_for_hi_res(host: &BtHost, addr: [u8; 6]) -> Option<(u8, Taken)> {
+pub fn ask_for_hi_res(host: &BtHost, addr: [u8; 6], target: HiResTarget) -> Option<(u8, Taken)> {
     let mut link = Link::open(host, addr)?;
-    let state = link.state()?;
+    let state = link.state(target)?;
     let (true, Some(before)) = (capability(&state.capabilities, CAN_WRITE_FEATURES), state.hi_res) else {
         tracing::info!("OPPO: these earbuds report no Hi-Res mode");
         return None;
@@ -333,6 +354,25 @@ pub fn set_hi_res_off(host: &BtHost, addr: [u8; 6]) -> Option<Taken> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn verify_x3_before_writing() {
+        use HiResTarget::{CheckEncoX3, Known};
+        let mut record = bt_host::SdpRecord {
+            device_id: Some(bt_host::DeviceId { source: bt_host::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 }),
+            ..Default::default()
+        };
+        assert!(!x3_candidate(std::slice::from_ref(&record)));
+        record.classes.push(OWN_SERVICE.to_ascii_uppercase());
+        assert!(x3_candidate(std::slice::from_ref(&record)));
+        record.device_id.as_mut().unwrap().source = bt_host::ID_SOURCE_USB;
+        assert!(!x3_candidate(&[record]));
+        assert_eq!(product_id(&[0, 0x10, 0x74, 6], CheckEncoX3), Some(0x067410));
+        assert_eq!(product_id(&[0, 0x12, 0x4C, 6], CheckEncoX3), None); // realme Buds Air7 Pro
+        assert_eq!(product_id(&[1, 0x10, 0x74, 6], CheckEncoX3), None);
+        assert_eq!(product_id(&[0, 0x10, 0x74], CheckEncoX3), None);
+        assert_eq!(product_id(&[0, 0x10, 0xEC, 6], Known), Some(0x06EC10));
+    }
+
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
@@ -372,6 +412,27 @@ mod tests {
         let stream = [piece(1, &message[..4]), piece(2, &message[4..6]), piece(3, &message[6..])].concat();
         let got = Packets::default().feed(&stream);
         assert_eq!(got, [Answer { command: 0x8100, sequence: 7, payload: vec![0xA, 0xB, 0xC] }]);
+    }
+
+    #[test]
+    fn the_packet_length_counts_not_the_payload_length() {
+        // The payload length says 1 or 9 where the packet holds 3 bytes
+        for stated in [1, 9] {
+            let mut a = packet(CAPABILITIES_READ | ANSWER, 4, &[0, 0x80, 0x02]);
+            a[7] = stated;
+            let got = Packets::default().feed(&a);
+            assert_eq!(got, [Answer { command: 0x8100, sequence: 4, payload: vec![0, 0x80, 0x02] }]);
+        }
+    }
+
+    #[test]
+    fn flags_above_the_piece_bits_are_ignored() {
+        for flags in [0x04, 0x08] {
+            let mut a = packet(CAPABILITIES_READ | ANSWER, 5, &[0, 0x80]);
+            a[2] = flags;
+            let got = Packets::default().feed(&a);
+            assert_eq!(got, [Answer { command: 0x8100, sequence: 5, payload: vec![0, 0x80] }]);
+        }
     }
 
     #[test]

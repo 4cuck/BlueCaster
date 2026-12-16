@@ -78,6 +78,14 @@ En la pestaña **Transmisión**, en **Ajustes de códec**:
   - El atasco en sí no se acorta: no se envía nada hasta que la radio se recupera. Solo la recuperación posterior necesita menos datos.
   - En ambos casos, el audio que espera más que el límite de la cola de envío se descarta. Diagnóstico cuenta el audio en espera como tiempo de espera en la cola de envío.
 
+En **Códecs**, la configuración de AAC, LHDC V5, Opus y Opus (PipeWire) incluye **Tasa de bits del codificador (kbit/s)** en la pestaña **Desarrollador**:
+
+- El codificador usa esta tasa de bits en lugar de la de la calidad elegida. Deje el campo vacío para volver a usar la tasa de bits de la calidad.
+- LHDC V5 acepta cualquier tasa de bits de 64 a 1000 kbit/s, no solo los pasos que usa Android. Una tasa de bits entre dos pasos puede meter dos tramas en cada paquete en lugar de una, así que los auriculares reciben la mitad de paquetes.
+- Los límites del dispositivo y el tamaño del paquete multimedia se siguen aplicando. El registro muestra la tasa de bits en uso. Para LHDC V5, también muestra las tramas por paquete.
+- Al fijar una tasa de bits, se desactiva el ABR de LHDC V5.
+- Algunos auriculares se quedan en silencio con tasas de bits que Android nunca usa.
+
 Todos estos ajustes están desactivados de forma predeterminada y se aplican al iniciarse la siguiente transmisión. Mientras alguno está activado, un aviso lo indica. **Desactivar todo** los restablece.
 
 ### Fabricantes {#developer-vendors}
@@ -97,6 +105,8 @@ En la pestaña **Transmisión**, **Fabricantes** define si BlueCaster usa los pr
 - Technics, Edifier, Audio-Technica, UGREEN y Cambridge Audio: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. De Audio-Technica, solo algunos modelos lo admiten. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
 - Receptores FiiO (serie BTR): al elegir LDAC, aptX, aptX HD o AAC, si el receptor no ofrece ese códec, BlueCaster lo activa en el receptor. FiiO Control desactiva todos los códecs que no estén marcados. BlueCaster nunca desactiva un códec. Si el códec sigue sin aparecer, BlueCaster restaura la lista de códecs anterior. Solo se modifican los modelos que BlueCaster conoce. Todavía no se ha probado con receptores reales, así que solo funciona en el modo de desarrollador.
 - SoundPEATS, QCY y Moondrop: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. BlueCaster no puede reconocer estos auriculares por su fabricante, así que **Automático** nunca lo aplica. En su lugar, elija **Siempre** para ese fabricante. Así, BlueCaster solo modifica los auriculares que responden como los de ese fabricante y no toca los demás dispositivos. En los auriculares SoundPEATS no se cambia nada mientras la conexión multipunto está activada. Para QCY, LE Audio o los audífonos deben estar activados, porque BlueCaster encuentra los auriculares QCY mediante Bluetooth LE. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
+- SoundPEATS, EarFun, UGREEN, 1MORE y Moondrop: con **Automático**, BlueCaster puede reconocer estos auriculares por su forma de responder para el control de ruido. Si el control de ruido no aparece, elija **Siempre** para el fabricante y vuelva a conectar los auriculares.
+- Si elige **Siempre** para varios fabricantes, BlueCaster los prueba uno tras otro para el control de ruido, empezando por el fabricante que indican los propios auriculares.
 - Los cambios se aplican al iniciarse la siguiente transmisión. Mientras haya algún ajuste cambiado, un aviso lo indica, y **Desactivar todo** los restablece.
 - Estos ajustes no se usan mientras el modo de desarrollador está desactivado.
 

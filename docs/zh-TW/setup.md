@@ -232,7 +232,7 @@ Windows 透過這張介面卡配對的耳機，可以沿用原本的配對。
 | **自動**（預設） | 為已知的 Realtek 介面卡選擇晶片。其他介面卡不會上傳 Realtek 韌體 |
 | **非 Realtek** | 一律不上傳 Realtek 韌體 |
 | **RTL8761BU**、**RTL8822CU**、... | 適用於「自動」無法辨識的 Realtek 介面卡，例如 OEM 產品 |
-| **Custom** | 使用韌體資料夾中的 `custom_fw.bin` 與 `custom_config.bin` |
+| **Custom** | 上傳韌體資料夾中的 `custom_fw.bin` 與 `custom_config.bin`，取代晶片本身的檔案。僅適用於「自動」能辨識的 Realtek 介面卡 |
 
 {: .warning }
 請勿為非 Realtek 介面卡選擇 Realtek 晶片或 **Custom**，否則介面卡可能無法啟動。

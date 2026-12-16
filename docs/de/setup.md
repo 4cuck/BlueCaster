@@ -232,7 +232,7 @@ Die Liste **Bluetooth-Chip** auf der Seite **Adapter** legt fest, ob BlueCaster 
 | **Automatisch** (Standard) | Wählt den Chip für bekannte Realtek-Adapter. Andere Adapter erhalten keine Realtek-Firmware |
 | **Nicht Realtek** | Lädt nie Realtek-Firmware hoch |
 | **RTL8761BU**, **RTL8822CU**, ... | Für einen Realtek-Adapter, den Automatisch nicht erkennt, etwa ein OEM-Produkt |
-| **Custom** | Verwendet `custom_fw.bin` und `custom_config.bin` aus dem Firmware-Ordner |
+| **Custom** | Überträgt `custom_fw.bin` und `custom_config.bin` aus dem Firmware-Ordner statt der chipeigenen Dateien. Nur für Realtek-Adapter, die von Automatisch erkannt werden |
 
 {: .warning }
 Wählen Sie für einen Adapter ohne Realtek-Chip weder einen Realtek-Chip noch **Custom**. Der Adapter startet dann möglicherweise nicht.

@@ -78,6 +78,14 @@ Dans l'onglet **Flux**, sous **Réglages des codecs** :
   - Le blocage lui-même n'est pas raccourci : rien ne part avant que la radio reprenne. Seul le rattrapage qui suit demande moins de données.
   - L'audio qui attend plus longtemps que la limite de la file d'envoi est abandonné dans les deux cas. Diagnostic compte l'audio en attente dans l'attente de la file d'envoi.
 
+Dans **Codecs**, les réglages d'AAC, LHDC V5, Opus et Opus (PipeWire) comportent **Débit de l'encodeur (kbit/s)** dans l'onglet **Développeur** :
+
+- L'encodeur utilise ce débit au lieu de celui de la qualité choisie. Laissez le champ vide pour revenir au débit de la qualité.
+- LHDC V5 accepte n'importe quel débit de 64 à 1000 kbit/s, pas seulement les paliers qu'utilise Android. Un débit entre deux paliers peut faire tenir deux trames par paquet au lieu d'une : le casque reçoit alors deux fois moins de paquets.
+- Les limites de l'appareil et la taille des paquets média s'appliquent toujours. Le journal indique le débit utilisé. Pour LHDC V5, il indique aussi le nombre de trames par paquet.
+- Définir un débit désactive l'ABR de LHDC V5.
+- Certains casques deviennent muets à des débits qu'Android n'utilise jamais.
+
 Tous ces réglages sont désactivés par défaut et s'appliquent au démarrage du flux suivant. Tant que l'un d'eux est activé, un bandeau le signale. **Tout désactiver** les réinitialise.
 
 ### Fabricants {#developer-vendors}
@@ -97,6 +105,8 @@ Dans l'onglet **Flux**, **Fabricants** définit si BlueCaster utilise les protoc
 - Technics, Edifier, Audio-Technica, UGREEN et Cambridge Audio : quand vous choisissez LDAC, BlueCaster active le réglage LDAC du casque. Chez Audio-Technica, seuls certains modèles sont pris en charge. Ce réglage n'a pas encore été essayé avec un vrai casque, il ne fonctionne donc qu'en mode développeur.
 - Récepteurs FiiO (série BTR) : quand vous choisissez LDAC, aptX, aptX HD ou AAC et que le récepteur ne le propose pas, BlueCaster active ce codec dans le récepteur. FiiO Control désactive tous les codecs qui n'y sont pas cochés. BlueCaster ne désactive jamais de codec. Si le codec n'apparaît toujours pas, BlueCaster rétablit la liste de codecs précédente. Seuls les modèles connus de BlueCaster sont modifiés. Ce réglage n'a pas encore été essayé avec de vrais récepteurs, il ne fonctionne donc qu'en mode développeur.
 - SoundPEATS, QCY et Moondrop : quand vous choisissez LDAC, BlueCaster active le réglage LDAC des écouteurs. BlueCaster ne peut pas reconnaître ces écouteurs par leur fabricant, donc **Automatique** ne s'applique jamais. Choisissez plutôt **Toujours** pour ce fabricant. BlueCaster ne modifie alors que les écouteurs qui répondent comme ceux de ce fabricant, et ne touche pas aux autres appareils. Les écouteurs SoundPEATS ne sont pas modifiés tant que le multipoint est activé. Pour QCY, LE Audio ou les appareils auditifs doivent être activés, car BlueCaster trouve les écouteurs QCY en Bluetooth LE. Ce réglage n'a pas encore été essayé avec de vrais écouteurs, il ne fonctionne donc qu'en mode développeur.
+- SoundPEATS, EarFun, UGREEN, 1MORE et Moondrop : avec **Automatique**, BlueCaster peut reconnaître ces écouteurs à leur façon de répondre pour le contrôle du bruit. Si le contrôle du bruit n'apparaît pas, choisissez **Toujours** pour le fabricant, puis reconnectez les écouteurs.
+- Si vous choisissez **Toujours** pour plusieurs fabricants, BlueCaster les essaie l'un après l'autre pour le contrôle du bruit, en commençant par le fabricant indiqué par les écouteurs.
 - Les modifications s'appliquent au démarrage du flux suivant. Tant que l'un de ces réglages est modifié, un bandeau le signale, et **Tout désactiver** les réinitialise.
 - Ces réglages ne sont pas utilisés tant que le mode développeur est désactivé.
 

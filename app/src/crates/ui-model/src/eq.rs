@@ -288,6 +288,115 @@ pub fn eq_apo_text(bands: &[EqPoint]) -> String {
     lines.join("\r\n") + "\r\n"
 }
 
+/// What [`parse_apo_text`] read from a file
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ApoImport {
+    /// The points, in the file's order, held to the ranges the core plays
+    pub bands: Vec<EqPoint>,
+    /// Filters the editor has no point for: a type it lacks, another
+    /// channel's, or past the 16th
+    pub left_out: usize,
+    /// Filters taken, but not as written: a value beyond its range, or a
+    /// shelf of another slope
+    pub changed: usize,
+}
+
+/// Our type for Equalizer APO's filter name (AutoEq writes PK, LSC, HSC;
+/// Equalizer APO's own editor also LS/HS, LP/HP and their Q forms)
+fn band_type_of(apo: &str) -> Option<EqBandType> {
+    Some(match apo.to_ascii_uppercase().as_str() {
+        "PK" | "PEQ" | "MODAL" => EqBandType::Peaking,
+        "LS" | "LSC" => EqBandType::LowShelf,
+        "HS" | "HSC" => EqBandType::HighShelf,
+        "HP" | "HPQ" => EqBandType::HighPass,
+        "LP" | "LPQ" => EqBandType::LowPass,
+        _ => return None,
+    })
+}
+
+/// The number after `key` ("Fc 105 Hz" -> 105)
+fn value_after(words: &[&str], key: &str) -> Option<f64> {
+    let i = words.iter().position(|w| w.eq_ignore_ascii_case(key))?;
+    words.get(i + 1)?.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// An Equalizer APO / AutoEq parametric EQ (as [`eq_apo_text`] writes it)
+/// as points: the `Filter` lines that are ON, the first channel's only
+/// when the file has a section per channel. The preamp is left out: the
+/// core sets its own from the curve.
+pub fn parse_apo_text(text: &str) -> ApoImport {
+    let mut out = ApoImport::default();
+    // The channel the points are taken from (None: all, as at the start)
+    let mut first_channel: Option<String> = None;
+    let mut this_channel: Option<String> = None;
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((command, rest)) = line.split_once(':') else { continue };
+        let command = command.trim();
+        if command.eq_ignore_ascii_case("Channel") {
+            let names = rest.trim().to_ascii_uppercase();
+            this_channel = (names != "ALL").then_some(names);
+            if first_channel.is_none() {
+                first_channel = this_channel.clone();
+            }
+            continue;
+        }
+        // "Filter:", "Filter 1:", "Filter1:"
+        let Some(number) = command.get(..6).filter(|c| c.eq_ignore_ascii_case("filter")).map(|_| &command[6..]) else {
+            continue;
+        };
+        if !number.trim().chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        if !words.first().is_some_and(|w| w.eq_ignore_ascii_case("ON")) {
+            continue;
+        }
+        let Some(band_type) = words.get(1).and_then(|w| band_type_of(w)) else {
+            out.left_out += 1;
+            continue;
+        };
+        let Some(frequency) = value_after(&words, "Fc") else {
+            out.left_out += 1;
+            continue;
+        };
+        if this_channel.is_some() && this_channel != first_channel {
+            out.left_out += 1;
+            continue;
+        }
+        if out.bands.len() >= MAX_POINTS {
+            out.left_out += 1;
+            continue;
+        }
+        let gain = value_after(&words, "Gain").unwrap_or(0.0);
+        let shelf = !has_q(band_type);
+        // The pass filters without a Q are Butterworth ones, as ours at 0.71
+        let q = value_after(&words, "Q").unwrap_or(SHELF_Q);
+        let point = held_point(&EqPoint {
+            frequency: frequency as f32,
+            gain: if has_gain(band_type) { gain as f32 } else { 0.0 },
+            q: if shelf { 0.71 } else { q as f32 },
+            band_type,
+        });
+        // A shelf's slope between its type and Fc ("LSC 6 dB", "LS 6dB"):
+        // ours is 12 dB an octave, which is Q 1/√2
+        let slope: String = words[2..].iter().take_while(|w| !w.eq_ignore_ascii_case("Fc")).copied().collect();
+        let slope = slope.to_ascii_lowercase();
+        let other_slope = (!slope.is_empty()
+            && slope.strip_suffix("db").and_then(|s| s.parse::<f64>().ok()).is_none_or(|s| (s - 12.0).abs() > 0.5))
+            || (shelf && (q - SHELF_Q).abs() > 0.05);
+        // Held to a range; rounding to the editor's steps is no change
+        let held = (f64::from(point.frequency) - frequency).abs() > 0.5
+            || (has_gain(band_type) && (f64::from(point.gain) - gain).abs() > 0.051)
+            || (!shelf && (f64::from(point.q) - q).abs() > 0.0051);
+        if other_slope || held {
+            out.changed += 1;
+        }
+        out.bands.push(point);
+    }
+    out
+}
+
 const fn flat_peak(frequency: f32) -> EqPoint {
     EqPoint { frequency, gain: 0.0, q: 1.41, band_type: EqBandType::Peaking }
 }
@@ -439,6 +548,85 @@ mod tests {
             Some("Preamp: 0.0 dB")
         );
         assert_eq!(eq_apo_text(&[]), format!("Preamp: 0.0 dB{CRLF}"));
+    }
+
+    #[test]
+    fn reads_an_autoeq_parametric_eq_without_its_preamp() {
+        use EqBandType::*;
+        let text = "Preamp: -6.0 dB\r\n\
+                    Filter 1: ON LSC Fc 105 Hz Gain 0.6 dB Q 0.70\r\n\
+                    Filter 2: ON PK Fc 55 Hz Gain -2.0 dB Q 2.68\r\n\
+                    Filter 3: ON HSC Fc 10000 Hz Gain -3.4 dB Q 0.70\r\n";
+        assert_eq!(
+            parse_apo_text(text),
+            ApoImport {
+                bands: vec![
+                    p(105.0, 0.6, 0.71, LowShelf),
+                    p(55.0, -2.0, 2.68, Peaking),
+                    p(10000.0, -3.4, 0.71, HighShelf)
+                ],
+                left_out: 0,
+                changed: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn reads_back_what_export_writes() {
+        use EqBandType::*;
+        let bands = vec![
+            p(105.0, 4.5, 0.71, LowShelf),
+            p(250.0, -3.0, 1.4, Peaking),
+            p(1250.5, 2.0, 1.0, Peaking),
+            p(9000.0, -5.0, 0.71, HighShelf),
+            p(30.0, 0.0, 0.71, HighPass),
+            p(18000.0, 0.0, 0.9, LowPass),
+        ];
+        assert_eq!(parse_apo_text(&eq_apo_text(&bands)), ApoImport { bands, left_out: 0, changed: 0 });
+    }
+
+    #[test]
+    fn reads_equalizer_apos_other_forms() {
+        use EqBandType::*;
+        let text = "# a comment\n\
+                    Filter: ON PK Fc 1000 Hz Gain 3 dB Q 1\n\
+                    Filter2: ON HP Fc 30 Hz\n\
+                    Filter 3: OFF PK Fc 2000 Hz Gain 3 dB Q 1\n\
+                    filter 4: on lsc 12 dB Fc 80 Hz Gain 2 dB\n\
+                    GraphicEQ: 20 0; 1000 3\n";
+        let got = parse_apo_text(text);
+        assert_eq!(
+            got.bands,
+            [p(1000.0, 3.0, 1.0, Peaking), p(30.0, 0.0, 0.71, HighPass), p(80.0, 2.0, 0.71, LowShelf)]
+        );
+        assert_eq!((got.left_out, got.changed), (0, 0));
+    }
+
+    #[test]
+    fn says_what_it_left_out_or_changed() {
+        use EqBandType::*;
+        // A type with no point of ours, past the range, another slope
+        let text = "Filter 1: ON NO Fc 1000 Hz\n\
+                    Filter 2: ON PK Fc 1000 Hz Gain 15 dB Q 20\n\
+                    Filter 3: ON LS 6dB Fc 100 Hz Gain 3 dB\n\
+                    Filter 4: ON HSC Fc 8000 Hz Gain 3 dB Q 2.0\n";
+        let got = parse_apo_text(text);
+        assert_eq!(got.bands[0], p(1000.0, 12.0, 12.0, Peaking));
+        assert_eq!(got.bands.len(), 3);
+        assert_eq!((got.left_out, got.changed), (1, 3));
+        // Past the 16th point
+        let many: String = (1..=18).map(|i| format!("Filter {i}: ON PK Fc {} Hz Gain 1 dB Q 1\n", i * 100)).collect();
+        let got = parse_apo_text(&many);
+        assert_eq!((got.bands.len(), got.left_out), (MAX_POINTS, 2));
+        // A section per channel: the first channel's
+        let text = "Channel: L\nFilter 1: ON PK Fc 100 Hz Gain 1 dB Q 1\n\
+                    Channel: R\nFilter 1: ON PK Fc 200 Hz Gain 1 dB Q 1\n\
+                    Channel: all\nFilter 2: ON PK Fc 300 Hz Gain 1 dB Q 1\n";
+        let got = parse_apo_text(text);
+        assert_eq!(got.bands.iter().map(|b| b.frequency).collect::<Vec<_>>(), [100.0, 300.0]);
+        assert_eq!(got.left_out, 1);
+        // Nothing to take
+        assert_eq!(parse_apo_text("Preamp: -3 dB\nnot an EQ"), ApoImport::default());
     }
 
     #[test]
