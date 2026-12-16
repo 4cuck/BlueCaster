@@ -201,7 +201,7 @@ impl Render for ReceiverList {
                 .on_click(reconnect)
                 .into_any_element(),
                 None => ui::button(SharedString::from(format!("{id}-again-{ix}")), SharedString::default(), ButtonKind::Default)
-                    .icon(ui::icon(IconName::ArrowSync))
+                    .icon(ui::icon(IconName::ArrowSync).xsmall())
                     .small()
                     .w(px(SQUARE))
                     .h(px(SQUARE))
@@ -227,7 +227,7 @@ impl Render for ReceiverList {
                 SharedString::default(),
                 if allowed { ButtonKind::Strong } else { ButtonKind::Default },
             )
-            .icon(ui::icon(IconName::Play))
+            .icon(if narrow { ui::icon(IconName::Play).xsmall() } else { ui::icon(IconName::Play) })
             .when(narrow, |b| b.small().w(px(SQUARE)).h(px(SQUARE)))
             .accessibility_label(t("ui.dev.auracast_rx_control"))
             .tooltip(t(if allowed { "ui.dev.auracast_rx_control_on" } else { "ui.dev.auracast_rx_control_off" }))
@@ -251,7 +251,7 @@ impl Render for ReceiverList {
                 SharedString::default(),
                 if muted { ButtonKind::Strong } else { ButtonKind::Default },
             )
-            .icon(ui::icon(IconName::SpeakerMute))
+            .icon(if narrow { ui::icon(IconName::SpeakerMute).xsmall() } else { ui::icon(IconName::SpeakerMute) })
             .when(narrow, |b| b.small().w(px(SQUARE)).h(px(SQUARE)))
             .disabled(!live || r.status.is_none())
             .accessibility_label(t("ui.dev.auracast_rx_mute"))
