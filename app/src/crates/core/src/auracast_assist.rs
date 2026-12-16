@@ -608,6 +608,8 @@ struct Link {
     vcs: Option<(u16, u16)>,
     /// Notifications of its Volume State: its own buttons change it
     volume_watch: Option<mpsc::Receiver<Vec<u8>>>,
+    /// Its PACS Sink Audio Locations, when it tells them
+    locations: Option<u32>,
 }
 
 /// The receiver's own volume read through `vcs` (shown with its state)
@@ -782,7 +784,16 @@ fn connect(
         Some((of(le_audio::vcp_scale::UUID_VOLUME_STATE)?, of(le_audio::vcp_scale::UUID_VOLUME_CONTROL_POINT)?))
     });
     let volume_watch = vcs.and_then(|(state, _)| host.le_watch(id, state).ok());
-    let link = Link { id, cp, watches, kept, vcs, volume_watch };
+    // Where it plays: an earbud of a set takes only its side's BIS
+    let locations = services
+        .iter()
+        .filter(|s| s.uuid16 == le_audio::defs::UUID_SERVICE_PACS)
+        .flat_map(|s| &s.chars)
+        .find(|c| c.uuid16 == le_audio::defs::UUID_CHR_SINK_AUDIO_LOCATIONS)
+        .and_then(|c| host.le_read(id, c.value_handle).ok())
+        .and_then(|v| <[u8; 4]>::try_from(v.get(..4)?).ok())
+        .map(u32::from_le_bytes);
+    let link = Link { id, cp, watches, kept, vcs, volume_watch, locations };
     link.show_changes(who, out);
     out(&format!("Assistant {who}: ready"));
     set_phase(i, Phase::Ready, "");
@@ -927,6 +938,56 @@ pub fn apply_control(allowed: &[String]) {
     bt_host::set_silenced_receivers(silenced);
 }
 
+/// The Audio Location bit of an output named as the API names it (FL,
+/// RR, ...); 0: none (mono, subwoofer)
+fn location_bit(name: &str) -> u32 {
+    match channel_source(name) {
+        Some(ChannelSource::Left) => 0x01,
+        Some(ChannelSource::Right) => 0x02,
+        Some(ChannelSource::Center) => 0x04,
+        Some(ChannelSource::RearLeft) => 0x10,
+        Some(ChannelSource::RearRight) => 0x20,
+        _ => 0,
+    }
+}
+
+/// The BIS (and their outputs) of `job` at the receiver's own locations:
+/// an earbud of JBL Tour Pro 3 (FR) asked for BIS 1 (FL) and 2 (FR) took
+/// BIS 1, the first allowed, not its side's. Unchanged when it tells no
+/// location, none of the job's outputs is at one of them, or all are.
+fn narrow_to(job: &Job, locations: Option<u32>) -> Option<Job> {
+    let loc = locations.filter(|&l| l != 0)?;
+    if job.channels.len() != job.bis.len() {
+        return None;
+    }
+    let keep: Vec<usize> = (0..job.bis.len()).filter(|&k| location_bit(&job.channels[k]) & loc != 0).collect();
+    if keep.is_empty() || keep.len() == job.bis.len() {
+        return None;
+    }
+    Some(Job {
+        bis: keep.iter().map(|&k| job.bis[k]).collect(),
+        channels: keep.iter().map(|&k| job.channels[k].clone()).collect(),
+        ..job.clone()
+    })
+}
+
+/// [`narrow_to`], told and shown with the receiver
+fn own_side(i: At, job: &Job, locations: Option<u32>, out: &dyn Fn(&str)) -> Job {
+    let Some(own) = narrow_to(job, locations) else { return job.clone() };
+    out(&format!(
+        "Assistant {}: its locations 0x{:08X}: BIS {:?} of {:?} only",
+        job.address,
+        locations.unwrap_or(0),
+        own.bis,
+        job.bis
+    ));
+    update(i, |r| {
+        r.asked = own.bis.clone();
+        r.channels = own.channels.clone();
+    });
+    own
+}
+
 /// A set's other members as receivers of their own, with the same BIS and
 /// settings: each earbud of JBL Tour Pro 3 is a receiver with its own BASS
 /// and takes its side's BIS by its location; told only one of them, the
@@ -1007,17 +1068,22 @@ fn assist(
 ) {
     let who = job.address.as_str();
     let first = connect(host, i, who, stopped, turn, out, None);
-    let mut plan = first.as_ref().map(|_| source_of(host, job, stopped));
+    let mut own = first.as_ref().map(|l| own_side(i, job, l.locations, out));
+    let mut plan = own.as_ref().map(|j| source_of(host, j, stopped));
     start.wait();
     let mut link = match first {
         Some(l) => l,
         None => {
             // Not reached with the others: joins while the broadcast runs
             let Some(l) = connect_later(host, i, job, stopped, turn, out) else { return };
-            plan = Some(source_of(host, job, stopped));
+            let j = own_side(i, job, l.locations, out);
+            plan = Some(source_of(host, &j, stopped));
+            own = Some(j);
             l
         }
     };
+    let own = own.unwrap_or_else(|| job.clone());
+    let job = &own;
     let (g, source) = match plan {
         Some(Ok(p)) if !stopped() => p,
         other => {
@@ -1435,6 +1501,17 @@ mod tests {
         // Both earbuds chosen: neither twice
         let both = with_set_members(vec![job("24:C4:06:41:21:6F", false), job("24:C4:06:44:32:EF", false)], group_of);
         assert_eq!(both.len(), 2);
+    }
+
+    #[test]
+    fn an_earbud_is_asked_only_its_side() {
+        let j = job("24:C4:06:44:32:EF", false);
+        let right = narrow_to(&j, Some(0x2)).unwrap();
+        assert_eq!((right.bis, right.channels), (vec![2], vec!["FR".to_string()]));
+        // A stereo receiver, one at no output's location, one telling none: as asked
+        assert_eq!(narrow_to(&j, Some(0x3)), None);
+        assert_eq!(narrow_to(&j, Some(0x30)), None);
+        assert_eq!(narrow_to(&j, None), None);
     }
 
     #[test]
