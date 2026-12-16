@@ -1002,6 +1002,10 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             _ => Some(Duration::ZERO),
         });
         let ids = connect_devices(&host, &devices, &others, skip, &req.device_name, &stopped)?;
+        if how == SetUp::First {
+            // Paired just now over LE, with a classic key: listed with both sides
+            inner.add_classic_side(req.device, &req.device_name);
+        }
         tracing::debug!("le stream: connected {ids:?} in {} ms, starting the stream", t.elapsed().as_millis());
         let t = Instant::now();
         let mut asked = ask(mic_live.get() && !mic_refused.get());

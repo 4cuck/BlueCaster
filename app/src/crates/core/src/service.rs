@@ -595,8 +595,9 @@ pub enum ServiceEvent {
     /// or a second passed while it is on ([`Service::pc_link_status`])
     PcLink,
     /// A classic device's LE Audio side was found and saved with it, and the
-    /// device set to connect over classic first ([`Inner::add_le_side`]):
-    /// the settings and the device list changed
+    /// device set to connect over classic first ([`Inner::add_le_side`]), or
+    /// an LE Audio device's classic side ([`Inner::add_classic_side`]): the
+    /// settings and the device list changed
     LeSideAdded,
 }
 
@@ -2185,6 +2186,45 @@ impl Inner {
         match crate::devices::save_le(dir, addr, &name) {
             Ok(()) => tracing::info!("LE Audio check: its LE Audio side saved with it, classic first"),
             Err(e) => tracing::warn!("LE Audio check: saving its LE Audio side: {e}"),
+        }
+        self.send_event(ServiceEvent::LeSideAdded);
+    }
+
+    /// Saves the classic side of the LE Audio device `addr` when its LE
+    /// pairing gave a classic link key (cross-transport key derivation) and
+    /// none is saved: listed with both sides at once, its classic codecs on
+    /// the Codecs screen (Xiaomi Buds 5, paired over LE only). Before, that
+    /// side was saved only when LE Audio was turned off. The device keeps
+    /// connecting over LE Audio first, unless its first mode was chosen.
+    pub fn add_classic_side(&self, addr: [u8; 6], name: &str) {
+        let dir = &self.opts.config_dir;
+        let address = bt_host::addr_str(&addr);
+        if crate::devices::load(dir).iter().any(|d| d.address.eq_ignore_ascii_case(&address)) {
+            return;
+        }
+        let keys = bt_host::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(dir));
+        if !keys.entries().iter().any(|e| e.addr == addr) {
+            return;
+        }
+        {
+            let _tx = self.settings_tx.enter();
+            let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            let modes = s.device_modes.entry(address.to_uppercase()).or_default();
+            if modes.default.is_empty() {
+                modes.default = crate::settings::LE_MODE_LE.to_string();
+                if let Err(e) = s.save(dir) {
+                    tracing::warn!("cannot save the settings: {e}");
+                }
+            }
+        }
+        match crate::devices::save(dir, &address, name) {
+            Ok(()) => tracing::info!(
+                "LE Audio: its classic side saved with it (link key from the LE pairing), LE Audio first"
+            ),
+            Err(e) => {
+                tracing::warn!("LE Audio: saving its classic side: {e}");
+                return;
+            }
         }
         self.send_event(ServiceEvent::LeSideAdded);
     }
