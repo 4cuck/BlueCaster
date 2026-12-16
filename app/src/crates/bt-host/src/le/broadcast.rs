@@ -716,6 +716,25 @@ pub fn set_silenced_receivers(addrs: Vec<[u8; 6]>) {
     *SILENCED.lock().unwrap_or_else(|e| e.into_inner()) = addrs;
 }
 
+/// The last Media Control Point opcode each receiver sent while a
+/// broadcast was on air, carried out or not
+static COMMANDS: std::sync::Mutex<Vec<([u8; 6], u8)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn note_command(addr: [u8; 6], op: u8) {
+    if !broadcast_on_air() {
+        return;
+    }
+    let mut c = COMMANDS.lock().unwrap_or_else(|e| e.into_inner());
+    c.retain(|(a, _)| *a != addr);
+    c.push((addr, op));
+}
+
+/// The last Media Control Point opcode `addr` sent while the broadcast is
+/// on air (JBL Tour Pro 3 pauses the player so and keeps its BIS)
+pub fn receiver_command(addr: &[u8; 6]) -> Option<u8> {
+    COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(a, _)| a == addr).map(|(_, op)| *op)
+}
+
 /// A media command from `addr` is ignored now ([`set_silenced_receivers`])
 pub fn receiver_silenced(addr: &[u8; 6]) -> bool {
     ON_AIR.load(std::sync::atomic::Ordering::Acquire)
@@ -728,6 +747,7 @@ pub fn broadcast_on_air() -> bool {
 }
 
 pub(crate) fn set_on_air(on: bool) {
+    COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     ON_AIR.store(on, std::sync::atomic::Ordering::Release);
 }
 

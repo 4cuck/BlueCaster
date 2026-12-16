@@ -831,6 +831,12 @@ impl BtHost {
 
     /// The broadcasts of the running Auracast broadcast once its BIGs are up
     /// (name, SID, Broadcast_ID, BIS); empty otherwise
+    /// Play (0x01) or Pause (0x02) on the PC's player, as a receiver's
+    /// Media Control Point write would ([`super::modules::mcp::player_command`])
+    pub fn le_player_command(&self, op: u8) -> bool {
+        self.le_run(RUN_TIMEOUT, move |ctx| super::modules::mcp::player_command(ctx, op)).unwrap_or(false)
+    }
+
     pub fn le_broadcast_groups(&self) -> Vec<le_audio::broadcast::BroadcastGroup> {
         self.le_run(RUN_TIMEOUT, |ctx| ctx.broadcast_groups()).unwrap_or_default()
     }

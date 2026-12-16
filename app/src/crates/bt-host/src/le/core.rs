@@ -636,6 +636,13 @@ impl<'a> LeCtx<'a> {
         [Some(addr), identity].into_iter().flatten().find(super::broadcast::receiver_silenced)
     }
 
+    /// The device on `con`: the identity its address resolves to, else
+    /// its address
+    pub(crate) fn peer_identity(&self, con: u16) -> Option<[u8; 6]> {
+        let addr = self.device_by_handle(con)?.addr.addr;
+        Some(self.resolved_identity(&addr).map_or(addr, |a| a.addr))
+    }
+
     /// The "media keys" setting (MCP refuses commands while it is off, as
     /// AVRCP buttons are ignored then)
     pub fn media_keys(&self) -> bool {

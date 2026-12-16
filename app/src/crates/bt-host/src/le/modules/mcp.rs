@@ -385,6 +385,12 @@ impl LeModule for McpModule {
         if write.handle == 0 {
             return Err(ATT_ERROR_WRITE_NOT_PERMITTED);
         }
+        // What a receiver of the broadcast asked: its row shows its pause
+        if write.handle == self.h.cp
+            && let (Some(&op), Some(addr)) = (write.value.first(), ctx.peer_identity(write.con))
+        {
+            super::super::broadcast::note_command(addr, op);
+        }
         // A receiver of the broadcast not let to control the player
         if let Some(addr) = ctx.silenced_peer(write.con) {
             if write.handle == self.h.cp
@@ -407,6 +413,22 @@ impl LeModule for McpModule {
             Err(ATT_ERROR_WRITE_NOT_PERMITTED)
         }
     }
+}
+
+/// BTstack thread: Play or Pause on the player for a receiver that left
+/// the broadcast's BIS by itself or came back (Xiaomi Buds 5's button
+/// sends no command); as a control point write would, the media keys
+/// setting heeded. False: no MCP server, or the keys off.
+pub(crate) fn player_command(ctx: &mut LeCtx<'_>, op: u8) -> bool {
+    let keys = ctx.media_keys();
+    let Some(m) = ctx.module_mut::<McpModule>() else { return false };
+    if !keys && !m.dry_run {
+        tracing::info!("MCP: {} for an Auracast receiver ignored (media keys off)", opcode_name(op));
+        return false;
+    }
+    tracing::info!("MCP: {} for an Auracast receiver that left the BIS or came back", opcode_name(op));
+    m.backend.command(op, 0, Box::new(|_| {}));
+    true
 }
 
 pub fn create(setup: &mut LeModuleSetup) -> LeModuleEntry {

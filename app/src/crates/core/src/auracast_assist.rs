@@ -686,6 +686,27 @@ fn paused_by_itself(s: &bass::ReceiveState, address: &str) -> bool {
         && bt_host::parse_addr(address).is_some_and(|a| !bt_host::receiver_silenced(&a))
 }
 
+/// A receiver that plays on but paused the player itself (JBL Tour Pro 3
+/// keeps its BIS and sends PAUSE): "paused on it" beside its state, until
+/// it sends PLAY
+fn set_paused_by_command(i: At, address: &str) {
+    const PAUSED: &str = "paused on it";
+    // Only one let to control the player paused it
+    let paused = bt_host::parse_addr(address).is_some_and(|a| {
+        !bt_host::receiver_silenced(&a) && bt_host::receiver_command(&a) == Some(le_audio::mcp_model::OP_PAUSE)
+    });
+    update(i, |r| {
+        if r.phase != Phase::Playing {
+            return;
+        }
+        if paused && r.detail.is_empty() {
+            r.detail = PAUSED.into();
+        } else if !paused && r.detail == PAUSED {
+            r.detail.clear();
+        }
+    });
+}
+
 /// All its BIS left (none, not "failed to synchronize") with the PA kept
 fn left_its_bis(s: &bass::ReceiveState) -> bool {
     s.pa_sync == PA_SYNCHRONIZED && !s.subgroups.is_empty() && s.subgroups.iter().all(|g| g.bis_sync == 0)
@@ -1314,12 +1335,18 @@ fn assist(
                     if resyncs > 0 || paused {
                         out(&format!("Assistant {who}: it plays again"));
                     }
+                    // Back from its own pause: the player goes on
+                    if paused {
+                        host.le_player_command(le_audio::mcp_model::OP_PLAY);
+                    }
                     paused = false;
                     played = true;
                     (lost_since, resyncs, last_resync) = (None, 0, None);
                 } else if played && paused_by_itself(&s, &job.address) {
                     if !paused {
                         out(&format!("Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"));
+                        // It sends no command (Xiaomi Buds 5): the player pauses
+                        host.le_player_command(le_audio::mcp_model::OP_PAUSE);
                     }
                     paused = true;
                     (lost_since, resyncs, last_resync) = (None, 0, None);
@@ -1350,6 +1377,8 @@ fn assist(
                 }
             }
         }
+        // Its PAUSE / PLAY to the player come between its states
+        set_paused_by_command(i, &job.address);
         let wait = if all_asked { LEAVE_AFTER } else { LEAVE_AFTER_OTHER_BIS };
         if job.leave && !left && playing_since.is_some_and(|t| t.elapsed() >= wait) {
             out(&format!("Assistant {who}: it plays; closing the link (the receiver keeps the broadcast)"));
