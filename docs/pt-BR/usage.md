@@ -249,6 +249,7 @@ O **Equalizador** ajusta o som enviado a um dispositivo com até 16 pontos. O eq
 | Definir valores exatos | Clique em um ponto e use os campos abaixo do gráfico |
 | Usar o teclado | Vá até um ponto com Tab. As teclas de seta movem o ponto (Shift: passos maiores), Page Up / Page Down mudam o Q e Delete remove o ponto |
 | Salvar os pontos em um arquivo | **Exportar**: formato do Equalizer APO, que o AutoEq e muitos outros aplicativos de equalização também usam |
+| Carregar pontos de um arquivo | **Importar**: substitui os pontos por um equalizador paramétrico do Equalizer APO ou do AutoEq (.txt), com até 16 filtros. O BlueCaster ajusta a pré-amplificação automaticamente |
 
 - As alterações são aplicadas enquanto o dispositivo transmite, sem reconectar.
 - Para evitar que os reforços saturem, o BlueCaster abaixa o nível de acordo com o maior reforço da curva. Por isso, aumentar uma banda deixa o restante mais baixo, em vez de deixar essa banda mais alta.
