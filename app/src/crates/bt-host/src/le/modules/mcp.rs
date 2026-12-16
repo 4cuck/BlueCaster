@@ -281,6 +281,10 @@ fn send(server: &mut GattServer, handle: u16, value: &[u8], text: bool) {
 fn publish(ctx: &mut LeCtx<'_>) {
     let Some(m) = ctx.module_mut::<McpModule>() else { return };
     let notes = m.publish_values(now_ms());
+    // Playing again (from the PC, say): no receiver's pause stands
+    if m.last.state == le_audio::mcp_model::STATE_PLAYING {
+        super::super::broadcast::player_playing();
+    }
     if !notes.is_empty() {
         tracing::debug!("MCP: publishing {:04X?}", notes.iter().map(|(h, _, _)| *h).collect::<Vec<_>>());
     }
@@ -385,12 +389,6 @@ impl LeModule for McpModule {
         if write.handle == 0 {
             return Err(ATT_ERROR_WRITE_NOT_PERMITTED);
         }
-        // What a receiver of the broadcast asked: its row shows its pause
-        if write.handle == self.h.cp
-            && let (Some(&op), Some(addr)) = (write.value.first(), ctx.peer_identity(write.con))
-        {
-            super::super::broadcast::note_command(addr, op);
-        }
         // A receiver of the broadcast not let to control the player
         if let Some(addr) = ctx.silenced_peer(write.con) {
             if write.handle == self.h.cp
@@ -404,6 +402,13 @@ impl LeModule for McpModule {
             } else {
                 Err(ATT_ERROR_WRITE_NOT_PERMITTED)
             };
+        }
+        // What a receiver of the broadcast asked: its row shows its pause
+        if write.handle == self.h.cp
+            && ctx.media_keys()
+            && let (Some(&op), Some(addr)) = (write.value.first(), ctx.peer_identity(write.con))
+        {
+            super::super::broadcast::note_command(addr, op);
         }
         if write.handle == self.h.cp {
             self.on_control_point(write.con, write.value, ctx.media_keys())
@@ -419,7 +424,7 @@ impl LeModule for McpModule {
 /// the broadcast's BIS by itself or came back (Xiaomi Buds 5's button
 /// sends no command); as a control point write would, the media keys
 /// setting heeded. False: no MCP server, or the keys off.
-pub(crate) fn player_command(ctx: &mut LeCtx<'_>, op: u8) -> bool {
+pub(crate) fn player_command(ctx: &mut LeCtx<'_>, from: [u8; 6], op: u8) -> bool {
     let keys = ctx.media_keys();
     let Some(m) = ctx.module_mut::<McpModule>() else { return false };
     if !keys && !m.dry_run {
@@ -428,6 +433,7 @@ pub(crate) fn player_command(ctx: &mut LeCtx<'_>, op: u8) -> bool {
     }
     tracing::info!("MCP: {} for an Auracast receiver that left the BIS or came back", opcode_name(op));
     m.backend.command(op, 0, Box::new(|_| {}));
+    super::super::broadcast::note_command(from, op);
     true
 }
 

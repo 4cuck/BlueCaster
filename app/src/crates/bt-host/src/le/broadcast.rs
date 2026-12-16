@@ -716,23 +716,32 @@ pub fn set_silenced_receivers(addrs: Vec<[u8; 6]>) {
     *SILENCED.lock().unwrap_or_else(|e| e.into_inner()) = addrs;
 }
 
-/// The last Media Control Point opcode each receiver sent while a
-/// broadcast was on air, carried out or not
-static COMMANDS: std::sync::Mutex<Vec<([u8; 6], u8)>> = std::sync::Mutex::new(Vec::new());
+/// The last Play / Pause carried out on the player while a broadcast is on
+/// air, and the device it came from
+static LAST_COMMAND: std::sync::Mutex<Option<([u8; 6], u8, std::time::Instant)>> = std::sync::Mutex::new(None);
 
+/// A Media Control Point opcode carried out for `addr` (its write, or for a
+/// receiver that left its BIS); Play and Pause kept
 pub(crate) fn note_command(addr: [u8; 6], op: u8) {
-    if !broadcast_on_air() {
-        return;
+    if broadcast_on_air() && matches!(op, 0x01 | 0x02) {
+        *LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner()) = Some((addr, op, std::time::Instant::now()));
     }
-    let mut c = COMMANDS.lock().unwrap_or_else(|e| e.into_inner());
-    c.retain(|(a, _)| *a != addr);
-    c.push((addr, op));
 }
 
-/// The last Media Control Point opcode `addr` sent while the broadcast is
-/// on air (JBL Tour Pro 3 pauses the player so and keeps its BIS)
-pub fn receiver_command(addr: &[u8; 6]) -> Option<u8> {
-    COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(a, _)| a == addr).map(|(_, op)| *op)
+/// The player plays: a receiver's Pause noted before is over (one just
+/// sent: the player may tell its state of before for a moment)
+pub(crate) fn player_playing() {
+    let mut last = LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|(_, op, at)| op == 0x02 && at.elapsed() >= std::time::Duration::from_secs(2)) {
+        *last = None;
+    }
+}
+
+/// The last Play (0x01) / Pause (0x02) on the player while the broadcast
+/// is on air, and the device it came from: a receiver's row shows that it
+/// paused the player (JBL Tour Pro 3 does it so and keeps its BIS)
+pub fn last_player_command() -> Option<([u8; 6], u8)> {
+    LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner()).map(|(a, op, _)| (a, op))
 }
 
 /// A media command from `addr` is ignored now ([`set_silenced_receivers`])
@@ -747,7 +756,7 @@ pub fn broadcast_on_air() -> bool {
 }
 
 pub(crate) fn set_on_air(on: bool) {
-    COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner()) = None;
     ON_AIR.store(on, std::sync::atomic::Ordering::Release);
 }
 

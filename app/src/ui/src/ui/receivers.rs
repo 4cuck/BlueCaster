@@ -199,7 +199,14 @@ impl Render for ReceiverList {
             };
             // Its buttons and ear detection reach the player, or not
             let allowed = self.allowed.iter().any(|a| a.eq_ignore_ascii_case(&r.address));
-            let address = r.address.clone();
+            // An earbud's choice is its set's: both earbuds or neither
+            let head = set_of(r).unwrap_or_else(|| r.address.clone());
+            let set: Vec<String> = self
+                .rows
+                .iter()
+                .filter(|x| x.address.eq_ignore_ascii_case(&head) || set_of(x).is_some_and(|s| s.eq_ignore_ascii_case(&head)))
+                .map(|x| x.address.to_ascii_uppercase())
+                .collect();
             let control = ui::button(
                 SharedString::from(format!("{id}-control-{ix}")),
                 SharedString::default(),
@@ -209,14 +216,13 @@ impl Render for ReceiverList {
             .accessibility_label(t("ui.dev.auracast_rx_control"))
             .tooltip(t(if allowed { "ui.dev.auracast_rx_control_on" } else { "ui.dev.auracast_rx_control_off" }))
             .on_click(move |_, _, cx| {
-                let address = address.clone();
+                let set = set.clone();
                 app::save_settings(
                     move |s| {
                         let list = &mut s.dev_debug.auracast_control_receivers;
-                        if list.iter().any(|a| a.eq_ignore_ascii_case(&address)) {
-                            list.retain(|a| !a.eq_ignore_ascii_case(&address));
-                        } else {
-                            list.push(address.to_ascii_uppercase());
+                        list.retain(|a| !set.iter().any(|m| m.eq_ignore_ascii_case(a)));
+                        if !allowed {
+                            list.extend(set.iter().cloned());
                         }
                     },
                     cx,

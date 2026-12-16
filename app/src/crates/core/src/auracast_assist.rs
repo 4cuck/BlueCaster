@@ -691,10 +691,11 @@ fn paused_by_itself(s: &bass::ReceiveState, address: &str) -> bool {
 /// it sends PLAY
 fn set_paused_by_command(i: At, address: &str) {
     const PAUSED: &str = "paused on it";
-    // Only one let to control the player paused it
-    let paused = bt_host::parse_addr(address).is_some_and(|a| {
-        !bt_host::receiver_silenced(&a) && bt_host::receiver_command(&a) == Some(le_audio::mcp_model::OP_PAUSE)
-    });
+    // The player's last Play / Pause came from it or another earbud of
+    // its set, and was Pause
+    let set = set_addresses(i, address);
+    let paused = bt_host::last_player_command()
+        .is_some_and(|(from, op)| op == le_audio::mcp_model::OP_PAUSE && set.contains(&from));
     update(i, |r| {
         if r.phase != Phase::Playing {
             return;
@@ -705,6 +706,24 @@ fn set_paused_by_command(i: At, address: &str) {
             r.detail.clear();
         }
     });
+}
+
+/// The receiver at `i` and the other earbuds of its set
+/// ([`Job::set_of`]), as addresses
+fn set_addresses(i: At, address: &str) -> Vec<[u8; 6]> {
+    let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<[u8; 6]> = bt_host::parse_addr(address).into_iter().collect();
+    if list.0 != i.run {
+        return out;
+    }
+    let head = list.1.get(i.index).and_then(|r| r.set_of.clone()).unwrap_or_else(|| address.to_string());
+    for r in &list.1 {
+        let member = r.address.eq_ignore_ascii_case(&head) || r.set_of.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&head));
+        if member && let Some(a) = bt_host::parse_addr(&r.address) && !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    out
 }
 
 /// All its BIS left (none, not "failed to synchronize") with the PA kept
@@ -1336,8 +1355,8 @@ fn assist(
                         out(&format!("Assistant {who}: it plays again"));
                     }
                     // Back from its own pause: the player goes on
-                    if paused {
-                        host.le_player_command(le_audio::mcp_model::OP_PLAY);
+                    if paused && let Some(a) = bt_host::parse_addr(&job.address) {
+                        host.le_player_command(a, le_audio::mcp_model::OP_PLAY);
                     }
                     paused = false;
                     played = true;
@@ -1346,7 +1365,9 @@ fn assist(
                     if !paused {
                         out(&format!("Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"));
                         // It sends no command (Xiaomi Buds 5): the player pauses
-                        host.le_player_command(le_audio::mcp_model::OP_PAUSE);
+                        if let Some(a) = bt_host::parse_addr(&job.address) {
+                            host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
+                        }
                     }
                     paused = true;
                     (lost_since, resyncs, last_resync) = (None, 0, None);
@@ -1493,9 +1514,10 @@ fn assist(
                     modify(&source.bis_sync);
                 }
                 Resync::ReAdd => {
-                    if let Err(e) = host.le_write(id, cp, bass::remove_source(sid)) {
-                        out(&format!("Assistant {who}: Remove Source refused (0x{e:02X})"));
-                    }
+                    // PA off first: a receiver synchronized to it keeps the
+                    // source on a bare Remove (Xiaomi Buds 5 then held two
+                    // sources of the broadcast and played neither)
+                    take_off(host, id, cp, sid, source.bis_sync.len(), who, out);
                     std::thread::sleep(Duration::from_millis(500));
                     if let Err(e) = host.le_write(id, cp, bass::add_source(&source)) {
                         out(&format!("Assistant {who}: Add Source refused (0x{e:02X})"));
