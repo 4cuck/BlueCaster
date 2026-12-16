@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use base64::Engine as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -74,6 +75,14 @@ const NARROW: Widths = Widths { outputs: 84., percent: 36., again: None };
 
 /// The side of the flyout's small square buttons
 const SQUARE: f32 = 26.;
+
+/// A square button with its icon alone (no label: no side padding, the
+/// icon fits); `on`: highlighted; `narrow`: the flyout's small one
+fn square(id: String, glyph: IconName, on: bool, narrow: bool) -> Button {
+    let b = Button::new(SharedString::from(id));
+    let b = if on { b.primary() } else { b };
+    if narrow { b.icon(ui::icon(glyph).xsmall()).with_size(px(SQUARE)) } else { b.icon(ui::icon(glyph)) }
+}
 
 /// The receivers' list (see the module)
 pub struct ReceiverList {
@@ -200,11 +209,7 @@ impl Render for ReceiverList {
                 .tooltip(t("ui.dev.auracast_rx_again_hint"))
                 .on_click(reconnect)
                 .into_any_element(),
-                None => ui::button(SharedString::from(format!("{id}-again-{ix}")), SharedString::default(), ButtonKind::Default)
-                    .icon(ui::icon(IconName::ArrowSync).xsmall())
-                    .small()
-                    .w(px(SQUARE))
-                    .h(px(SQUARE))
+                None => square(format!("{id}-again-{ix}"), IconName::ArrowSync, false, true)
                     .disabled(!live || busy)
                     .accessibility_label(t("ui.dev.auracast_rx_again"))
                     .tooltip(t("ui.dev.auracast_rx_again_hint"))
@@ -222,13 +227,7 @@ impl Render for ReceiverList {
                 .map(|x| x.address.to_ascii_uppercase())
                 .collect();
             let mute_set = set.clone();
-            let control = ui::button(
-                SharedString::from(format!("{id}-control-{ix}")),
-                SharedString::default(),
-                if allowed { ButtonKind::Strong } else { ButtonKind::Default },
-            )
-            .icon(if narrow { ui::icon(IconName::Play).xsmall() } else { ui::icon(IconName::Play) })
-            .when(narrow, |b| b.small().w(px(SQUARE)).h(px(SQUARE)))
+            let control = square(format!("{id}-control-{ix}"), IconName::Play, allowed, narrow)
             .accessibility_label(t("ui.dev.auracast_rx_control"))
             .tooltip(t(if allowed { "ui.dev.auracast_rx_control_on" } else { "ui.dev.auracast_rx_control_off" }))
             .on_click(move |_, _, cx| {
@@ -246,13 +245,7 @@ impl Render for ReceiverList {
             });
             // Off its BIS or back on: its own mute button does the same
             let muted = r.status.as_ref().is_some_and(|s| s.muted);
-            let mute = ui::button(
-                SharedString::from(format!("{id}-mute-{ix}")),
-                SharedString::default(),
-                if muted { ButtonKind::Strong } else { ButtonKind::Default },
-            )
-            .icon(if narrow { ui::icon(IconName::SpeakerMute).xsmall() } else { ui::icon(IconName::SpeakerMute) })
-            .when(narrow, |b| b.small().w(px(SQUARE)).h(px(SQUARE)))
+            let mute = square(format!("{id}-mute-{ix}"), IconName::SpeakerMute, muted, narrow)
             .disabled(!live || r.status.is_none())
             .accessibility_label(t("ui.dev.auracast_rx_mute"))
             .tooltip(t(if muted { "ui.dev.auracast_rx_mute_on" } else { "ui.dev.auracast_rx_mute_off" }))
