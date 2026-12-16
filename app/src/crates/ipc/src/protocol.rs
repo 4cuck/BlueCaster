@@ -1463,6 +1463,10 @@ pub struct AuracastReceiverStatus {
     /// Its battery level (%), when it has a Battery Service
     #[serde(default)]
     pub battery: Option<u8>,
+    /// Another earbud of the set of the receiver at this address (listed
+    /// right before it), told with it: shown under its name
+    #[serde(default)]
+    pub set_of: Option<String>,
 }
 
 /// auracast.receivers

@@ -35,4 +35,9 @@ detail: string,
 /**
  * Its battery level (%), when it has a Battery Service
  */
-battery: number | null, };
+battery: number | null, 
+/**
+ * Another earbud of the set of the receiver at this address (listed
+ * right before it), told with it: shown under its name
+ */
+set_of: string | null, };

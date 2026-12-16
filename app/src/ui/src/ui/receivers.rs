@@ -19,12 +19,12 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    App, AppContext as _, AsyncApp, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Task, WeakEntity, Window, div, px,
 };
 use ipc::{AuracastReceiverStatus, Method};
 use ui_model::i18n::t;
-use ui_model::view::auracast::{channel_label, receiver_status_text};
+use ui_model::view::auracast::{channel_label, receiver_status_line, receiver_status_text};
 
 use crate::app::{self, NoticeKind};
 use crate::theme::{self, ActivePalette as _};
@@ -132,12 +132,27 @@ impl Render for ReceiverList {
         let p = *cx.palette();
         let w = if self.narrow { NARROW } else { WIDE };
         let (id, live) = (self.id.clone(), self.live);
+        // The earbuds of a set (one receiver each) under the set's name
+        let set_of = |r: &RxRow| r.status.as_ref().and_then(|s| s.set_of.clone());
+        let in_set: Vec<bool> = (0..self.rows.len())
+            .map(|ix| {
+                set_of(&self.rows[ix]).is_some()
+                    || self.rows.get(ix + 1).and_then(set_of).is_some_and(|a| a == self.rows[ix].address)
+            })
+            .collect();
         let rows = self.rows.iter().enumerate().map(|(ix, r)| {
+            let member = in_set[ix];
+            let heads = member && set_of(r).is_none();
             let phase = r.status.as_ref().map_or("", |s| s.phase.as_str());
             let bad = matches!(phase, "failed" | "not_found" | "no_bass" | "refused");
             // Not while it is being reached already
             let busy = matches!(phase, "waiting" | "looking" | "connecting");
             let text = match &r.status {
+                // Its side, then its state
+                Some(s) if member => {
+                    let side: Vec<String> = s.channels.iter().map(|c| channel_label(c)).collect();
+                    format!("{}: {}", side.join(", "), receiver_status_line(s))
+                }
                 Some(s) => receiver_status_text(s),
                 None => {
                     let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
@@ -208,11 +223,23 @@ impl Render for ReceiverList {
                 );
             });
             let volume = self.volumes.get(&r.address).cloned();
+            let head = heads.then(|| {
+                let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
+                div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(who)
+            });
             div()
                 .flex()
                 .flex_col()
                 .gap(theme::S1)
-                .child(div().min_w_0().truncate().when(bad, |d| d.text_color(p.bad_text)).child(text))
+                .children(head)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(member, |d| d.pl(theme::S3))
+                        .when(bad, |d| d.text_color(p.bad_text))
+                        .child(text),
+                )
                 .child(
                     div()
                         .flex()

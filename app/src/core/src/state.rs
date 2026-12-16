@@ -2261,6 +2261,7 @@ fn auracast_receivers(
                 bis: r.bis,
                 detail: r.detail,
                 battery: r.battery,
+                set_of: r.set_of,
             })
             .collect(),
     }

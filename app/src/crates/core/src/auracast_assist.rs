@@ -79,6 +79,9 @@ pub struct Job {
     /// the broadcast runs; off: ignored (an earbud put in its case paused
     /// the music for every receiver)
     pub control: bool,
+    /// Another earbud of the set of the receiver at this address, told
+    /// with it ([`with_set_members`])
+    pub set_of: Option<String>,
 }
 
 /// With [`Job::leave`]: how long a receiver plays all the BIS it was asked
@@ -235,6 +238,7 @@ pub fn job_for(
         leave: false,
         check: false,
         control: false,
+        set_of: None,
         channels: channels.iter().map(|c| c.trim().to_ascii_uppercase()).collect(),
         volume: None,
         config: None,
@@ -306,6 +310,8 @@ pub struct Receiver {
     /// Its battery level (%), read once connected when it has a Battery
     /// Service
     pub battery: Option<u8>,
+    /// [`Job::set_of`]
+    pub set_of: Option<String>,
 }
 
 /// The receivers of the last [`Assistants::start`], and its number: the
@@ -512,6 +518,7 @@ impl Assistants {
                     bis: Vec::new(),
                     detail: String::new(),
                     battery: None,
+                    set_of: j.set_of.clone(),
                 })
                 .collect();
             *VOLUMES.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -995,14 +1002,16 @@ fn own_side(i: At, job: &Job, locations: Option<u32>, out: &dyn Fn(&str)) -> Job
 /// trip to the case). `group_of`: the members of the set an address
 /// belongs to, with it.
 pub fn with_set_members(jobs: Vec<Job>, group_of: impl Fn(&str) -> Option<Vec<String>>) -> Vec<Job> {
-    let mut all = jobs.clone();
+    let mut all: Vec<Job> = Vec::with_capacity(jobs.len());
     for j in &jobs {
+        all.push(j.clone());
         for m in group_of(&j.address).unwrap_or_default() {
             let m = m.trim().to_ascii_uppercase();
-            if all.iter().any(|x| x.address == m) {
+            if all.iter().chain(&jobs).any(|x| x.address == m) {
                 continue;
             }
-            all.push(Job { address: m, volume: None, ..j.clone() });
+            // Right after it: shown under its name
+            all.push(Job { address: m, volume: None, set_of: Some(j.address.clone()), ..j.clone() });
         }
     }
     all
@@ -1484,6 +1493,7 @@ mod tests {
             leave: false,
             check: true,
             control,
+            set_of: None,
         }
     }
 
@@ -1493,11 +1503,13 @@ mod tests {
         let group_of = |a: &str| set.iter().any(|m| m.eq_ignore_ascii_case(a)).then(|| set.to_vec());
         let jobs = with_set_members(vec![job("24:C4:06:41:21:6F", false), job("11:22:33:44:55:66", true)], group_of);
         let addresses: Vec<&str> = jobs.iter().map(|j| j.address.as_str()).collect();
-        assert_eq!(addresses, ["24:C4:06:41:21:6F", "11:22:33:44:55:66", "24:C4:06:44:32:EF"]);
+        // The twin right after the earbud chosen
+        assert_eq!(addresses, ["24:C4:06:41:21:6F", "24:C4:06:44:32:EF", "11:22:33:44:55:66"]);
         // The twin: same BIS and settings, its own volume unknown
-        assert_eq!(jobs[2].bis, [1, 2]);
-        assert!(jobs[2].check && !jobs[2].control);
-        assert_eq!(jobs[2].volume, None);
+        assert_eq!(jobs[1].bis, [1, 2]);
+        assert!(jobs[1].check && !jobs[1].control);
+        assert_eq!(jobs[1].volume, None);
+        assert_eq!(jobs[1].set_of.as_deref(), Some("24:C4:06:41:21:6F"));
         // Both earbuds chosen: neither twice
         let both = with_set_members(vec![job("24:C4:06:41:21:6F", false), job("24:C4:06:44:32:EF", false)], group_of);
         assert_eq!(both.len(), 2);
