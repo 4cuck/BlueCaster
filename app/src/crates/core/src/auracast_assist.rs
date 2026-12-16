@@ -1355,7 +1355,11 @@ fn assist(
                         out(&format!("Assistant {who}: it plays again"));
                     }
                     // Back from its own pause: the player goes on
-                    if paused && let Some(a) = bt_host::parse_addr(&job.address) {
+                    // Not when its control was taken away meanwhile
+                    if paused
+                        && let Some(a) = bt_host::parse_addr(&job.address)
+                        && !bt_host::receiver_silenced(&a)
+                    {
                         host.le_player_command(a, le_audio::mcp_model::OP_PLAY);
                     }
                     paused = false;
@@ -1381,7 +1385,15 @@ fn assist(
                 }
                 all_asked = plays_all_asked(&job.bis, &bis);
                 set_bis(i, bis);
-                set_phase(i, phase, if paused && phase == Phase::Synced { "paused on it" } else { detail });
+                // Left its BIS by itself: paused (let to control the player)
+                // or muted on it (told again)
+                let detail = match () {
+                    _ if phase != Phase::Synced => detail,
+                    _ if paused => "paused on it",
+                    _ if played && left_its_bis(&s) => "muted on it",
+                    _ => detail,
+                };
+                set_phase(i, phase, detail);
                 if s.big_encryption == 1 && !code_sent {
                     match &job.code {
                         Some(code) => {
