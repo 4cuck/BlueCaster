@@ -6,7 +6,9 @@
 //! they advertise LE Audio now, or list it in their GATT services (the look
 //! every classic device with LE keys gets, [`crate::le_gatt_check`]).
 //! Earbuds that show none get game mode back as it was. Once per earbuds:
-//! the record keeps that they were asked.
+//! the record keeps that they were asked. Earbuds whose LE Audio side was
+//! saved get game mode on again on a later classic connection when it went
+//! off ([`keep_game_on`]).
 //!
 //! The protocol as vivo-tws documents it (ex1side, MIT,
 //! THIRD_PARTY_LICENSES.md). A packet is `FF | version | flags | length |
@@ -303,6 +305,31 @@ pub fn look_for_le_audio(
         None => tracing::info!("vivo: no LE Audio, game mode stays on as it was"),
     }
     Some(Looked { found, link_closed, set_back, checked })
+}
+
+/// Turns game mode on in the connected earbuds when it is off: earbuds whose
+/// LE Audio side was found with game mode on lose it with game mode off
+/// (issue #947: their LE Audio side failed until BlueCaster was installed
+/// again). Whether they ended the link for it. None: no channel to them, or
+/// no game mode reported.
+pub fn keep_game_on(host: &BtHost, addr: [u8; 6]) -> Option<bool> {
+    let mut link = Link::open(host, addr)?;
+    match link.read_game() {
+        Read::Value(1) => {
+            tracing::info!("vivo: game mode is on, for their LE Audio side");
+            Some(false)
+        }
+        Read::Value(_) => {
+            tracing::info!("vivo: game mode is off, turning it on for their LE Audio side");
+            link.write_game(1);
+            Some(link.channel.closed())
+        }
+        Read::NoAnswer => {
+            tracing::info!("vivo: these earbuds report no game mode");
+            None
+        }
+        Read::Closed => None,
+    }
 }
 
 /// Sets game mode off in the connected earbuds: whether they ended the link

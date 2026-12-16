@@ -2148,6 +2148,19 @@ impl Inner {
         crate::devices::load_le(&self.opts.config_dir).iter().any(|d| d.address.eq_ignore_ascii_case(addr))
     }
 
+    /// The device has an LE Audio side saved, and its LE Audio is not turned
+    /// off (Settings::device_modes)
+    pub fn le_side_used(&self, addr: &str) -> bool {
+        let on = self
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .device_modes
+            .get(&addr.to_uppercase())
+            .is_none_or(|m| m.side_on(true));
+        on && self.le_side_saved(addr)
+    }
+
     /// Saves the LE Audio side of the classic device `addr` (the same
     /// address, under its classic name), found by a look at its services
     /// (issue #814). The device connects over classic first, as before,
