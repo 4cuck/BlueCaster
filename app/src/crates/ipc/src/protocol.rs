@@ -1430,6 +1430,11 @@ pub struct AuracastReceiverCandidate {
     /// It has BASS (a connection found it), not (found none), or None:
     /// not known yet (never connected)
     pub bass: Option<bool>,
+    /// Its own volume (0-100 %) kept for its broadcasts
+    /// (auracast.set_receiver_volume, or as it was last read from it);
+    /// absent: none kept
+    #[serde(default)]
+    pub volume: Option<u8>,
 }
 
 /// A receiver of the broadcast running (or of the last one) and what it
@@ -1440,6 +1445,14 @@ pub struct AuracastReceiverStatus {
     pub name: String,
     /// The BIS asked for (1-based, in its broadcast)
     pub asked: Vec<u8>,
+    /// The outputs it plays ("FL", "FR", "RL", "RR", "C", "M", as
+    /// stream.start_broadcast's receivers name them)
+    #[serde(default)]
+    pub channels: Vec<String>,
+    /// Its own volume (0-100 %, its Volume Control Service) as last read
+    /// or set; absent: not known
+    #[serde(default)]
+    pub volume: Option<u8>,
     /// "waiting", "looking", "connecting", "ready", "added", "synced",
     /// "playing", "done", "not_found", "no_bass" or "failed"
     pub phase: String,
@@ -2004,6 +2017,15 @@ pub struct DevDebug {
     pub le_rtn_p_to_c: Option<u8>,
     /// LE Audio CIG: interleaved packing
     pub le_interleaved: bool,
+    /// Auracast BIG: interleaved BIS packing (the BIS take turns instead
+    /// of one after the other)
+    pub auracast_big_interleaved: bool,
+    /// Auracast: a BIG that sends slowly while LE links are up beside it
+    /// is not set up again
+    pub auracast_keep_big_with_links: bool,
+    /// Auracast assistant: receivers not reached, not playing or with a
+    /// closed link are looked at again while the broadcast runs
+    pub auracast_check_receivers: bool,
     /// LE Audio jitter buffer: frames over the prefill base at the
     /// start (0..=7); None: the default (3)
     #[ts(optional = nullable)]
@@ -3662,6 +3684,28 @@ pub enum Method {
         #[serde(default)]
         source_name: Option<String>,
     },
+    /// -> bool: the assistant of the receiver at `address` (one of the
+    /// running broadcast's receivers) reaches it again now, without a stop:
+    /// looked for if it was not reached, connected to if its link was
+    /// closed, told the source again if it does not play; false: it is not
+    /// one of them (auracast.receivers shows what it does next)
+    #[serde(rename = "auracast.reconnect_receiver")]
+    AuracastReconnectReceiver { address: String },
+    /// -> bool: the own volume (0-100 %, VCP) of the receiver at `address`:
+    /// kept for it and set each time it is connected for a broadcast; while
+    /// one runs it is set now (its link connected again for it if it was
+    /// closed). false: it is not a receiver of the running broadcast (the
+    /// volume is still kept for its next one)
+    #[serde(rename = "auracast.set_receiver_volume")]
+    AuracastSetReceiverVolume { address: String, volume: u8 },
+    /// -> bool: the running broadcast plays `pcm` (mono 16-bit samples,
+    /// little-endian, base64; `rate` Hz, at most 10 s) once on the output
+    /// `channel` ("FL", "RR", as a receiver's channels) in place of its
+    /// audio: the receiver of that output says it; false: no broadcast
+    /// streams, or it has no such output. Error stream.bad_receiver for
+    /// another channel.
+    #[serde(rename = "auracast.announce")]
+    AuracastAnnounce { channel: String, rate: u32, pcm: String },
     /// -> bool: the running broadcast takes another quality and latency in
     /// place (`quality`, `rear_quality`, `latency` as for
     /// stream.start_broadcast): its advertising stays, its BIGs are set up

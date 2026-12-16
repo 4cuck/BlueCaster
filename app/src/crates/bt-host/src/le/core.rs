@@ -70,6 +70,9 @@ const HID_DIRECT_TIMEOUT_MS: u32 = 5000;
 /// than Just Works gives: Passkey Entry Failed, Authentication
 /// Requirements, Pairing Not Supported
 const SMP_NEEDS_MORE_THAN_JUST_WORKS: [u8; 3] = [0x01, 0x03, 0x05];
+/// SMP Pairing Failed reason Pairing Not Supported: a device that keeps a
+/// pairing of its own turns ours down with it (HomeBuddy speakers)
+const SMP_PAIRING_NOT_SUPPORTED: u8 = 0x05;
 /// The connection interval range of a connection attempt that asks for
 /// none (BTstack's: 10 to 30 ms, 1.25 ms units)
 const CONNECT_INTERVAL_MIN: u16 = 0x0008;
@@ -189,6 +192,9 @@ pub struct LeDevice {
     /// SM pairing in progress
     pub pairing: bool,
     pub pair_attempts: u32,
+    /// The SMP reason of the last pairing it turned down in this attempt
+    /// (0: none): a link it then closes is told as that refusal
+    pub pair_refused: u8,
     /// Security done, discovery started
     pub secured: bool,
     /// GATT cache + PACS + ASCS read
@@ -239,6 +245,7 @@ impl LeDevice {
             encrypted: false,
             pairing: false,
             pair_attempts: 0,
+            pair_refused: 0,
             secured: false,
             gatt_ready: false,
             services_kept: false,
@@ -1269,6 +1276,7 @@ impl<'a> LeCtx<'a> {
         );
         if !in_progress {
             d.pair_attempts = 0;
+            d.pair_refused = 0;
             d.last_error = 0;
             if target != addr || d.addr != addr {
                 tracing::info!(
@@ -2115,6 +2123,7 @@ impl<'a> LeCtx<'a> {
 
     fn on_disconnected(&mut self, handle: u16, reason: u8) {
         if let Some(id) = self.device_by_handle(handle).map(|d| d.id) {
+            let refused = self.device(id).map_or(0, |d| d.pair_refused);
             self.core.gatt.detach(handle);
             self.core.server.on_disconnected(handle);
             self.core.sink_pacs_by_char.retain(|(c, _), _| *c != handle);
@@ -2141,8 +2150,14 @@ impl<'a> LeCtx<'a> {
                 if c.error.is_empty() {
                     c.reason = reason;
                     // The reason the link went down, not SM's status for it
-                    let what = if c.securing { super::api::LE_SECURING_CUT } else { super::api::LE_LINK_DOWN };
-                    c.error = format!("{what} (0x{reason:02x})");
+                    c.error = if refused != 0 {
+                        // HomeBuddy speakers answer 0x05 and close the link
+                        // while they keep a pairing of their own
+                        format!("{} (reason 0x{refused:02x}, link 0x{reason:02x})", super::api::LE_PAIRING_REFUSED)
+                    } else {
+                        let what = if c.securing { super::api::LE_SECURING_CUT } else { super::api::LE_LINK_DOWN };
+                        format!("{what} (0x{reason:02x})")
+                    };
                 }
                 self.finish_connect(id, false);
             }
@@ -2302,10 +2317,13 @@ impl<'a> LeCtx<'a> {
                     // addresses is not recognized by its bond later
                     let identity = if d.identity_known { "identity key received" } else { "no identity key" };
                     tracing::info!("LE Audio: {addr} paired and bonded ({identity}, {bonds} bond(s) stored)");
+                    d.pair_refused = 0;
                     end_adding(self);
                     self.maybe_secured(id);
                 } else {
                     d.pair_attempts += 1;
+                    d.pair_refused = if c.reason == SMP_PAIRING_NOT_SUPPORTED { c.reason } else { 0 };
+                    let refused = d.pair_refused != 0;
                     if hid && SMP_NEEDS_MORE_THAN_JUST_WORKS.contains(&c.reason) {
                         // A wrong number typed, a device that wants a
                         // passkey while it is not being added (it lost its
@@ -2339,7 +2357,12 @@ impl<'a> LeCtx<'a> {
                             self.core.hid_blocked.push(a);
                         }
                         end_adding(self);
-                        self.fail_connect(id, format!("pairing failed (0x{:02x})", c.status));
+                        let error = if refused {
+                            format!("{} (reason 0x{:02x})", super::api::LE_PAIRING_REFUSED, c.reason)
+                        } else {
+                            format!("pairing failed (0x{:02x}, reason 0x{:02x})", c.status, c.reason)
+                        };
+                        self.fail_connect(id, error);
                     }
                 }
             }

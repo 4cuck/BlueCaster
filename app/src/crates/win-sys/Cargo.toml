@@ -20,6 +20,11 @@ windows-core = "0.62"
 version = "0.62"
 features = [
     "Devices_Radios",
+    # speech.rs: a receiver says its channel (Windows' voices)
+    "Media_Core",
+    "Media_SpeechSynthesis",
+    "Storage_Streams",
+    "Foundation",
     "Foundation_Collections",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

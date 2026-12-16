@@ -43,6 +43,10 @@ pub const LE_SECURING_CUT: &str = "the link went down while it was being secured
 /// [`BtHost::le_connect_with_keys`]: the device wanted a new pairing (or
 /// refused the stored key), which that connection does not do
 pub const LE_PAIRING_NOT_ASKED: &str = "the device wanted to pair, which was not asked for";
+/// [`BtHost::le_connect`]: the device turned the pairing down (and may
+/// have closed the link), with its SMP reason after it: it keeps a pairing
+/// of its own until it is put in pairing mode or reset
+pub const LE_PAIRING_REFUSED: &str = "the device refused pairing";
 /// [`BtHost::le_connect`]: BTstack sets up one LE connection at a time
 pub const LE_CONNECT_BUSY: &str = "another LE connection is being set up";
 /// [`BtHost::le_connect`]: the link went down before it was secured or

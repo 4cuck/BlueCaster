@@ -8,4 +8,10 @@ export type AuracastReceiverCandidate = { address: string, name: string,
  * It has BASS (a connection found it), not (found none), or None:
  * not known yet (never connected)
  */
-bass: boolean | null, };
+bass: boolean | null, 
+/**
+ * Its own volume (0-100 %) kept for its broadcasts
+ * (auracast.set_receiver_volume, or as it was last read from it);
+ * absent: none kept
+ */
+volume: number | null, };
