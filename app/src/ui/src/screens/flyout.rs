@@ -470,7 +470,10 @@ impl Render for Flyout {
                         .read(cx)
                         .snap()
                         .map(|s| {
-                            (s.settings.dev_debug.auracast_control_receivers.clone(), s.settings.dev_debug.auracast_set_volume_apart)
+                            (
+                                s.settings.dev_debug.auracast_control_receivers.clone(),
+                                s.settings.dev_debug.auracast_set_volume_apart,
+                            )
                         })
                         .unwrap_or_default();
                     self.rx_list.update(cx, |l, cx| {

@@ -175,7 +175,10 @@ pub use le::bap::{
     set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,
     set_game_presentation_delay, set_realign_off, set_send_lead,
 };
-pub use le::broadcast::{big_set_up_within, broadcast_on_air, last_player_command, receiver_silenced, set_big_interleaved, set_keep_big_with_links, set_silenced_receivers};
+pub use le::broadcast::{
+    big_set_up_within, broadcast_on_air, last_player_command, receiver_silenced, set_big_interleaved,
+    set_keep_big_with_links, set_silenced_receivers,
+};
 pub use le::core::LeLinkParams;
 pub use le::gatt_cache as le_gatt_cache;
 pub use le::gatt_client::{GattChar as LeGattChar, GattService as LeGattService};

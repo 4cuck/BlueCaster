@@ -758,8 +758,12 @@ fn set_addresses(i: At, address: &str) -> Vec<[u8; 6]> {
     }
     let head = list.1.get(i.index).and_then(|r| r.set_of.clone()).unwrap_or_else(|| address.to_string());
     for r in &list.1 {
-        let member = r.address.eq_ignore_ascii_case(&head) || r.set_of.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&head));
-        if member && let Some(a) = bt_host::parse_addr(&r.address) && !out.contains(&a) {
+        let member =
+            r.address.eq_ignore_ascii_case(&head) || r.set_of.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&head));
+        if member
+            && let Some(a) = bt_host::parse_addr(&r.address)
+            && !out.contains(&a)
+        {
             out.push(a);
         }
     }
@@ -856,10 +860,8 @@ fn connect(
         .map(|c| c.value_handle);
     // Read now, then as it tells it changes (when it does)
     let battery_watch = battery.and_then(|h| host.le_watch(id, h).ok());
-    if let Some(level) = battery
-        .and_then(|h| host.le_read(id, h).ok())
-        .and_then(|v| v.first().copied())
-        .filter(|l| *l <= 100)
+    if let Some(level) =
+        battery.and_then(|h| host.le_read(id, h).ok()).and_then(|v| v.first().copied()).filter(|l| *l <= 100)
     {
         let told = if battery_watch.is_some() { "" } else { " (not told as it changes)" };
         out(&format!("Assistant {who}: battery {level}%{told}"));
@@ -1327,7 +1329,10 @@ fn assist(
                     }
                     // Shown its own pause (Xiaomi Buds 5 without control):
                     // shown playing, it comes back to its BIS only on that
-                    if !m && let Some(a) = bt_host::parse_addr(&job.address) && host.le_resume_receiver(a) {
+                    if !m
+                        && let Some(a) = bt_host::parse_addr(&job.address)
+                        && host.le_resume_receiver(a)
+                    {
                         out(&format!("Assistant {who}: shown playing again (its own pause was kept to it)"));
                     }
                     // Its own pause is over once muted from here: no Play at its return
@@ -1335,7 +1340,10 @@ fn assist(
                     update(i, |r| r.muted = m);
                     (lost_since, resyncs, last_resync) = (None, 0, None);
                 }
-                _ => out(&format!("Assistant {who}: not connected with the source: {} not sent", if m { "mute" } else { "unmute" })),
+                _ => out(&format!(
+                    "Assistant {who}: not connected with the source: {} not sent",
+                    if m { "mute" } else { "unmute" }
+                )),
             }
         }
         if let Some(v) = take_volume(i) {
@@ -1450,14 +1458,18 @@ fn assist(
                         muted = true;
                         update(i, |r| r.muted = true);
                         if controls(&job.address) {
-                            out(&format!("Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"));
+                            out(&format!(
+                                "Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"
+                            ));
                             // It sends no command (Xiaomi Buds 5): the player pauses
                             if let Some(a) = bt_host::parse_addr(&job.address) {
                                 host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
                             }
                             paused = true;
                         } else {
-                            out(&format!("Assistant {who}: it left the BIS with the PA kept (muted on it): left as it is"));
+                            out(&format!(
+                                "Assistant {who}: it left the BIS with the PA kept (muted on it): left as it is"
+                            ));
                         }
                     }
                     (lost_since, resyncs, last_resync) = (None, 0, None);

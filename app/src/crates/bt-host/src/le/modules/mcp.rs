@@ -183,7 +183,10 @@ impl McpModule {
         let handle = self.h.state;
         self.poster.post(move |ctx| {
             let sent = ctx.gatt_server().notify(con, handle, &[state]);
-            tracing::info!("MCP: media state 0x{state:02X} shown to 0x{con:04x} alone{}", if sent { "" } else { " (not notified)" });
+            tracing::info!(
+                "MCP: media state 0x{state:02X} shown to 0x{con:04x} alone{}",
+                if sent { "" } else { " (not notified)" }
+            );
         });
     }
 
@@ -465,7 +468,11 @@ impl LeModule for McpModule {
                     self.show_own_state(write.con, state);
                     (self.reply_later)(write.con, op, RESULT_SUCCESS);
                 } else {
-                    tracing::info!("MCP: {} from {} ignored (Auracast receiver)", opcode_name(op), crate::addr_str(&addr));
+                    tracing::info!(
+                        "MCP: {} from {} ignored (Auracast receiver)",
+                        opcode_name(op),
+                        crate::addr_str(&addr)
+                    );
                     (self.reply_later)(write.con, op, RESULT_COMMAND_CANNOT_BE_COMPLETED);
                 }
             }

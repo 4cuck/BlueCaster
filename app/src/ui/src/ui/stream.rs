@@ -171,7 +171,13 @@ pub fn ring_sized(
 /// fill to connect, grey while it stops a stream (`on`)
 pub fn connect_button(id: impl Into<ElementId>, state: StreamState, on: bool, compact: bool) -> Button {
     let kind = if on { ButtonKind::Default } else { ButtonKind::Strong };
-    main_button(id, model::connect_label(state), if on { IconName::PlugDisconnected } else { IconName::Power }, kind, compact)
+    main_button(
+        id,
+        model::connect_label(state),
+        if on { IconName::PlugDisconnected } else { IconName::Power },
+        kind,
+        compact,
+    )
 }
 
 /// The big button's look with its own label and icon (a broadcast's Stop)
@@ -295,10 +301,22 @@ impl Render for ConnectButton {
         // named as the broadcast's own
         let again = self.compact && idle_broadcast(&snap).is_some();
         let button = if snap.stream.broadcast.is_some() && active {
-            main_button("connect", t("ui.dev.auracast_broadcast_stop"), IconName::Stop, ButtonKind::Default, self.compact)
+            main_button(
+                "connect",
+                t("ui.dev.auracast_broadcast_stop"),
+                IconName::Stop,
+                ButtonKind::Default,
+                self.compact,
+            )
         } else if again {
-            main_button("connect", t("ui.dev.auracast_broadcast_start"), IconName::Power, ButtonKind::Strong, self.compact)
-                .disabled(self.busy)
+            main_button(
+                "connect",
+                t("ui.dev.auracast_broadcast_start"),
+                IconName::Power,
+                ButtonKind::Strong,
+                self.compact,
+            )
+            .disabled(self.busy)
         } else {
             connect_button("connect", state, active, self.compact)
         };

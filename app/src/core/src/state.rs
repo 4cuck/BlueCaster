@@ -2109,7 +2109,9 @@ pub fn broadcast_quality(
     let rate = |p: &str| p.split('_').next().map(str::to_owned);
     let rear_preset = match rear_preset {
         Some(r) if rate(r) != rate(preset) => {
-            tracing::warn!("Auracast: rear quality {r} at another sample rate than the front's {preset}: the front's used");
+            tracing::warn!(
+                "Auracast: rear quality {r} at another sample rate than the front's {preset}: the front's used"
+            );
             None
         }
         other => other,

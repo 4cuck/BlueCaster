@@ -17,14 +17,14 @@ use std::time::Duration;
 use base64::Engine as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
-use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Task, WeakEntity, Window, div, px,
 };
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use ipc::{AuracastReceiverStatus, Method};
 use ui_model::i18n::t;
 use ui_model::view::auracast::{channel_label, receiver_status_line, receiver_status_short, receiver_status_text};
@@ -251,60 +251,60 @@ impl Render for ReceiverList {
             let set: Vec<String> = self
                 .rows
                 .iter()
-                .filter(|x| x.address.eq_ignore_ascii_case(&head) || set_of(x).is_some_and(|s| s.eq_ignore_ascii_case(&head)))
+                .filter(|x| {
+                    x.address.eq_ignore_ascii_case(&head) || set_of(x).is_some_and(|s| s.eq_ignore_ascii_case(&head))
+                })
                 .map(|x| x.address.to_ascii_uppercase())
                 .collect();
             let mute_set = set.clone();
             let control = square(format!("{id}-control-{ix}"), IconName::Play, allowed, narrow)
-            .accessibility_label(t("ui.dev.auracast_rx_control"))
-            .tooltip(t(if allowed { "ui.dev.auracast_rx_control_on" } else { "ui.dev.auracast_rx_control_off" }))
-            .on_click(move |_, _, cx| {
-                let set = set.clone();
-                app::save_settings(
-                    move |s| {
-                        let list = &mut s.dev_debug.auracast_control_receivers;
-                        list.retain(|a| !set.iter().any(|m| m.eq_ignore_ascii_case(a)));
-                        if !allowed {
-                            list.extend(set.iter().cloned());
-                        }
-                    },
-                    cx,
-                );
-            });
+                .accessibility_label(t("ui.dev.auracast_rx_control"))
+                .tooltip(t(if allowed { "ui.dev.auracast_rx_control_on" } else { "ui.dev.auracast_rx_control_off" }))
+                .on_click(move |_, _, cx| {
+                    let set = set.clone();
+                    app::save_settings(
+                        move |s| {
+                            let list = &mut s.dev_debug.auracast_control_receivers;
+                            list.retain(|a| !set.iter().any(|m| m.eq_ignore_ascii_case(a)));
+                            if !allowed {
+                                list.extend(set.iter().cloned());
+                            }
+                        },
+                        cx,
+                    );
+                });
             // Off its BIS or back on: its own mute button does the same
             let muted = r.status.as_ref().is_some_and(|s| s.muted);
             let mute = square(format!("{id}-mute-{ix}"), IconName::SpeakerMute, muted, narrow)
-            .disabled(!live || r.status.is_none())
-            .accessibility_label(t("ui.dev.auracast_rx_mute"))
-            .tooltip(t(if muted { "ui.dev.auracast_rx_mute_on" } else { "ui.dev.auracast_rx_mute_off" }))
-            .on_click(move |_, _, cx| {
-                // An earbud's set together
-                for address in &mute_set {
-                    let m = Method::AuracastMuteReceiver { address: address.clone(), muted: !muted };
-                    app::run(app::request::<bool>(m, cx), cx).detach();
-                }
-            });
+                .disabled(!live || r.status.is_none())
+                .accessibility_label(t("ui.dev.auracast_rx_mute"))
+                .tooltip(t(if muted { "ui.dev.auracast_rx_mute_on" } else { "ui.dev.auracast_rx_mute_off" }))
+                .on_click(move |_, _, cx| {
+                    // An earbud's set together
+                    for address in &mute_set {
+                        let m = Method::AuracastMuteReceiver { address: address.clone(), muted: !muted };
+                        app::run(app::request::<bool>(m, cx), cx).detach();
+                    }
+                });
             let volume = self.volumes.get(&r.address).cloned();
             let battery = r.status.as_ref().and_then(|s| s.battery).filter(|_| narrow);
             // Between a set's two rows, beside the battery level: its
             // earbuds' volumes together or apart
             let apart = self.apart;
             let together = set_of(r).is_some().then(|| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("{id}-together-{ix}")))
-                            .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_set_volume_together_hint")))
-                            .child(Checkbox::new(SharedString::from(format!("{id}-together-box-{ix}"))).checked(!apart).on_change(
-                                |v: &bool, _, cx| {
+                div().flex_none().flex().items_center().child(
+                    div()
+                        .id(SharedString::from(format!("{id}-together-{ix}")))
+                        .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_set_volume_together_hint")))
+                        .child(
+                            Checkbox::new(SharedString::from(format!("{id}-together-box-{ix}")))
+                                .checked(!apart)
+                                .on_change(|v: &bool, _, cx| {
                                     let apart = !*v;
                                     app::save_settings(move |s| s.dev_debug.auracast_set_volume_apart = apart, cx);
-                                },
-                            )),
-                    )
+                                }),
+                        ),
+                )
             });
             let head = heads.then(|| {
                 let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
