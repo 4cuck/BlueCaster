@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use ipc::{AuracastReceiverStatus, Method};
 use ui_model::i18n::t;
-use ui_model::view::auracast::{channel_label, receiver_status_line, receiver_status_text};
+use ui_model::view::auracast::{channel_label, receiver_status_line, receiver_status_short, receiver_status_text};
 
 use crate::app::{self, NoticeKind};
 use crate::theme::{self, ActivePalette as _};
@@ -147,11 +147,18 @@ impl Render for ReceiverList {
             let bad = matches!(phase, "failed" | "not_found" | "no_bass" | "refused");
             // Not while it is being reached already
             let busy = matches!(phase, "waiting" | "looking" | "connecting");
+            // The tray: its name (or side) and its state, no BIS
+            let narrow = self.narrow;
             let text = match &r.status {
                 // Its side, then its state
                 Some(s) if member => {
                     let side: Vec<String> = s.channels.iter().map(|c| channel_label(c)).collect();
-                    format!("{}: {}", side.join(", "), receiver_status_line(s))
+                    let state = if narrow { receiver_status_short(s) } else { receiver_status_line(s) };
+                    format!("{}: {state}", side.join(", "))
+                }
+                Some(s) if narrow => {
+                    let who = if s.name.is_empty() { s.address.clone() } else { s.name.clone() };
+                    format!("{who}: {}", receiver_status_short(s))
                 }
                 Some(s) => receiver_status_text(s),
                 None => {

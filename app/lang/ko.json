@@ -794,6 +794,7 @@
   "ui.dev.auracast_rx_unchecked": "%s (BASS 확인 안 됨)",
   "ui.dev.auracast_rx_twice": "%s이(가) 두 번 선택됨",
   "ui.dev.auracast_rx_playing": "BIS %s 재생 중",
+  "ui.dev.auracast_rx_playing_short": "재생 중",
   "ui.dev.auracast_rx_asked": ", 요청 BIS %s",
   "ui.dev.auracast_rx_battery": ", 배터리 %d%%",
   "ui.dev.auracast_rx_waiting": "대기 중",

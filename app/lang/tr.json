@@ -794,6 +794,7 @@
   "ui.dev.auracast_rx_unchecked": "%s (BASS denetlenmedi)",
   "ui.dev.auracast_rx_twice": "İki kez seçildi: %s",
   "ui.dev.auracast_rx_playing": "çalınan BIS: %s",
+  "ui.dev.auracast_rx_playing_short": "çalıyor",
   "ui.dev.auracast_rx_asked": ", istenen BIS: %s",
   "ui.dev.auracast_rx_battery": ", pil %%%d",
   "ui.dev.auracast_rx_waiting": "bekleniyor",

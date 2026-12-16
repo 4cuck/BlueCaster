@@ -794,6 +794,7 @@
   "ui.dev.auracast_rx_unchecked": "%s (未檢查 BASS)",
   "ui.dev.auracast_rx_twice": "%s 被重複選取",
   "ui.dev.auracast_rx_playing": "正在播放 BIS %s",
+  "ui.dev.auracast_rx_playing_short": "播放中",
   "ui.dev.auracast_rx_asked": "，要求 BIS %s",
   "ui.dev.auracast_rx_battery": "，電量 %d%%",
   "ui.dev.auracast_rx_waiting": "正在等待",

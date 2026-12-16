@@ -794,6 +794,7 @@
   "ui.dev.auracast_rx_unchecked": "%s (BASS não verificado)",
   "ui.dev.auracast_rx_twice": "%s foi selecionado duas vezes",
   "ui.dev.auracast_rx_playing": "reproduzindo BIS %s",
+  "ui.dev.auracast_rx_playing_short": "tocando",
   "ui.dev.auracast_rx_asked": ", BIS %s solicitado",
   "ui.dev.auracast_rx_battery": ", bateria %d%%",
   "ui.dev.auracast_rx_waiting": "aguardando",

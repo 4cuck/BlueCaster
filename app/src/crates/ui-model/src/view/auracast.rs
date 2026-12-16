@@ -469,6 +469,18 @@ pub fn receiver_status_text(r: &AuracastReceiverStatus) -> String {
     format!("{who}: {}", receiver_status_line(r))
 }
 
+/// The receiver's state alone, without its BIS or battery: the tray's
+/// narrow rows ("playing", "synchronized (muted on it)")
+pub fn receiver_status_short(r: &AuracastReceiverStatus) -> String {
+    let phase = match r.phase.as_str() {
+        "playing" => t("ui.dev.auracast_rx_playing_short"),
+        p @ ("waiting" | "looking" | "connecting" | "ready" | "added" | "synced" | "done" | "not_found" | "no_bass"
+        | "refused" | "failed") => t(&format!("ui.dev.auracast_rx_{p}")),
+        other => other.to_owned(),
+    };
+    if r.detail.is_empty() { phase } else { format!("{phase} ({})", r.detail) }
+}
+
 /// [`receiver_status_text`] without the receiver's name (an earbud shown
 /// under its set's name)
 pub fn receiver_status_line(r: &AuracastReceiverStatus) -> String {

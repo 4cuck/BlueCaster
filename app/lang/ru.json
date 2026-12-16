@@ -794,6 +794,7 @@
   "ui.dev.auracast_rx_unchecked": "%s (BASS не проверен)",
   "ui.dev.auracast_rx_twice": "%s выбран дважды",
   "ui.dev.auracast_rx_playing": "воспроизводит BIS %s",
+  "ui.dev.auracast_rx_playing_short": "играет",
   "ui.dev.auracast_rx_asked": ", запрошен BIS %s",
   "ui.dev.auracast_rx_battery": ", заряд %d%%",
   "ui.dev.auracast_rx_waiting": "ожидание",

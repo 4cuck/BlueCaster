@@ -794,6 +794,7 @@
   "ui.dev.auracast_rx_unchecked": "%s (BASS 未確認)",
   "ui.dev.auracast_rx_twice": "%s が重複して選択されています",
   "ui.dev.auracast_rx_playing": "BIS %s を再生中",
+  "ui.dev.auracast_rx_playing_short": "再生中",
   "ui.dev.auracast_rx_asked": "、要求 BIS %s",
   "ui.dev.auracast_rx_battery": "、バッテリー %d%%",
   "ui.dev.auracast_rx_waiting": "待機中",
