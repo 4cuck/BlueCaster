@@ -2095,6 +2095,17 @@ pub fn broadcast_quality(
     };
     let preset = preset_of(quality)?;
     let rear_preset = rear_quality.map(preset_of).transpose()?;
+    // One audio stream feeds both pairs: a rear at another sample rate
+    // stopped the broadcast ("LC3 32000 Hz next to 48000 Hz in one
+    // stream"); it takes the front's quality then
+    let rate = |p: &str| p.split('_').next().map(str::to_owned);
+    let rear_preset = match rear_preset {
+        Some(r) if rate(r) != rate(preset) => {
+            tracing::warn!("Auracast: rear quality {r} at another sample rate than the front's {preset}: the front's used");
+            None
+        }
+        other => other,
+    };
     let latency = match latency {
         None => bt_host::BroadcastLatency::Normal,
         Some(l) => bt_host::BroadcastLatency::parse(l).ok_or_else(|| {
@@ -7423,6 +7434,14 @@ fn local_stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rear_at_another_sample_rate_takes_the_fronts_quality() {
+        let (front, rear, _) = broadcast_quality("hq", Some("mq"), None, "t").unwrap();
+        assert_eq!((front, rear), ("48_4_2", None));
+        let (_, rear, _) = broadcast_quality("hq", Some("48_2"), None, "t").unwrap();
+        assert_eq!(rear, Some("48_2_2"));
+    }
 
     #[test]
     fn a_receivers_volume_goes_between_percent_and_vcp_and_back() {

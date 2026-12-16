@@ -675,6 +675,16 @@ fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str
 }
 
 /// A Broadcast Receive State told; the state when it has a source
+/// A Broadcast Receive State notified: one cut at the link's MTU (two
+/// subgroups with metadata: 25 bytes of JBL Tour Pro 3's) is read whole,
+/// as BASS has a client do
+fn whole(host: &BtHost, id: LeDeviceId, handle: u16, v: Vec<u8>) -> Vec<u8> {
+    if bass::parse_receive_state(&v).is_ok() {
+        return v;
+    }
+    host.le_read(id, handle).ok().filter(|r| r.len() > v.len()).unwrap_or(v)
+}
+
 fn show_state(out: &dyn Fn(&str), who: &str, handle: u16, v: &[u8]) -> Option<bass::ReceiveState> {
     match bass::parse_receive_state(v) {
         Ok(None) => {
@@ -1234,7 +1244,7 @@ fn assist(
         let mut got = std::mem::take(&mut read);
         for (h, rx) in &link.watches {
             while let Ok(v) = rx.try_recv() {
-                got.push((*h, v));
+                got.push((*h, whole(host, link.id, *h, v)));
             }
         }
         for (h, v) in got {
