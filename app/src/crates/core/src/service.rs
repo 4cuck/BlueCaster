@@ -719,8 +719,6 @@ impl Drop for BroadcastGuard {
     }
 }
 
-/// Writes the re-pair backups to their file (none: the file goes): `1` or
-/// `0` for due, then the backup's line
 /// Adds the keys a re-pair just took to those kept; how many of `members`
 /// now have old keys waiting to go back. A device asked again keeps the
 /// keys an earlier re-pair took: this one finds none left, and an empty
@@ -733,6 +731,8 @@ fn merge_repairs(kept: &mut Vec<RepairBackup>, taken: Vec<RepairBackup>, members
     members.iter().filter(|m| kept.iter().any(|b| b.keys.addr == **m)).count()
 }
 
+/// Writes the re-pair backups to their file (none: the file goes): `1` or
+/// `0` for due, then the backup's line
 fn save_repairs(file: &std::path::Path, kept: &[RepairBackup]) {
     if kept.is_empty() {
         match std::fs::remove_file(file) {

@@ -4688,12 +4688,13 @@ impl CoreState {
         let mut req = broadcast_request(b, settings.legacy_max_media_payload())?;
         let check = settings.dev_debug.auracast_check_receivers;
         // Each speaker's own volume as last set: their balance stays
-        let volumes = bluecaster_core::auracast_assist::saved_volumes(&self.config_dir());
+        let config = self.config_dir();
+        let volumes = bluecaster_core::auracast_assist::saved_volumes(&config);
         let jobs: Vec<_> = assistant_jobs(b, &req)?
             .into_iter()
             .map(|j| {
                 let volume = volumes.get(&j.address).copied();
-                bluecaster_core::auracast_assist::Job { check, volume, ..j }
+                bluecaster_core::auracast_assist::Job { check, volume, config: Some(config.clone()), ..j }
             })
             .collect();
         req.source = settings.received_source(req.source);
@@ -6111,13 +6112,17 @@ impl CoreState {
                     return Err(bad("pcm: 8-48 kHz, 10 s at most".into()));
                 }
                 let (_, s) = self.snapshot();
-                let on = s.stream.broadcast.is_some() && s.stream.state == StreamState::Streaming;
-                if on {
-                    pipeline::le::announce(source, samples, rate);
-                }
+                let streaming = s.stream.broadcast.is_some() && s.stream.state == StreamState::Streaming;
+                let on = streaming && pipeline::le::announce(source, samples, rate);
                 tracing::info!(
                     "IPC: auracast.announce {channel}: {}",
-                    if on { "plays" } else { "no broadcast streams" }
+                    if on {
+                        "plays"
+                    } else if streaming {
+                        "no such output in the broadcast"
+                    } else {
+                        "no broadcast streams"
+                    }
                 );
                 Ok(Value::Bool(on))
             }
@@ -6293,20 +6298,7 @@ impl CoreState {
             Method::MeasureMicPutBack => self.measure_mic_put_back(None),
             Method::AuracastReceivers => {
                 self.developer_only()?;
-                use bluecaster_core::auracast_assist as assist;
-                let config = self.config_dir();
-                let mut saved = assist::saved_volumes(&config);
-                // A volume changed on the speaker itself is kept as its own
-                for r in assist::receivers() {
-                    if let Some(v) = r.volume
-                        && saved.get(&r.address).copied() != Some(v)
-                    {
-                        if let Err(e) = assist::save_volume(&config, &r.address, v) {
-                            tracing::warn!("Auracast: a receiver's volume not saved ({e})");
-                        }
-                        saved.insert(r.address.clone(), v);
-                    }
-                }
+                let saved = bluecaster_core::auracast_assist::saved_volumes(&self.config_dir());
                 Ok(json(&auracast_receivers(self.receiver_candidates(), &saved)))
             }
             Method::AuracastMixGet { channels, rear, sub } => {

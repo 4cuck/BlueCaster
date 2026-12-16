@@ -3684,12 +3684,6 @@ pub enum Method {
         #[serde(default)]
         source_name: Option<String>,
     },
-    /// -> bool: the running broadcast takes another quality and latency in
-    /// place (`quality`, `rear_quality`, `latency` as for
-    /// stream.start_broadcast): its advertising stays, its BIGs are set up
-    /// again with the new configuration (receivers synchronized to it pick
-    /// the new BIG up); false: none streams. Errors stream.bad_quality,
-    /// stream.bad_latency.
     /// -> bool: the assistant of the receiver at `address` (one of the
     /// running broadcast's receivers) reaches it again now, without a stop:
     /// looked for if it was not reached, connected to if its link was
@@ -3708,9 +3702,16 @@ pub enum Method {
     /// little-endian, base64; `rate` Hz, at most 10 s) once on the output
     /// `channel` ("FL", "RR", as a receiver's channels) in place of its
     /// audio: the receiver of that output says it; false: no broadcast
-    /// streams. Error stream.bad_receiver for another channel.
+    /// streams, or it has no such output. Error stream.bad_receiver for
+    /// another channel.
     #[serde(rename = "auracast.announce")]
     AuracastAnnounce { channel: String, rate: u32, pcm: String },
+    /// -> bool: the running broadcast takes another quality and latency in
+    /// place (`quality`, `rear_quality`, `latency` as for
+    /// stream.start_broadcast): its advertising stays, its BIGs are set up
+    /// again with the new configuration (receivers synchronized to it pick
+    /// the new BIG up); false: none streams. Errors stream.bad_quality,
+    /// stream.bad_latency.
     #[serde(rename = "auracast.set_quality")]
     AuracastSetQuality {
         quality: String,

@@ -2937,6 +2937,7 @@ fn le_broadcast(a: &Args, service: &Service, rx: &mpsc::Receiver<ServiceEvent>, 
                         check: false,
                         channels: Vec::new(),
                         volume: None,
+                        config: None,
                     })
                     .collect();
                 let out: bluecaster_core::auracast_assist::Out = Arc::new(|line: &str| outln!("{line}"));

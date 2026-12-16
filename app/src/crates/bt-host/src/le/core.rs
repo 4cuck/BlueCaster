@@ -70,6 +70,9 @@ const HID_DIRECT_TIMEOUT_MS: u32 = 5000;
 /// than Just Works gives: Passkey Entry Failed, Authentication
 /// Requirements, Pairing Not Supported
 const SMP_NEEDS_MORE_THAN_JUST_WORKS: [u8; 3] = [0x01, 0x03, 0x05];
+/// SMP Pairing Failed reason Pairing Not Supported: a device that keeps a
+/// pairing of its own turns ours down with it (HomeBuddy speakers)
+const SMP_PAIRING_NOT_SUPPORTED: u8 = 0x05;
 /// The connection interval range of a connection attempt that asks for
 /// none (BTstack's: 10 to 30 ms, 1.25 ms units)
 const CONNECT_INTERVAL_MIN: u16 = 0x0008;
@@ -2314,11 +2317,13 @@ impl<'a> LeCtx<'a> {
                     // addresses is not recognized by its bond later
                     let identity = if d.identity_known { "identity key received" } else { "no identity key" };
                     tracing::info!("LE Audio: {addr} paired and bonded ({identity}, {bonds} bond(s) stored)");
+                    d.pair_refused = 0;
                     end_adding(self);
                     self.maybe_secured(id);
                 } else {
                     d.pair_attempts += 1;
-                    d.pair_refused = c.reason;
+                    d.pair_refused = if c.reason == SMP_PAIRING_NOT_SUPPORTED { c.reason } else { 0 };
+                    let refused = d.pair_refused != 0;
                     if hid && SMP_NEEDS_MORE_THAN_JUST_WORKS.contains(&c.reason) {
                         // A wrong number typed, a device that wants a
                         // passkey while it is not being added (it lost its
@@ -2352,10 +2357,12 @@ impl<'a> LeCtx<'a> {
                             self.core.hid_blocked.push(a);
                         }
                         end_adding(self);
-                        self.fail_connect(
-                            id,
-                            format!("{} (reason 0x{:02x})", super::api::LE_PAIRING_REFUSED, c.reason),
-                        );
+                        let error = if refused {
+                            format!("{} (reason 0x{:02x})", super::api::LE_PAIRING_REFUSED, c.reason)
+                        } else {
+                            format!("pairing failed (0x{:02x}, reason 0x{:02x})", c.status, c.reason)
+                        };
+                        self.fail_connect(id, error);
                     }
                 }
             }

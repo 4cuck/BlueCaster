@@ -21,15 +21,15 @@ pub fn speak(text: &str, lang: &str) -> Result<Speech, String> {
     let synth = SpeechSynthesizer::new().map_err(|err| e("no speech synthesis", err))?;
     let prefix = lang.split('-').next().unwrap_or(lang).to_ascii_lowercase();
     if let Ok(voices) = SpeechSynthesizer::AllVoices() {
-        let exact = voices.into_iter().find(|v| v.Language().is_ok_and(|l| l.to_string().eq_ignore_ascii_case(lang)));
-        let voice = exact.or_else(|| {
-            SpeechSynthesizer::AllVoices().ok().and_then(|all| {
-                all.into_iter()
-                    .find(|v| v.Language().is_ok_and(|l| l.to_string().to_ascii_lowercase().starts_with(&prefix)))
-            })
-        });
+        let voices: Vec<_> =
+            voices.into_iter().map(|v| (v.Language().map(|l| l.to_string()).unwrap_or_default(), v)).collect();
+        let voice = voices
+            .iter()
+            .find(|(l, _)| l.eq_ignore_ascii_case(lang))
+            .or_else(|| voices.iter().find(|(l, _)| l.to_ascii_lowercase().starts_with(&prefix)))
+            .map(|(_, v)| v);
         if let Some(v) = voice {
-            let _ = synth.SetVoice(&v);
+            let _ = synth.SetVoice(v);
         }
     }
     let stream = synth

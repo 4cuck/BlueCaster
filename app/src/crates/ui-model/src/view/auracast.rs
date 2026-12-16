@@ -448,7 +448,6 @@ pub fn receiver_options(candidates: &[AuracastReceiverCandidate]) -> Vec<(String
     v
 }
 
-/// A receiver's state as the list of the broadcast's receivers shows it
 /// A receiver's output by its name in the API ("FL", "RR", "M"), as the
 /// slots name it; the name itself for another
 pub fn channel_label(channel: &str) -> String {
@@ -464,6 +463,7 @@ pub fn channel_label(channel: &str) -> String {
     t(key)
 }
 
+/// A receiver's state as the list of the broadcast's receivers shows it
 pub fn receiver_status_text(r: &AuracastReceiverStatus) -> String {
     let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
     let bis = |v: &[u8]| v.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(", ");

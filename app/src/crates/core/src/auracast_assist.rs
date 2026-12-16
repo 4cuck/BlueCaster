@@ -60,6 +60,9 @@ pub struct Job {
     /// Its own volume (VCP Volume_Setting 0-255), set each time it is
     /// connected; None: left as it is
     pub volume: Option<u8>,
+    /// The config folder where a volume changed on the speaker itself is
+    /// kept ([`save_volume`]); None: not kept
+    pub config: Option<std::path::PathBuf>,
     pub code: Option<String>,
     /// Close the link once the receiver plays (it keeps the broadcast; the
     /// source is not taken off at the stop): no LE connection beside the
@@ -115,6 +118,9 @@ const RESYNC_LATER: Duration = Duration::from_secs(30);
 /// With [`Job::check`]: a receiver not reached at the start is looked for
 /// again after this long, and again as long after each miss
 const LATE_RETRY_EVERY: Duration = Duration::from_secs(20);
+/// How long the broadcast's groups stay away before a receiver not reached
+/// stops being looked for: the broadcast ended
+const GONE_AFTER: Duration = Duration::from_secs(2);
 /// With [`Job::check`] and [`Job::leave`]: how often a receiver whose link
 /// was closed is connected to see that it still plays
 const CHECK_EVERY: Duration = Duration::from_secs(60);
@@ -226,6 +232,7 @@ pub fn job_for(
         check: false,
         channels: channels.iter().map(|c| c.trim().to_ascii_uppercase()).collect(),
         volume: None,
+        config: None,
     })
 }
 
@@ -373,6 +380,18 @@ pub fn save_volume(config: &std::path::Path, address: &str, setting: u8) -> std:
     all.insert(address.trim().to_ascii_uppercase(), setting);
     let text = serde_json::to_string_pretty(&all).map_err(std::io::Error::other)?;
     std::fs::write(config.join(VOLUMES_FILE), text)
+}
+
+/// The receiver at `i` changed its volume itself: set to that from now on,
+/// without writing it back
+fn keep_volume(i: At, setting: u8) {
+    let mut v = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+    if v.0 == i.run
+        && let Some(slot) = v.1.get_mut(i.index)
+        && !slot.1
+    {
+        slot.0 = Some(setting);
+    }
 }
 
 /// The volume the receiver at `i` is to have
@@ -887,8 +906,18 @@ fn connect_later(
 ) -> Option<Link> {
     let who = job.address.as_str();
     let mut next = Instant::now() + LATE_RETRY_EVERY;
+    // No groups for a moment (a call to the stack that timed out) is not
+    // the broadcast's end
+    let mut gone_since: Option<Instant> = None;
     loop {
-        if stopped() || host.le_broadcast_groups().is_empty() || superseded(i.run) {
+        if host.le_broadcast_groups().is_empty() {
+            if gone_since.get_or_insert_with(Instant::now).elapsed() >= GONE_AFTER {
+                return None;
+            }
+        } else {
+            gone_since = None;
+        }
+        if stopped() || superseded(i.run) {
             return None;
         }
         let kicked = take_kick(i);
@@ -1047,11 +1076,21 @@ fn assist(
             }
             continue;
         }
-        // Its volume changed on the speaker (or by a write): shown as it is
+        // Its volume changed on the speaker (or by a write): shown as it
+        // is, and one changed on the speaker is kept as its own
         if let Some(rx) = &link.volume_watch {
             while let Ok(v) = rx.try_recv() {
                 if let Some(s) = VolumeState::parse(&v) {
-                    update(i, |r| r.volume = Some(s.setting));
+                    let mut was = None;
+                    update(i, |r| was = r.volume.replace(s.setting));
+                    if was.is_some_and(|w| w != s.setting) {
+                        keep_volume(i, s.setting);
+                        if let Some(config) = &job.config
+                            && let Err(e) = save_volume(config, &job.address, s.setting)
+                        {
+                            out(&format!("Assistant {who}: its volume not saved ({e})"));
+                        }
+                    }
                 }
             }
         }
@@ -1200,8 +1239,10 @@ fn assist(
             (Some(lost), Some(_)) => resync_due(lost.elapsed(), resyncs, last_resync.map(|t| t.elapsed()), job.check),
             (None, Some(_)) => None,
         };
+        // A Reconnect is acted on here or not at all: one asked before the
+        // source was added (or while the link went down) never fires later
+        readd_now = false;
         if let (Some(how), Some(sid)) = (due, source_id) {
-            readd_now = false;
             resyncs += 1;
             last_resync = Some(Instant::now());
             let tries = if resyncs <= RESYNC_TRIES {
