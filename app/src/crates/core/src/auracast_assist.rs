@@ -968,16 +968,35 @@ fn location_bit(name: &str) -> u32 {
     }
 }
 
+/// Audio Locations on the left: front, back, front-left-of-centre, side,
+/// top front, top back, top side
+const LEFT_SIDE: u32 = 0x1 | 0x10 | 0x40 | 0x400 | 0x1000 | 0x10000 | 0x40000;
+/// Their right counterparts
+const RIGHT_SIDE: u32 = LEFT_SIDE << 1;
+
 /// The BIS (and their outputs) of `job` at the receiver's own locations:
 /// an earbud of JBL Tour Pro 3 (FR) asked for BIS 1 (FL) and 2 (FR) took
-/// BIS 1, the first allowed, not its side's. Unchanged when it tells no
-/// location, none of the job's outputs is at one of them, or all are.
+/// BIS 1, the first allowed, not its side's. None at its locations: those
+/// on its side when it has one side only (the earbuds as the rear pair, RL
+/// RR, at FL and FR). Unchanged when it tells no location, none of the
+/// job's outputs matches, or all do.
 fn narrow_to(job: &Job, locations: Option<u32>) -> Option<Job> {
     let loc = locations.filter(|&l| l != 0)?;
     if job.channels.len() != job.bis.len() {
         return None;
     }
-    let keep: Vec<usize> = (0..job.bis.len()).filter(|&k| location_bit(&job.channels[k]) & loc != 0).collect();
+    let at = |want: u32| -> Vec<usize> {
+        (0..job.bis.len()).filter(|&k| location_bit(&job.channels[k]) & want != 0).collect()
+    };
+    let mut keep = at(loc);
+    if keep.is_empty() {
+        let side = match (loc & LEFT_SIDE != 0, loc & RIGHT_SIDE != 0) {
+            (true, false) => LEFT_SIDE,
+            (false, true) => RIGHT_SIDE,
+            _ => 0,
+        };
+        keep = at(side);
+    }
     if keep.is_empty() || keep.len() == job.bis.len() {
         return None;
     }
@@ -1534,6 +1553,12 @@ mod tests {
         assert_eq!(narrow_to(&j, Some(0x3)), None);
         assert_eq!(narrow_to(&j, Some(0x30)), None);
         assert_eq!(narrow_to(&j, None), None);
+        // The earbuds as the rear pair: by their side
+        let rear = Job { bis: vec![3, 4], channels: vec!["RL".into(), "RR".into()], ..j };
+        assert_eq!(narrow_to(&rear, Some(0x1)).unwrap().bis, [3]);
+        assert_eq!(narrow_to(&rear, Some(0x2)).unwrap().bis, [4]);
+        // A stereo receiver at the front locations: as asked
+        assert_eq!(narrow_to(&rear, Some(0x3)), None);
     }
 
     #[test]
