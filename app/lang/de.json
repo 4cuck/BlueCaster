@@ -769,6 +769,7 @@
   "ui.dev.auracast_keep_big_hint": "Wenn das Senden langsamer wird, stockt der Ton kurz, statt auszufallen.",
   "ui.dev.auracast_rx_again": "Neu verbinden",
   "ui.dev.auracast_rx_again_hint": "Diesen Empfänger erneut erreichen, ohne die Übertragung zu stoppen: suchen, verbinden und ihm seine BIS erneut geben.",
+  "ui.dev.auracast_broadcast_stop": "Übertragung beenden",
   "ui.dev.auracast_rx_say_hint": "Unterbricht die Musik auf diesem Lautsprecher kurz und sagt den Kanal an.",
   "ui.dev.auracast_rx_say_failed": "Der Kanal kann nicht angesagt werden, da keine Windows-Stimme installiert ist.",
   "ui.dev.auracast_arrangement": "Wer spielt was",

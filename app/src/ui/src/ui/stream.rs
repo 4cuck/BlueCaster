@@ -171,8 +171,19 @@ pub fn ring_sized(
 /// fill to connect, grey while it stops a stream (`on`)
 pub fn connect_button(id: impl Into<ElementId>, state: StreamState, on: bool, compact: bool) -> Button {
     let kind = if on { ButtonKind::Default } else { ButtonKind::Strong };
-    ui::button(id, model::connect_label(state), kind)
-        .icon(icon(if on { IconName::PlugDisconnected } else { IconName::Power }))
+    main_button(id, model::connect_label(state), if on { IconName::PlugDisconnected } else { IconName::Power }, kind, compact)
+}
+
+/// The big button's look with its own label and icon (a broadcast's Stop)
+fn main_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    glyph: IconName,
+    kind: ButtonKind,
+    compact: bool,
+) -> Button {
+    ui::button(id, label, kind)
+        .icon(icon(glyph))
         .w_full()
         .h(px(if compact { 52. } else { 64. }))
         .rounded(theme::RADIUS_CARD)
@@ -235,8 +246,14 @@ impl Render for ConnectButton {
         let Some(snap) = snap(cx) else { return div().into_any_element() };
         let state = snap.stream.state;
         let active = model::stream_active(state);
-        // A broadcast has no profile, and stops from here as a device does
-        connect_button("connect", state, active, self.compact)
+        // A broadcast has no profile, and stops from here as a device does,
+        // named as the broadcast's own
+        let button = if snap.stream.broadcast.is_some() && active {
+            main_button("connect", t("ui.dev.auracast_broadcast_stop"), IconName::Stop, ButtonKind::Default, self.compact)
+        } else {
+            connect_button("connect", state, active, self.compact)
+        };
+        button
             .disabled(self.busy || (current_profile(&snap).is_none() && !active))
             .on_click(cx.listener(|this, _, _, cx| this.press(cx)))
             .into_any_element()
@@ -302,6 +319,14 @@ impl VolumeControl {
     pub fn with_preset(mut self, level: u8) -> VolumeControl {
         self.preset = Some(level.min(127));
         self
+    }
+
+    /// The preset as the core keeps it (while nothing was moved here)
+    pub fn set_preset(&mut self, level: u8, cx: &mut Context<Self>) {
+        if self.preset.is_some() && self.held.is_none() {
+            self.preset = Some(level.min(127));
+            cx.notify();
+        }
     }
 
     /// The level the next stream starts at (the last set, or the running

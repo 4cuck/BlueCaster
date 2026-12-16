@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use base64::Engine as _;
-use gpui_kit::component::Disableable as _;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -64,12 +64,16 @@ impl RxRow {
 struct Widths {
     outputs: f32,
     percent: f32,
-    /// None: Reconnect as an icon (the narrow flyout)
+    /// None: Reconnect as a small square button as mute and control (the
+    /// narrow flyout), its battery level above it
     again: Option<f32>,
 }
 
 const WIDE: Widths = Widths { outputs: 156., percent: 44., again: Some(156.) };
-const NARROW: Widths = Widths { outputs: 120., percent: 40., again: None };
+const NARROW: Widths = Widths { outputs: 84., percent: 36., again: None };
+
+/// The side of the flyout's small square buttons
+const SQUARE: f32 = 26.;
 
 /// The receivers' list (see the module)
 pub struct ReceiverList {
@@ -174,6 +178,7 @@ impl Render for ReceiverList {
                 let label = if two { ch.clone() } else { channel_label(ch) };
                 let (channel, spoken) = (ch.clone(), channel_label(ch));
                 ui::button(SharedString::from(format!("{id}-say-{ix}-{n}")), label, ButtonKind::Default)
+                    .when(narrow, |b| b.small().h(px(SQUARE)))
                     .w(px(each))
                     .disabled(!live)
                     .tooltip(format!("{}: {}", channel_label(ch), t("ui.dev.auracast_rx_say_hint")))
@@ -195,14 +200,16 @@ impl Render for ReceiverList {
                 .tooltip(t("ui.dev.auracast_rx_again_hint"))
                 .on_click(reconnect)
                 .into_any_element(),
-                None => ui::icon_button(
-                    SharedString::from(format!("{id}-again-{ix}")),
-                    IconName::ArrowSync,
-                    t("ui.dev.auracast_rx_again_hint"),
-                )
-                .disabled(!live || busy)
-                .on_click(reconnect)
-                .into_any_element(),
+                None => ui::button(SharedString::from(format!("{id}-again-{ix}")), SharedString::default(), ButtonKind::Default)
+                    .icon(ui::icon(IconName::ArrowSync))
+                    .small()
+                    .w(px(SQUARE))
+                    .h(px(SQUARE))
+                    .disabled(!live || busy)
+                    .accessibility_label(t("ui.dev.auracast_rx_again"))
+                    .tooltip(t("ui.dev.auracast_rx_again_hint"))
+                    .on_click(reconnect)
+                    .into_any_element(),
             };
             // Its buttons and ear detection reach the player, or not
             let allowed = self.allowed.iter().any(|a| a.eq_ignore_ascii_case(&r.address));
@@ -221,6 +228,7 @@ impl Render for ReceiverList {
                 if allowed { ButtonKind::Strong } else { ButtonKind::Default },
             )
             .icon(ui::icon(IconName::Play))
+            .when(narrow, |b| b.small().w(px(SQUARE)).h(px(SQUARE)))
             .accessibility_label(t("ui.dev.auracast_rx_control"))
             .tooltip(t(if allowed { "ui.dev.auracast_rx_control_on" } else { "ui.dev.auracast_rx_control_off" }))
             .on_click(move |_, _, cx| {
@@ -244,6 +252,7 @@ impl Render for ReceiverList {
                 if muted { ButtonKind::Strong } else { ButtonKind::Default },
             )
             .icon(ui::icon(IconName::SpeakerMute))
+            .when(narrow, |b| b.small().w(px(SQUARE)).h(px(SQUARE)))
             .disabled(!live || r.status.is_none())
             .accessibility_label(t("ui.dev.auracast_rx_mute"))
             .tooltip(t(if muted { "ui.dev.auracast_rx_mute_on" } else { "ui.dev.auracast_rx_mute_off" }))
@@ -255,6 +264,7 @@ impl Render for ReceiverList {
                 }
             });
             let volume = self.volumes.get(&r.address).cloned();
+            let battery = r.status.as_ref().and_then(|s| s.battery).filter(|_| narrow);
             let head = heads.then(|| {
                 let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
                 div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(who)
@@ -266,17 +276,26 @@ impl Render for ReceiverList {
                 .children(head)
                 .child(
                     div()
-                        .min_w_0()
-                        .truncate()
-                        .when(member, |d| d.pl(theme::S3))
-                        .when(bad, |d| d.text_color(p.bad_text))
-                        .child(text),
+                        .flex()
+                        .items_center()
+                        .gap(theme::S2)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .when(member, |d| d.pl(theme::S3))
+                                .when(bad, |d| d.text_color(p.bad_text))
+                                .child(text),
+                        )
+                        // The tray: its battery level above Reconnect
+                        .children(battery.map(|b| div().flex_none().text_color(p.text_2).child(format!("{b}%")))),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(theme::S2)
+                        .gap(if narrow { px(6.) } else { theme::S2 })
                         .child(div().flex_none().flex().gap(px(4.)).w(px(w.outputs)).children(outputs))
                         .child(
                             div().flex_1().min_w_0().children(volume.map(|v| RxVolumeView { v, percent: w.percent })),

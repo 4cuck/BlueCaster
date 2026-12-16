@@ -124,6 +124,17 @@ impl Auracast {
         let mixer = cx.new(|cx| AuracastMixer::new(window, cx));
         // Set before the broadcast too: the core starts at full volume
         let volume = cx.new(|cx| VolumeControl::new(true, window, cx).with_preset(FULL_VOLUME));
+        // At the level the core keeps (the last broadcast's)
+        {
+            let task = app::request::<u8>(Method::AuracastVolume, cx);
+            let v = volume.downgrade();
+            cx.spawn(async move |_, cx: &mut AsyncApp| {
+                if let Ok(level) = task.await {
+                    let _ = v.update(cx, |v, cx| v.set_preset(level, cx));
+                }
+            })
+            .detach();
+        }
         let audio_key = ui::audio_devices_key(core.read(cx).snap());
         let subs = vec![
             cx.observe(&core, |this: &mut Self, core, cx| {

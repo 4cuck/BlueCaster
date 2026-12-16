@@ -3751,6 +3751,10 @@ pub enum Method {
     /// `follow_volume`), as kept for the next broadcast
     #[serde(rename = "auracast.follow_volume")]
     AuracastFollowVolume,
+    /// -> u8: the broadcast's level (0..127), as last set and kept across
+    /// restarts: the next broadcast starts at it
+    #[serde(rename = "auracast.volume")]
+    AuracastVolume,
     /// -> Method | null: the last stream.start_broadcast that started (its
     /// source as auracast.set_source last changed it), kept across restarts:
     /// the form shows it again

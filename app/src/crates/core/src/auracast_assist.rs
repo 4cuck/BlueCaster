@@ -653,6 +653,8 @@ struct Link {
     vcs: Option<(u16, u16)>,
     /// Notifications of its Volume State: its own buttons change it
     volume_watch: Option<mpsc::Receiver<Vec<u8>>>,
+    /// Notifications of its Battery Level: shown as it changes
+    battery_watch: Option<mpsc::Receiver<Vec<u8>>>,
     /// Its PACS Sink Audio Locations, when it tells them
     locations: Option<u32>,
 }
@@ -844,17 +846,23 @@ fn connect(
         }
     };
     let services = host.le_services(id);
-    // Its battery level, when it tells it (shown with its state)
-    if let Some(level) = services
+    // Its battery level, when it tells it (shown with its state), and as
+    // it changes while it is connected
+    let battery = services
         .iter()
         .filter(|s| s.uuid16 == UUID_SERVICE_BATTERY)
         .flat_map(|s| &s.chars)
         .find(|c| c.uuid16 == UUID_CHR_BATTERY_LEVEL)
-        .and_then(|c| host.le_read(id, c.value_handle).ok())
+        .map(|c| c.value_handle);
+    // Read now, then as it tells it changes (when it does)
+    let battery_watch = battery.and_then(|h| host.le_watch(id, h).ok());
+    if let Some(level) = battery
+        .and_then(|h| host.le_read(id, h).ok())
         .and_then(|v| v.first().copied())
         .filter(|l| *l <= 100)
     {
-        out(&format!("Assistant {who}: battery {level}%"));
+        let told = if battery_watch.is_some() { "" } else { " (not told as it changes)" };
+        out(&format!("Assistant {who}: battery {level}%{told}"));
         update(i, |r| r.battery = Some(level));
     }
     let Some(svc) = services.iter().find(|s| s.uuid16 == UUID_SERVICE_BASS) else {
@@ -904,7 +912,7 @@ fn connect(
         .and_then(|c| host.le_read(id, c.value_handle).ok())
         .and_then(|v| <[u8; 4]>::try_from(v.get(..4)?).ok())
         .map(u32::from_le_bytes);
-    let link = Link { id, cp, watches, kept, vcs, volume_watch, locations };
+    let link = Link { id, cp, watches, kept, vcs, volume_watch, battery_watch, locations };
     link.show_changes(who, out);
     out(&format!("Assistant {who}: ready"));
     set_phase(i, Phase::Ready, "");
@@ -1361,6 +1369,14 @@ fn assist(
         }
         // Its volume changed on the speaker (or by a write): shown as it
         // is, and one changed on the speaker is kept as its own
+        // Its battery level as it changes
+        if let Some(rx) = &link.battery_watch {
+            while let Ok(v) = rx.try_recv() {
+                if let Some(&level) = v.first().filter(|l| **l <= 100) {
+                    update(i, |r| r.battery = Some(level));
+                }
+            }
+        }
         if let Some(rx) = &link.volume_watch {
             while let Ok(v) = rx.try_recv() {
                 if let Some(s) = VolumeState::parse(&v) {

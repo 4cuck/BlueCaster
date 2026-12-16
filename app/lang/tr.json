@@ -769,6 +769,7 @@
   "ui.dev.auracast_keep_big_hint": "Gönderim yavaşladığında ses kesilmek yerine kısa süre takılır.",
   "ui.dev.auracast_rx_again": "Yeniden bağlan",
   "ui.dev.auracast_rx_again_hint": "Yayını durdurmadan bu alıcıya yeniden ulaş: onu ara, bağlan ve BIS'lerini yeniden ver.",
+  "ui.dev.auracast_broadcast_stop": "Yayını durdur",
   "ui.dev.auracast_rx_say_hint": "Bu hoparlörde müziği kısa süre durdurup kanalı seslendirir.",
   "ui.dev.auracast_rx_say_failed": "Yüklü bir Windows sesi olmadığından kanal seslendirilemiyor.",
   "ui.dev.auracast_arrangement": "Hangi cihaz neyi çalar",

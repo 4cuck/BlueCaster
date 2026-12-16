@@ -769,6 +769,7 @@
   "ui.dev.auracast_keep_big_hint": "送信が遅れても、音は途切れずに一瞬つかえる程度で済みます。",
   "ui.dev.auracast_rx_again": "再接続",
   "ui.dev.auracast_rx_again_hint": "ブロードキャストを止めずにこの受信機に再度つなぎます。検索して接続し、BIS を指定し直します。",
+  "ui.dev.auracast_broadcast_stop": "配信を停止",
   "ui.dev.auracast_rx_say_hint": "このスピーカーの音楽を一時中断して、チャンネルを読み上げます。",
   "ui.dev.auracast_rx_say_failed": "Windows の音声がインストールされていないため、チャンネルを読み上げられません。",
   "ui.dev.auracast_arrangement": "再生の割り当て",

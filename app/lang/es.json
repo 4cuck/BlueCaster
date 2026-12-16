@@ -769,6 +769,7 @@
   "ui.dev.auracast_keep_big_hint": "Cuando el envío se ralentiza, el sonido se entrecorta brevemente en lugar de cortarse.",
   "ui.dev.auracast_rx_again": "Reconectar",
   "ui.dev.auracast_rx_again_hint": "Volver a alcanzar este receptor sin detener la emisión: buscarlo, conectarse y darle de nuevo sus BIS.",
+  "ui.dev.auracast_broadcast_stop": "Detener emisión",
   "ui.dev.auracast_rx_say_hint": "Interrumpe un momento la música en este altavoz para anunciar el canal.",
   "ui.dev.auracast_rx_say_failed": "No se puede anunciar el canal porque no hay ninguna voz de Windows instalada.",
   "ui.dev.auracast_arrangement": "Quién reproduce qué",

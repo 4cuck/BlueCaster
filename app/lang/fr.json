@@ -769,6 +769,7 @@
   "ui.dev.auracast_keep_big_hint": "Quand l'envoi ralentit, le son saccade un instant au lieu de se couper.",
   "ui.dev.auracast_rx_again": "Reconnecter",
   "ui.dev.auracast_rx_again_hint": "Rejoindre ce récepteur sans arrêter la diffusion : le chercher, s'y connecter et lui redonner ses BIS.",
+  "ui.dev.auracast_broadcast_stop": "Arrêter la diffusion",
   "ui.dev.auracast_rx_say_hint": "Interrompt brièvement la musique sur ce haut-parleur pour annoncer le canal.",
   "ui.dev.auracast_rx_say_failed": "Impossible d'annoncer le canal : aucune voix Windows n'est installée.",
   "ui.dev.auracast_arrangement": "Qui joue quoi",

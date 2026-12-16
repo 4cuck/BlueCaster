@@ -47,6 +47,11 @@ pub struct BalloonRequest {
 /// settings.json key (kept among the unknown ones): the "still running in
 /// the tray" hint was shown once
 const TRAY_HINT_SHOWN: &str = "tray_hint_shown";
+/// The broadcast's level (0..127) and whether it follows the Windows
+/// volume, kept between runs of the app (a broadcast started at full
+/// volume was easily too loud)
+const AURACAST_VOLUME: &str = "auracast_volume";
+const AURACAST_FOLLOW: &str = "auracast_follow_volume";
 
 /// The low-battery balloon is shown again only after the level was back
 /// this much above the setting's level (charged)
@@ -3215,6 +3220,13 @@ impl CoreState {
             let _ = settings.save(&dir);
             service.set_settings(settings.clone());
         }
+        // The broadcast's level and follow as last set
+        if let Some(level) = settings.other.get(AURACAST_VOLUME).and_then(Value::as_u64) {
+            bluecaster_core::broadcast_volume::set_level(level.min(127) as u8);
+        }
+        if let Some(follow) = settings.other.get(AURACAST_FOLLOW).and_then(Value::as_bool) {
+            bluecaster_core::broadcast_volume::set_follow(follow);
+        }
         let legacy = settings.legacy_max_media_payload();
         let profiles: Vec<Profile> = profiles::load(&dir).iter().map(|p| to_ipc_profile(p, legacy)).collect();
         let active = Some(settings.last_profile.clone()).filter(|n| profiles.iter().any(|p| &p.name == n));
@@ -3544,7 +3556,9 @@ impl CoreState {
             if let Some(v) = &s.stream.voice {
                 lines.push(voice_line(&lang, &v.codec));
             }
-            if let Some(b) = s.stream.battery {
+            // Not a broadcast's: it has none (a receiver's own classic link,
+            // HomeBuddy's HFP, reported one beside it)
+            if let Some(b) = s.stream.battery.filter(|_| !bluecaster_core::broadcast_volume::live()) {
                 let template = bluecaster_core::messages::translate(&lang, "ui.home.battery", "Battery %d%%");
                 lines.push(bluecaster_core::messages::format_printf(&template, &[b.to_string()]));
             }
@@ -3565,7 +3579,11 @@ impl CoreState {
             language: lang,
             noise_modes: buds.map(|b| b.noise_modes.clone()).unwrap_or_default(),
             noise: buds.and_then(|b| b.noise),
-            battery: tray_battery(s.stream.battery, streaming, &s.settings),
+            battery: tray_battery(
+                s.stream.battery.filter(|_| !bluecaster_core::broadcast_volume::live()),
+                streaming,
+                &s.settings,
+            ),
         });
     }
 
@@ -4729,6 +4747,7 @@ impl CoreState {
         if let Some(follow) = b.follow_volume {
             bluecaster_core::broadcast_volume::set_follow(follow);
         }
+        self.remember_broadcast_volume();
         tracing::info!("broadcast \"{}\": quality {}, source {}", b.name, b.quality, req.source);
         self.begin_stream(req, None);
         self.start_assistants(jobs);
@@ -5052,6 +5071,7 @@ impl CoreState {
         // A broadcast's level: its receivers have no volume of ours
         if bluecaster_core::broadcast_volume::live() {
             bluecaster_core::broadcast_volume::set_level(volume);
+            self.remember_broadcast_volume();
             return;
         }
         if let Some(h) = self.service.host() {
@@ -5496,6 +5516,25 @@ impl CoreState {
         }
         self.service.set_settings(s);
         self.publish(Event::Crashes(Vec::new()));
+    }
+
+    /// The broadcast's level and follow saved as they are now (when changed)
+    fn remember_broadcast_volume(&self) {
+        let level = bluecaster_core::broadcast_volume::level();
+        let follow = bluecaster_core::broadcast_volume::follows();
+        let _tx = self.service.settings_tx();
+        let mut s = self.service.settings();
+        if s.other.get(AURACAST_VOLUME).and_then(Value::as_u64) == Some(u64::from(level))
+            && s.other.get(AURACAST_FOLLOW).and_then(Value::as_bool) == Some(follow)
+        {
+            return;
+        }
+        s.other.insert(AURACAST_VOLUME.into(), Value::from(level));
+        s.other.insert(AURACAST_FOLLOW.into(), Value::Bool(follow));
+        if let Err(e) = s.save(&self.config_dir()) {
+            tracing::warn!("cannot save the settings: {e}");
+        }
+        self.service.set_settings(s);
     }
 
     /// The UI hid its window to the tray (app.hidden_to_tray): v1's "still
@@ -6211,11 +6250,16 @@ impl CoreState {
             Method::AuracastSetFollowVolume { follow } => {
                 self.developer_only()?;
                 bluecaster_core::broadcast_volume::set_follow(follow);
+                self.remember_broadcast_volume();
                 Ok(Value::Bool(follow && self.service.broadcast_follows()))
             }
             Method::AuracastFollowVolume => {
                 self.developer_only()?;
                 Ok(Value::Bool(bluecaster_core::broadcast_volume::follows()))
+            }
+            Method::AuracastVolume => {
+                self.developer_only()?;
+                Ok(Value::from(bluecaster_core::broadcast_volume::level()))
             }
             Method::AuracastLastStart => {
                 self.developer_only()?;
