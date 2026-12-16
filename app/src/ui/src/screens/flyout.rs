@@ -64,6 +64,18 @@ pub struct Flyout {
     /// What clears it: the stream's state moving on, an adapter's driver
     /// changing (as on Home)
     seen: Option<(StreamState, String)>,
+    /// While an Auracast broadcast runs: its receivers (auracast.receivers)
+    receivers: Vec<ipc::AuracastReceiverStatus>,
+    rx_list: Entity<crate::ui::receivers::ReceiverList>,
+    _poll: gpui_kit::Task<()>,
+}
+
+/// How often the receivers are read while a broadcast runs
+const RECEIVERS_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// An Auracast broadcast runs or starts
+fn broadcasting(core: &Core) -> bool {
+    core.snap().is_some_and(|s| s.stream.broadcast.is_some() && stream_active(s.stream.state))
 }
 
 impl Flyout {
@@ -95,7 +107,49 @@ impl Flyout {
         let volume = cx.new(|cx| VolumeControl::new(false, window, cx));
         let quality = cx.new(|cx| QualityIndicator::new(window, cx));
         let seen = core.read(cx).snap().map(|s| (s.stream.state, adapter_drivers(s)));
-        Flyout { core, connect, volume, quality, mixer: None, req_error: None, seen }
+        let poll = cx.spawn(async move |this: gpui_kit::WeakEntity<Self>, cx: &mut gpui_kit::AsyncApp| {
+            loop {
+                let Ok(task) = this.update(cx, |this, cx| {
+                    if broadcasting(this.core.read(cx)) {
+                        Some(app::request::<ipc::AuracastReceivers>(ipc::Method::AuracastReceivers, cx))
+                    } else {
+                        if !this.receivers.is_empty() {
+                            this.receivers.clear();
+                            cx.notify();
+                        }
+                        None
+                    }
+                }) else {
+                    return;
+                };
+                if let Some(task) = task
+                    && let Ok(r) = task.await
+                    && this
+                        .update(cx, |this, cx| {
+                            if this.receivers != r.live {
+                                this.receivers = r.live;
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+                cx.background_executor().timer(RECEIVERS_POLL).await;
+            }
+        });
+        Flyout {
+            core,
+            connect,
+            volume,
+            quality,
+            mixer: None,
+            req_error: None,
+            seen,
+            receivers: Vec::new(),
+            rx_list: cx.new(|_| crate::ui::receivers::ReceiverList::new("fly-rx", true)),
+            _poll: poll,
+        }
     }
 
     /// As on Home (issue #86): no device yet, the way to add one
@@ -406,6 +460,12 @@ impl Render for Flyout {
                     body.push(self.volume.clone().into_any_element());
                 }
                 body.push(self.actions(cx).into_any_element());
+                // A broadcast's receivers: what each does, its channels, Reconnect
+                if !self.receivers.is_empty() && broadcasting(self.core.read(cx)) {
+                    let rows = self.receivers.iter().map(|r| crate::ui::receivers::RxRow::live(r, None)).collect();
+                    self.rx_list.update(cx, |l, cx| l.set(rows, true, cx));
+                    body.push(self.rx_list.clone().into_any_element());
+                }
             } else {
                 body.push(ui::muted(t("profile.empty"), cx).into_any_element());
             }

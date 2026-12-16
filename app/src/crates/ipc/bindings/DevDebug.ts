@@ -49,6 +49,21 @@ le_rtn_c_to_p?: number | null, le_rtn_p_to_c?: number | null,
  */
 le_interleaved: boolean, 
 /**
+ * Auracast BIG: interleaved BIS packing (the BIS take turns instead
+ * of one after the other)
+ */
+auracast_big_interleaved: boolean, 
+/**
+ * Auracast: a BIG that sends slowly while LE links are up beside it
+ * is not set up again
+ */
+auracast_keep_big_with_links: boolean, 
+/**
+ * Auracast assistant: receivers not reached, not playing or with a
+ * closed link are looked at again while the broadcast runs
+ */
+auracast_check_receivers: boolean, 
+/**
  * LE Audio jitter buffer: frames over the prefill base at the
  * start (0..=7); None: the default (3)
  */

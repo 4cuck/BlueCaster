@@ -708,6 +708,9 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             le_rtn_c_to_p: s.dev_debug.le_rtn_c_to_p,
             le_rtn_p_to_c: s.dev_debug.le_rtn_p_to_c,
             le_interleaved: s.dev_debug.le_interleaved,
+            auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
+            auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
+            auracast_check_receivers: s.dev_debug.auracast_check_receivers,
             le_buffer_margin: s.dev_debug.le_buffer_margin,
             le_buffer_trim: s.dev_debug.le_buffer_trim,
             le_send_lead: s.dev_debug.le_send_lead,
@@ -810,6 +813,9 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.le_rtn_c_to_p = b.le_rtn_c_to_p;
     d.le_rtn_p_to_c = b.le_rtn_p_to_c;
     d.le_interleaved = b.le_interleaved;
+    d.auracast_big_interleaved = b.auracast_big_interleaved;
+    d.auracast_keep_big_with_links = b.auracast_keep_big_with_links;
+    d.auracast_check_receivers = b.auracast_check_receivers;
     d.le_buffer_margin = b.le_buffer_margin;
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
@@ -1000,6 +1006,9 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         le_rtn_c_to_p: s.dev_debug.le_rtn_c_to_p.map(|r| r.min(15)),
         le_rtn_p_to_c: s.dev_debug.le_rtn_p_to_c.map(|r| r.min(15)),
         le_interleaved: s.dev_debug.le_interleaved,
+        auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
+        auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
+        auracast_check_receivers: s.dev_debug.auracast_check_receivers,
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_buffer_trim: s.dev_debug.le_buffer_trim,
         le_send_lead: s.dev_debug.le_send_lead.min(bt_host::SEND_LEAD_MAX),
@@ -2215,9 +2224,26 @@ fn assistant_log_line(line: &str, receivers: &[String]) -> String {
 /// Auracast tab asks every second, and they come from two files
 const RECEIVER_CANDIDATES_KEPT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// auracast.receivers; `candidates` as read from the saved devices
-fn auracast_receivers(candidates: Vec<ipc::AuracastReceiverCandidate>) -> ipc::AuracastReceivers {
+/// A receiver's own volume (VCP Volume_Setting 0-255) in percent
+fn volume_percent(setting: u8) -> u8 {
+    ((u32::from(setting) * 100 + 127) / 255) as u8
+}
+
+/// A percent as a VCP Volume_Setting (0-255)
+fn volume_setting(percent: u8) -> u8 {
+    ((u32::from(percent.min(100)) * 255 + 50) / 100) as u8
+}
+
+/// auracast.receivers; `candidates` as read from the saved devices, each
+/// with its own volume as `saved` keeps it (VCP Volume_Setting by address)
+fn auracast_receivers(
+    mut candidates: Vec<ipc::AuracastReceiverCandidate>,
+    saved: &std::collections::BTreeMap<String, u8>,
+) -> ipc::AuracastReceivers {
     use bluecaster_core::auracast_assist as assist;
+    for c in &mut candidates {
+        c.volume = saved.get(&c.address.to_ascii_uppercase()).copied().map(volume_percent);
+    }
     ipc::AuracastReceivers {
         candidates,
         live: assist::receivers()
@@ -2226,6 +2252,8 @@ fn auracast_receivers(candidates: Vec<ipc::AuracastReceiverCandidate>) -> ipc::A
                 address: r.address,
                 name: r.name,
                 asked: r.asked,
+                channels: r.channels,
+                volume: r.volume.map(volume_percent),
                 phase: r.phase.as_str().to_string(),
                 bis: r.bis,
                 detail: r.detail,
@@ -4658,7 +4686,17 @@ impl CoreState {
         self.developer_only()?;
         let settings = self.service.settings();
         let mut req = broadcast_request(b, settings.legacy_max_media_payload())?;
-        let jobs = assistant_jobs(b, &req)?;
+        let check = settings.dev_debug.auracast_check_receivers;
+        // Each speaker's own volume as last set: their balance stays
+        let config = self.config_dir();
+        let volumes = bluecaster_core::auracast_assist::saved_volumes(&config);
+        let jobs: Vec<_> = assistant_jobs(b, &req)?
+            .into_iter()
+            .map(|j| {
+                let volume = volumes.get(&j.address).copied();
+                bluecaster_core::auracast_assist::Job { check, volume, config: Some(config.clone()), ..j }
+            })
+            .collect();
         req.source = settings.received_source(req.source);
         req.mute_output = settings.mutes_output();
         if let Some(level) = b.volume {
@@ -4684,7 +4722,7 @@ impl CoreState {
         }
         let list: Vec<_> = bluecaster_core::auracast_assist::candidates(&self.config_dir())
             .into_iter()
-            .map(|c| ipc::AuracastReceiverCandidate { address: c.address, name: c.name, bass: c.bass })
+            .map(|c| ipc::AuracastReceiverCandidate { address: c.address, name: c.name, bass: c.bass, volume: None })
             .collect();
         *kept = Some((Instant::now(), list.clone()));
         list
@@ -6060,6 +6098,56 @@ impl CoreState {
                 }
                 Ok(Value::Bool(taken))
             }
+            Method::AuracastAnnounce { channel, rate, pcm } => {
+                use base64::Engine as _;
+                self.developer_only()?;
+                let bad = |why: String| bad_request("stream.bad_receiver", "auracast.announce", why);
+                let source = bluecaster_core::auracast_assist::channel_source(&channel)
+                    .ok_or_else(|| bad(format!("unknown channel \"{channel}\"")))?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(pcm.as_bytes())
+                    .map_err(|_| bad("pcm: not base64".into()))?;
+                let samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+                if !(8000..=48000).contains(&rate) || samples.len() > rate as usize * 10 {
+                    return Err(bad("pcm: 8-48 kHz, 10 s at most".into()));
+                }
+                let (_, s) = self.snapshot();
+                let streaming = s.stream.broadcast.is_some() && s.stream.state == StreamState::Streaming;
+                let on = streaming && pipeline::le::announce(source, samples, rate);
+                tracing::info!(
+                    "IPC: auracast.announce {channel}: {}",
+                    if on {
+                        "plays"
+                    } else if streaming {
+                        "no such output in the broadcast"
+                    } else {
+                        "no broadcast streams"
+                    }
+                );
+                Ok(Value::Bool(on))
+            }
+            Method::AuracastSetReceiverVolume { address, volume } => {
+                self.developer_only()?;
+                let setting = volume_setting(volume);
+                let asked = bluecaster_core::auracast_assist::set_volume(&address, setting);
+                if let Err(e) = bluecaster_core::auracast_assist::save_volume(&self.config_dir(), &address, setting) {
+                    tracing::warn!("Auracast: a receiver's volume not saved ({e})");
+                }
+                tracing::info!(
+                    "IPC: auracast.set_receiver_volume {volume}%: {}",
+                    if asked { "asked" } else { "kept for its next broadcast" }
+                );
+                Ok(Value::Bool(asked))
+            }
+            Method::AuracastReconnectReceiver { address } => {
+                self.developer_only()?;
+                let asked = bluecaster_core::auracast_assist::reconnect(&address);
+                tracing::info!(
+                    "IPC: auracast.reconnect_receiver: {}",
+                    if asked { "asked" } else { "not a receiver of the broadcast" }
+                );
+                Ok(Value::Bool(asked))
+            }
             Method::AuracastSetQuality { quality, rear_quality, latency } => {
                 self.developer_only()?;
                 let (preset, rear_preset, level) =
@@ -6210,7 +6298,8 @@ impl CoreState {
             Method::MeasureMicPutBack => self.measure_mic_put_back(None),
             Method::AuracastReceivers => {
                 self.developer_only()?;
-                Ok(json(&auracast_receivers(self.receiver_candidates())))
+                let saved = bluecaster_core::auracast_assist::saved_volumes(&self.config_dir());
+                Ok(json(&auracast_receivers(self.receiver_candidates(), &saved)))
             }
             Method::AuracastMixGet { channels, rear, sub } => {
                 self.developer_only()?;
@@ -7322,6 +7411,17 @@ fn local_stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_receivers_volume_goes_between_percent_and_vcp_and_back() {
+        assert_eq!(
+            (volume_setting(0), volume_setting(50), volume_setting(100), volume_setting(200)),
+            (0, 128, 255, 255)
+        );
+        for p in 0..=100 {
+            assert_eq!(volume_percent(volume_setting(p)), p);
+        }
+    }
 
     #[test]
     fn shared_radio_peers_are_valid_addresses_once_each() {

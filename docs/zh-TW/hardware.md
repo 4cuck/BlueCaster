@@ -73,8 +73,8 @@ BlueCaster 使用內建介面卡時，Windows 無法使用藍牙。Qualcomm 介�
 | beyerdynamic Free BYRD | 未提供 | ✅ 可正常播放（未提供編解碼器） | BlueCaster 不支援噪音控制 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | FiiO FW5 | 未提供 | ✅ LDAC · ❌ LHDC V3 | 其他編解碼器也都能正常使用。LDAC 需要 FiiO 的測試版韌體。由於沒有開放原始碼編碼器，不支援 LHDC V3 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
 | Moondrop Pudding | Edimax Bluetooth 5.4 Nano | ✅ LHDC | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
-| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
-| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio · ✅ 遊戲模式（48 kHz、6.25 ms、每聲道 138 kbps） | 噪音控制可用。僅短時間測試過 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio · ❌ 遊戲模式 | 選擇遊戲模式時，耳機仍以一般的 10 ms 訊框連線。僅短時間測試過 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | Moondrop Pills (ZZZ edition) | Edimax Bluetooth 5.4 Nano | ⚠️ LE Audio | 需在耳機上開啟 LE Audio。有短暫斷續。這款耳機的 LE Audio 本身就不穩定 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 
 ## 尚未驗證

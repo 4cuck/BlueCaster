@@ -249,6 +249,7 @@ Bir kablo yüklüyse yeni bir cihazın mikrofonu bu kabloya verilir: öncelikle 
 | Tam değerleri ayarlama | Bir noktaya tıklayın ve grafiğin altındaki alanları kullanın |
 | Klavyeyle kullanma | Tab tuşuyla bir noktaya gidin. Ok tuşları noktayı taşır (Shift ile daha büyük adımlar), Page Up / Page Down Q'yu değiştirir, Delete noktayı siler |
 | Noktaları dosyaya kaydetme | **Dışarı aktar**: AutoEq'in ve diğer birçok ekolayzer uygulamasının da kullandığı Equalizer APO biçimi |
+| Noktaları dosyadan yükleme | **İçeri aktar**: noktaları bir Equalizer APO veya AutoEq parametrik EQ dosyasındaki (.txt) en fazla 16 filtreyle değiştirir. Ön kazancı BlueCaster kendisi ayarlar |
 
 - Değişiklikler, cihaz akış yaparken yeniden bağlanmadan uygulanır.
 - BlueCaster, yükseltmelerin sesi bozmasını önlemek için düzeyi eğrinin en yüksek yükseltmesi kadar düşürür. Bu nedenle bir bandı yükseltmek, o bandı daha yüksek yapmak yerine geri kalan sesi kısar.

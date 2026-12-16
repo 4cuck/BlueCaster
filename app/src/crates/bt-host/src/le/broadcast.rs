@@ -391,12 +391,20 @@ impl LeCtx<'_> {
     /// The ISO sender's slow sending: the BIGs are terminated and created
     /// again (the advertising stays), [`MAX_RECREATES`] times at most
     pub(crate) fn on_slow_broadcast(&mut self, why: &str) {
+        let links = self.device_ids().into_iter().filter(|id| self.device(*id).is_some_and(|d| d.connected())).count();
         let Some(b) = self.core.broadcast.as_mut() else { return };
         if b.state != State::Streaming {
             return;
         }
         if b.recreates >= MAX_RECREATES || recreate_off() {
             tracing::warn!("Auracast: {why}; the BIG(s) stay ({} set up again so far)", b.recreates);
+            return;
+        }
+        // The LE links beside the BIGs take the air the BIGs lack: once they
+        // close or slow down the BIGs send in full again. Set up again, the
+        // receivers of BIS 2 and 3 of 4 often did not sync to it again.
+        if links > 0 && keep_big_with_links() {
+            tracing::warn!("Auracast: {why}, with {links} LE link(s) up beside it: the BIG(s) stay");
             return;
         }
         b.recreates += 1;
@@ -675,15 +683,43 @@ fn latency_override() -> Option<u16> {
     })
 }
 
-/// `BLUECASTER_AURACAST_BIG_PACKING=interleaved` (a test knob): the BIS
-/// subevents of a BIG take turns instead of one BIS after the other
-/// (sequential): receivers of BIS 2 and 3 in a BIG of 4 did not sync to a
-/// BIG set up again, those of BIS 1 and 4 did
+/// Developer > Tools > Auracast: BIGs that send slowly while LE links are
+/// up beside them are not set up again
+static KEEP_BIG_WITH_LINKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// BIGs that send slowly while an LE link is up (an assistant's, a
+/// headset's) stay as they are (true) or are set up again as without one
+/// (false, the default)
+pub fn set_keep_big_with_links(on: bool) {
+    KEEP_BIG_WITH_LINKS.store(on, std::sync::atomic::Ordering::Release);
+}
+
+fn keep_big_with_links() -> bool {
+    KEEP_BIG_WITH_LINKS.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Developer > Tools > Auracast: interleaved BIS packing
+static BIG_INTERLEAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The BIS subevents of each BIG created from now on (also one set up
+/// again) take turns (true) or come one BIS after the other (false, the
+/// default)
+pub fn set_big_interleaved(on: bool) {
+    BIG_INTERLEAVED.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// Interleaved by the setting ([`set_big_interleaved`]) or by
+/// `BLUECASTER_AURACAST_BIG_PACKING=interleaved` (the test knob it came
+/// from): the BIS subevents of a BIG take turns instead of one BIS after
+/// the other (sequential): receivers of BIS 2 and 3 in a BIG of 4 did not
+/// sync to a BIG set up again, those of BIS 1 and 4 did
 fn packing() -> u8 {
-    let interleaved =
+    let by_env =
         std::env::var("BLUECASTER_AURACAST_BIG_PACKING").is_ok_and(|v| v.trim().eq_ignore_ascii_case("interleaved"));
+    let interleaved = by_env || BIG_INTERLEAVED.load(std::sync::atomic::Ordering::Acquire);
     if interleaved {
-        tracing::info!("Auracast: interleaved BIS packing (BLUECASTER_AURACAST_BIG_PACKING)");
+        let why = if by_env { "BLUECASTER_AURACAST_BIG_PACKING" } else { "setting" };
+        tracing::info!("Auracast: interleaved BIS packing ({why})");
     }
     u8::from(interleaved)
 }

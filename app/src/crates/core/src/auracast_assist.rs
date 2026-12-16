@@ -29,6 +29,7 @@ use bt_host::{BtHost, LeDeviceId};
 use le_audio::bass;
 use le_audio::broadcast::{BroadcastGroup, BroadcastLayout};
 use le_audio::plan::ChannelSource;
+use le_audio::vcp_scale::VolumeState;
 
 /// How long a receiver is looked for
 const FIND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -53,11 +54,27 @@ pub struct Job {
     pub broadcast: usize,
     /// BIS indexes (1-based) in that broadcast's BIG; empty: the receiver picks
     pub bis: Vec<u8>,
+    /// The outputs it plays, as the API names them ("FL", "RR"; empty: not
+    /// named), each one's BIS in `bis` order
+    pub channels: Vec<String>,
+    /// Its own volume (VCP Volume_Setting 0-255), set each time it is
+    /// connected; None: left as it is
+    pub volume: Option<u8>,
+    /// The config folder where a volume changed on the speaker itself is
+    /// kept ([`save_volume`]); None: not kept
+    pub config: Option<std::path::PathBuf>,
     pub code: Option<String>,
     /// Close the link once the receiver plays (it keeps the broadcast; the
     /// source is not taken off at the stop): no LE connection beside the
     /// BIG while it runs
     pub leave: bool,
+    /// While the broadcast runs, look at the receiver again: one not
+    /// reached at the start is looked for again ([`LATE_RETRY_EVERY`]), one
+    /// whose link was closed ([`Job::leave`]) is connected to see that it
+    /// still plays ([`CHECK_EVERY`]), and one that keeps not playing is
+    /// told again past [`RESYNC_TRIES`] ([`RESYNC_LATER`]). Each look opens
+    /// an LE link beside the BIG for a few seconds.
+    pub check: bool,
 }
 
 /// With [`Job::leave`]: how long a receiver plays all the BIS it was asked
@@ -93,8 +110,25 @@ fn slow_link_off() -> bool {
 /// keeps the periodic advertising: told again after this long without BIS,
 /// and again as long after each try
 const RESYNC_AFTER: Duration = Duration::from_secs(3);
-/// Tries per loss (see [`Resync`]); then it is left as it is
+/// Tries per loss (see [`Resync`]); then it is left as it is, or with
+/// [`Job::check`] told again (Remove and Add Source) every [`RESYNC_LATER`]
 const RESYNC_TRIES: u32 = 3;
+/// With [`Job::check`]: after [`RESYNC_TRIES`], how long between the next tries
+const RESYNC_LATER: Duration = Duration::from_secs(30);
+/// With [`Job::check`]: a receiver not reached at the start is looked for
+/// again after this long, and again as long after each miss
+const LATE_RETRY_EVERY: Duration = Duration::from_secs(20);
+/// How long the broadcast's groups stay away before a receiver not reached
+/// stops being looked for: the broadcast ended
+const GONE_AFTER: Duration = Duration::from_secs(2);
+/// With [`Job::check`] and [`Job::leave`]: how often a receiver whose link
+/// was closed is connected to see that it still plays
+const CHECK_EVERY: Duration = Duration::from_secs(60);
+/// Reconnect asked again within this long after the last is left alone
+const KICK_AGAIN: Duration = Duration::from_secs(5);
+/// Connected again to a receiver whose link was closed: closed again after
+/// this long if it does not play (looked at again later)
+const REJOIN_FOR: Duration = Duration::from_secs(30);
 
 /// How often a receiver's link is checked while the broadcast runs; down at
 /// two checks in a row, it is connected again
@@ -122,8 +156,12 @@ enum Resync {
 
 /// The try due for a receiver without BIS for `lost_for`, `tries` made for
 /// this loss, the last `since_try` ago; None: nothing (yet)
-fn resync_due(lost_for: Duration, tries: u32, since_try: Option<Duration>) -> Option<Resync> {
-    if lost_for < RESYNC_AFTER || tries >= RESYNC_TRIES || since_try.is_some_and(|t| t < RESYNC_AFTER) {
+/// (`more`: [`Job::check`], past [`RESYNC_TRIES`] every [`RESYNC_LATER`])
+fn resync_due(lost_for: Duration, tries: u32, since_try: Option<Duration>, more: bool) -> Option<Resync> {
+    if tries >= RESYNC_TRIES {
+        return (more && since_try.is_none_or(|t| t >= RESYNC_LATER)).then_some(Resync::ReAdd);
+    }
+    if lost_for < RESYNC_AFTER || since_try.is_some_and(|t| t < RESYNC_AFTER) {
         return None;
     }
     Some(match tries {
@@ -184,7 +222,18 @@ pub fn job_for(
     }
     let Some(broadcast) = broadcast else { return Err("no channel".into()) };
     bis.sort_unstable();
-    Ok(Job { address: address.trim().to_ascii_uppercase(), name: name.to_string(), broadcast, bis, code, leave: false })
+    Ok(Job {
+        address: address.trim().to_ascii_uppercase(),
+        name: name.to_string(),
+        broadcast,
+        bis,
+        code,
+        leave: false,
+        check: false,
+        channels: channels.iter().map(|c| c.trim().to_ascii_uppercase()).collect(),
+        volume: None,
+        config: None,
+    })
 }
 
 /// What a receiver does now
@@ -235,6 +284,11 @@ pub struct Receiver {
     pub name: String,
     /// The BIS asked for (1-based, in its broadcast)
     pub asked: Vec<u8>,
+    /// The outputs it plays ([`Job::channels`])
+    pub channels: Vec<String>,
+    /// Its own volume (VCP Volume_Setting 0-255) as last read or set; None:
+    /// not known (no Volume Control Service, or not connected yet)
+    pub volume: Option<u8>,
     pub phase: Phase,
     /// The BIS it reports synchronized to
     pub bis: Vec<u8>,
@@ -250,6 +304,126 @@ pub struct Receiver {
 /// for one that looks for its receiver), and their receivers are no longer
 /// these
 static RECEIVERS: Mutex<(u64, Vec<Receiver>)> = Mutex::new((0, Vec::new()));
+
+/// Receivers asked to be connected again ([`reconnect`]): the start they
+/// belong to and their indexes
+static KICKS: Mutex<(u64, Vec<usize>)> = Mutex::new((0, Vec::new()));
+
+/// Asks the assistant of the receiver at `address` (of the broadcast
+/// running) to reach it again now: looked for if it was not reached,
+/// connected to if its link was closed, and told the source again if it
+/// does not play. False: no such receiver.
+pub fn reconnect(address: &str) -> bool {
+    let (run, index) = {
+        let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = list.1.iter().position(|r| r.address.eq_ignore_ascii_case(address.trim())) else {
+            return false;
+        };
+        (list.0, index)
+    };
+    let mut kicks = KICKS.lock().unwrap_or_else(|e| e.into_inner());
+    if kicks.0 != run {
+        *kicks = (run, Vec::new());
+    }
+    if !kicks.1.contains(&index) {
+        kicks.1.push(index);
+    }
+    true
+}
+
+/// The volume each receiver of a start is to have (VCP Volume_Setting) and
+/// whether it changed since its assistant last looked ([`set_volume`])
+static VOLUMES: Mutex<(u64, Vec<WantedVolume>)> = Mutex::new((0, Vec::new()));
+
+/// A receiver's volume to set (None: as it is), and whether it changed
+/// since its assistant last looked
+type WantedVolume = (Option<u8>, bool);
+
+/// Sets the own volume (VCP Volume_Setting 0-255) of the receiver at
+/// `address` of the running broadcast: written now if its link is up,
+/// else it is connected to for it; kept for each connection after. False:
+/// no such receiver.
+pub fn set_volume(address: &str, setting: u8) -> bool {
+    let (run, index) = {
+        let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = list.1.iter().position(|r| r.address.eq_ignore_ascii_case(address.trim())) else {
+            return false;
+        };
+        (list.0, index)
+    };
+    let mut v = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+    if v.0 != run {
+        return false;
+    }
+    if let Some(slot) = v.1.get_mut(index) {
+        *slot = (Some(setting), true);
+    }
+    true
+}
+
+/// The file of the receivers' own volumes ([`saved_volumes`])
+const VOLUMES_FILE: &str = "auracast_volumes.json";
+
+/// The own volume (VCP Volume_Setting 0-255) last set for each receiver,
+/// by its address: set again each time it is connected for a broadcast, so
+/// that the speakers keep their balance
+pub fn saved_volumes(config: &std::path::Path) -> std::collections::BTreeMap<String, u8> {
+    std::fs::read_to_string(config.join(VOLUMES_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Keeps `setting` as the own volume of the receiver at `address`
+pub fn save_volume(config: &std::path::Path, address: &str, setting: u8) -> std::io::Result<()> {
+    let mut all = saved_volumes(config);
+    all.insert(address.trim().to_ascii_uppercase(), setting);
+    let text = serde_json::to_string_pretty(&all).map_err(std::io::Error::other)?;
+    std::fs::write(config.join(VOLUMES_FILE), text)
+}
+
+/// The receiver at `i` changed its volume itself: set to that from now on,
+/// without writing it back
+fn keep_volume(i: At, setting: u8) {
+    let mut v = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+    if v.0 == i.run
+        && let Some(slot) = v.1.get_mut(i.index)
+        && !slot.1
+    {
+        slot.0 = Some(setting);
+    }
+}
+
+/// The volume the receiver at `i` is to have
+fn wanted_volume(i: At) -> Option<u8> {
+    let v = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+    if v.0 != i.run { None } else { v.1.get(i.index).and_then(|s| s.0) }
+}
+
+/// A volume [`set_volume`] asked for the receiver at `i` since the last look
+fn take_volume(i: At) -> Option<u8> {
+    let mut v = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+    if v.0 != i.run {
+        return None;
+    }
+    let slot = v.1.get_mut(i.index)?;
+    if !slot.1 {
+        return None;
+    }
+    slot.1 = false;
+    slot.0
+}
+
+/// [`reconnect`] asked for the receiver at `i` (once)
+fn take_kick(i: At) -> bool {
+    let mut kicks = KICKS.lock().unwrap_or_else(|e| e.into_inner());
+    if kicks.0 != i.run {
+        return false;
+    }
+    let before = kicks.1.len();
+    kicks.1.retain(|&x| x != i.index);
+    kicks.1.len() != before
+}
 
 /// The receivers of the broadcast running (or of the last one)
 pub fn receivers() -> Vec<Receiver> {
@@ -321,12 +495,16 @@ impl Assistants {
                     address: j.address.clone(),
                     name: j.name.clone(),
                     asked: j.bis.clone(),
+                    channels: j.channels.clone(),
+                    volume: None,
                     phase: Phase::Waiting,
                     bis: Vec::new(),
                     detail: String::new(),
                     battery: None,
                 })
                 .collect();
+            *VOLUMES.lock().unwrap_or_else(|e| e.into_inner()) =
+                (list.0, jobs.iter().map(|j| (j.volume, false)).collect());
             list.0
         };
         if jobs.is_empty() {
@@ -409,6 +587,65 @@ struct Link {
     /// Connected again (`keep`): the receive states with that broadcast,
     /// as read
     kept: Vec<(u16, Vec<u8>)>,
+    /// Its Volume Control Service: Volume State and Volume Control Point
+    vcs: Option<(u16, u16)>,
+    /// Notifications of its Volume State: its own buttons change it
+    volume_watch: Option<mpsc::Receiver<Vec<u8>>>,
+}
+
+/// The receiver's own volume read through `vcs` (shown with its state)
+fn read_volume(host: &BtHost, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Option<VolumeState> {
+    let s = host.le_read(id, vcs.0).ok().and_then(|v| VolumeState::parse(&v))?;
+    update(i, |r| r.volume = Some(s.setting));
+    Some(s)
+}
+
+/// Sets the receiver's own volume (and unmutes it above 0): Set Absolute
+/// Volume with the Change_Counter just read, once more after an Invalid
+/// Change Counter (it moved meanwhile)
+fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: &dyn Fn(&str)) {
+    use le_audio::vcp_scale::{ATT_ERROR_INVALID_CHANGE_COUNTER, OP_UNMUTE, cp_set_absolute_volume, cp_simple};
+    let Some(vcs) = link.vcs else {
+        out(&format!("Assistant {who}: no Volume Control Service; its volume stays"));
+        return;
+    };
+    for _ in 0..2 {
+        let Some(s) = read_volume(host, i, link.id, vcs) else { return };
+        if s.setting == setting && (!s.mute || setting == 0) {
+            return;
+        }
+        if s.setting != setting {
+            match host.le_write(link.id, vcs.1, cp_set_absolute_volume(s.change_counter, setting).to_vec()) {
+                Err(ATT_ERROR_INVALID_CHANGE_COUNTER) => continue,
+                Err(e) => {
+                    out(&format!("Assistant {who}: volume not set (0x{e:02X})"));
+                    return;
+                }
+                Ok(()) => out(&format!("Assistant {who}: volume {} -> {setting} of 255", s.setting)),
+            }
+        }
+        if s.mute && setting > 0 {
+            let counter = read_volume(host, i, link.id, vcs).map_or(s.change_counter, |n| n.change_counter);
+            let _ = host.le_write(link.id, vcs.1, cp_simple(OP_UNMUTE, counter).to_vec());
+        }
+        // No read back: each GATT operation takes a connection event beside
+        // the BIG; the Volume State notification tells the new volume
+        update(i, |r| r.volume = Some(setting));
+        return;
+    }
+    out(&format!("Assistant {who}: volume not set (the change counter kept moving)"));
+}
+
+/// On each connection: the volume asked for, else the one it has, read
+fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str)) {
+    match wanted_volume(i) {
+        Some(v) => write_volume(host, i, link, v, who, out),
+        None => {
+            if let Some(vcs) = link.vcs {
+                read_volume(host, i, link.id, vcs);
+            }
+        }
+    }
 }
 
 /// A Broadcast Receive State told; the state when it has a source
@@ -519,7 +756,12 @@ fn connect(
             take_off(host, id, cp, old.source_id, old.subgroups.len(), who, out);
         }
     }
-    let link = Link { id, cp, watches, kept };
+    let vcs = services.iter().find(|s| s.uuid16 == le_audio::defs::UUID_SERVICE_VCS).and_then(|s| {
+        let of = |uuid: u16| s.chars.iter().find(|c| c.uuid16 == uuid).map(|c| c.value_handle);
+        Some((of(le_audio::vcp_scale::UUID_VOLUME_STATE)?, of(le_audio::vcp_scale::UUID_VOLUME_CONTROL_POINT)?))
+    });
+    let volume_watch = vcs.and_then(|(state, _)| host.le_watch(id, state).ok());
+    let link = Link { id, cp, watches, kept, vcs, volume_watch };
     link.show_changes(who, out);
     out(&format!("Assistant {who}: ready"));
     set_phase(i, Phase::Ready, "");
@@ -644,6 +886,53 @@ fn plays_all_asked(asked: &[u8], synced: &[u8]) -> bool {
     !synced.is_empty() && asked.iter().all(|b| synced.contains(b))
 }
 
+/// The phase of the receiver at `i` now
+fn phase_of(i: At) -> Option<Phase> {
+    let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+    (list.0 == i.run).then(|| list.1.get(i.index).map(|r| r.phase)).flatten()
+}
+
+/// A receiver not reached with the others: looked for again while the
+/// broadcast runs, every [`LATE_RETRY_EVERY`] with [`Job::check`] (not one
+/// without BASS: it never will be) and at once when [`reconnect`] asks.
+/// None: the broadcast stopped first.
+fn connect_later(
+    host: &BtHost,
+    i: At,
+    job: &Job,
+    stopped: &dyn Fn() -> bool,
+    turn: &Mutex<()>,
+    out: &dyn Fn(&str),
+) -> Option<Link> {
+    let who = job.address.as_str();
+    let mut next = Instant::now() + LATE_RETRY_EVERY;
+    // No groups for a moment (a call to the stack that timed out) is not
+    // the broadcast's end
+    let mut gone_since: Option<Instant> = None;
+    loop {
+        if host.le_broadcast_groups().is_empty() {
+            if gone_since.get_or_insert_with(Instant::now).elapsed() >= GONE_AFTER {
+                return None;
+            }
+        } else {
+            gone_since = None;
+        }
+        if stopped() || superseded(i.run) {
+            return None;
+        }
+        let kicked = take_kick(i);
+        let hopeless = matches!(phase_of(i), Some(Phase::NoBass));
+        if kicked || (job.check && !hopeless && Instant::now() >= next) {
+            out(&format!("Assistant {who}: looking for it again{}", if kicked { " (asked)" } else { "" }));
+            if let Some(l) = connect(host, i, who, stopped, turn, out, None) {
+                return Some(l);
+            }
+            next = Instant::now() + LATE_RETRY_EVERY;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// One receiver from connection to stop (see the module's description)
 fn assist(
     host: &BtHost,
@@ -655,10 +944,18 @@ fn assist(
     out: &dyn Fn(&str),
 ) {
     let who = job.address.as_str();
-    let link = connect(host, i, who, stopped, turn, out, None);
-    let plan = link.as_ref().map(|_| source_of(host, job, stopped));
+    let first = connect(host, i, who, stopped, turn, out, None);
+    let mut plan = first.as_ref().map(|_| source_of(host, job, stopped));
     start.wait();
-    let Some(mut link) = link else { return };
+    let mut link = match first {
+        Some(l) => l,
+        None => {
+            // Not reached with the others: joins while the broadcast runs
+            let Some(l) = connect_later(host, i, job, stopped, turn, out) else { return };
+            plan = Some(source_of(host, job, stopped));
+            l
+        }
+    };
     let (g, source) = match plan {
         Some(Ok(p)) if !stopped() => p,
         other => {
@@ -674,6 +971,8 @@ fn assist(
         }
     };
     let (mut id, mut cp) = (link.id, link.cp);
+    // Its own volume before it plays
+    settle_volume(host, i, &link, who, out);
     link.show_changes(who, out);
     out(&format!(
         "Assistant {who}: Add Source \"{}\" (Broadcast_ID 0x{:06X}, SID {}, {} address, BIS_Sync {:08X?})",
@@ -713,8 +1012,88 @@ fn assist(
     let mut reconnect_at: Option<Instant> = None;
     // Receive states read when it was connected again
     let mut read: Vec<(u16, Vec<u8>)> = Vec::new();
+    // [`Job::check`] with [`Job::leave`]: when its closed link was last
+    // looked at; connected again to look, since when (closed again after
+    // [`REJOIN_FOR`] if it does not play)
+    let mut last_look = Instant::now();
+    let mut rejoined: Option<Instant> = None;
+    // [`reconnect`] asked while connected: the source is told again at once
+    let mut readd_now = false;
+    // A volume asked while its link was closed: connected to for it
+    let mut volume_look = false;
+    // The last Reconnect acted on: another within KICK_AGAIN is left (each
+    // one takes the source off and on again: silence on that speaker)
+    let mut last_kick: Option<Instant> = None;
     while !stopped() {
         let mut idle = true;
+        let mut kicked = take_kick(i);
+        if kicked && last_kick.is_some_and(|t| t.elapsed() < KICK_AGAIN) {
+            out(&format!("Assistant {who}: asked to reach it again too soon after the last; left"));
+            kicked = false;
+        }
+        if kicked {
+            last_kick = Some(Instant::now());
+            out(&format!("Assistant {who}: asked to reach it again"));
+            if !left {
+                if host.le_connected(id) {
+                    readd_now = true;
+                } else {
+                    (down_checks, reconnect_at) = (down_checks.max(2), None);
+                }
+            }
+        }
+        if let Some(v) = take_volume(i) {
+            if !left && host.le_connected(id) {
+                write_volume(host, i, &link, v, who, out);
+            } else if left {
+                volume_look = true;
+            }
+            // A link down (not closed on purpose): set when connected again
+        }
+        if left && (kicked || volume_look || (job.check && last_look.elapsed() >= CHECK_EVERY)) {
+            last_look = Instant::now();
+            volume_look = false;
+            out(&format!("Assistant {who}: connecting again to see that it plays"));
+            if let Some(mut l) = connect(host, i, who, stopped, turn, out, Some(g.broadcast_id)) {
+                read = std::mem::take(&mut l.kept);
+                (id, cp) = (l.id, l.cp);
+                link = l;
+                settle_volume(host, i, &link, who, out);
+                left = false;
+                rejoined = Some(Instant::now());
+                (down_checks, reconnect_at) = (0, None);
+                (lost_since, resyncs, last_resync) = (None, 0, None);
+                (slowed, slow_check, playing_since) = (false, None, None);
+                // It played: without BIS now it is told again
+                played = true;
+                if read.is_empty() {
+                    out(&format!("Assistant {who}: it has no source of the broadcast; Add Source again"));
+                    if let Err(e) = host.le_write(id, cp, bass::add_source(&source)) {
+                        out(&format!("Assistant {who}: Add Source refused (0x{e:02X})"));
+                    }
+                    (source_id, code_sent) = (None, false);
+                }
+            }
+            continue;
+        }
+        // Its volume changed on the speaker (or by a write): shown as it
+        // is, and one changed on the speaker is kept as its own
+        if let Some(rx) = &link.volume_watch {
+            while let Ok(v) = rx.try_recv() {
+                if let Some(s) = VolumeState::parse(&v) {
+                    let mut was = None;
+                    update(i, |r| was = r.volume.replace(s.setting));
+                    if was.is_some_and(|w| w != s.setting) {
+                        keep_volume(i, s.setting);
+                        if let Some(config) = &job.config
+                            && let Err(e) = save_volume(config, &job.address, s.setting)
+                        {
+                            out(&format!("Assistant {who}: its volume not saved ({e})"));
+                        }
+                    }
+                }
+            }
+        }
         let mut got = std::mem::take(&mut read);
         for (h, rx) in &link.watches {
             while let Ok(v) = rx.try_recv() {
@@ -821,6 +1200,7 @@ fn assist(
                     read = std::mem::take(&mut l.kept);
                     (id, cp) = (l.id, l.cp);
                     link = l;
+                    settle_volume(host, i, &link, who, out);
                     (down_checks, reconnect_at) = (0, None);
                     (lost_since, resyncs, last_resync) = (None, 0, None);
                     // Slowed again once it plays
@@ -838,18 +1218,46 @@ fn assist(
             }
             continue;
         }
-        if !left
-            && down_checks == 0
-            && let (Some(lost), Some(sid)) = (lost_since, source_id)
-            && let Some(how) = resync_due(lost.elapsed(), resyncs, last_resync.map(|t| t.elapsed()))
-        {
+        // Connected again to look and still not playing: closed again,
+        // looked at later
+        if let Some(t) = rejoined {
+            if left || playing_since.is_some() {
+                rejoined = None;
+            } else if t.elapsed() >= REJOIN_FOR {
+                out(&format!("Assistant {who}: it does not play; closing the link, looked at again later"));
+                set_phase(i, Phase::Failed, "does not play");
+                set_bis(i, Vec::new());
+                host.le_disconnect(id);
+                (left, rejoined) = (true, None);
+                continue;
+            }
+        }
+        let due = match (lost_since, source_id) {
+            _ if left || down_checks != 0 => None,
+            (_, None) => None,
+            (_, Some(_)) if readd_now => Some(Resync::ReAdd),
+            (Some(lost), Some(_)) => resync_due(lost.elapsed(), resyncs, last_resync.map(|t| t.elapsed()), job.check),
+            (None, Some(_)) => None,
+        };
+        // A Reconnect is acted on here or not at all: one asked before the
+        // source was added (or while the link went down) never fires later
+        readd_now = false;
+        if let (Some(how), Some(sid)) = (due, source_id) {
             resyncs += 1;
             last_resync = Some(Instant::now());
-            out(&format!(
-                "Assistant {who}: no BIS for {} ms (PA {}): {how:?} ({resyncs} of {RESYNC_TRIES})",
-                lost.elapsed().as_millis(),
-                if lost_pa { "lost" } else { "kept" }
-            ));
+            let tries = if resyncs <= RESYNC_TRIES {
+                format!("{resyncs} of {RESYNC_TRIES}")
+            } else {
+                format!("try {resyncs}, every {} s", RESYNC_LATER.as_secs())
+            };
+            match lost_since {
+                Some(lost) => out(&format!(
+                    "Assistant {who}: no BIS for {} ms (PA {}): {how:?} ({tries})",
+                    lost.elapsed().as_millis(),
+                    if lost_pa { "lost" } else { "kept" }
+                )),
+                None => out(&format!("Assistant {who}: told the source again as asked: {how:?}")),
+            }
             let modify = |bis: &[u32]| {
                 let m = bass::modify_source(sid, source.pa_sync, source.pa_interval, bis);
                 if let Err(e) = host.le_write(id, cp, m) {
@@ -982,14 +1390,18 @@ mod tests {
     fn a_receiver_that_lost_its_bis_is_told_again_three_ways() {
         let s = Duration::from_secs;
         // Not before RESYNC_AFTER without BIS
-        assert_eq!(resync_due(s(2), 0, None), None);
-        assert_eq!(resync_due(s(3), 0, None), Some(Resync::Modify));
+        assert_eq!(resync_due(s(2), 0, None, false), None);
+        assert_eq!(resync_due(s(3), 0, None, false), Some(Resync::Modify));
         // Each try waits as long after the last
-        assert_eq!(resync_due(s(4), 1, Some(s(1))), None);
-        assert_eq!(resync_due(s(6), 1, Some(s(3))), Some(Resync::Toggle));
-        assert_eq!(resync_due(s(9), 2, Some(s(3))), Some(Resync::ReAdd));
+        assert_eq!(resync_due(s(4), 1, Some(s(1)), false), None);
+        assert_eq!(resync_due(s(6), 1, Some(s(3)), false), Some(Resync::Toggle));
+        assert_eq!(resync_due(s(9), 2, Some(s(3)), false), Some(Resync::ReAdd));
         // Then it is left as it is
-        assert_eq!(resync_due(s(60), 3, Some(s(30))), None);
+        assert_eq!(resync_due(s(60), 3, Some(s(30)), false), None);
+        // Or, looked at again (Job::check), told again every RESYNC_LATER
+        assert_eq!(resync_due(s(20), 3, Some(s(10)), true), None);
+        assert_eq!(resync_due(s(40), 3, Some(s(30)), true), Some(Resync::ReAdd));
+        assert_eq!(resync_due(s(400), 12, Some(s(30)), true), Some(Resync::ReAdd));
     }
 
     #[test]
