@@ -769,6 +769,7 @@
   "ui.dev.auracast_keep_big_hint": "При замедлении передачи звук ненадолго заикается, а не пропадает.",
   "ui.dev.auracast_rx_again": "Подключить снова",
   "ui.dev.auracast_rx_again_hint": "Вернуть этот приёмник, не останавливая трансляцию: найти его, подключиться и заново отдать ему его BIS.",
+  "ui.dev.auracast_broadcast_start": "Начать трансляцию",
   "ui.dev.auracast_broadcast_stop": "Остановить трансляцию",
   "ui.dev.auracast_rx_say_hint": "Ненадолго прерывает музыку на этой колонке, чтобы озвучить канал.",
   "ui.dev.auracast_rx_say_failed": "Невозможно озвучить канал: в Windows не установлен ни один голос.",

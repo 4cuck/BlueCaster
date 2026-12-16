@@ -104,6 +104,11 @@ pub struct McpModule {
     long_reads: HashMap<(u16, u16), Vec<u8>>,
     /// The host's events: each button command for the IPC clients
     events: Option<Sender<HostEvent>>,
+    /// Broadcast receivers not let to control the player that pressed
+    /// Pause: the media state each one is shown (its own), by connection.
+    /// Xiaomi Buds 5 leave the BIS on their button and come back only once
+    /// they see playing again; the player itself is not touched.
+    own_state: HashMap<u16, u8>,
 }
 
 fn le32(v: i32) -> Vec<u8> {
@@ -125,6 +130,7 @@ impl McpModule {
             last: MediaInfo::default(),
             long_reads: HashMap::new(),
             events: None,
+            own_state: HashMap::new(),
         }
     }
 
@@ -146,7 +152,7 @@ impl McpModule {
             _ if handle == h.position => le32(mi.position_now(now_ms())),
             _ if handle == h.speed => vec![mi.playback_speed() as u8],
             _ if handle == h.seeking_speed => vec![0],
-            _ if handle == h.state => vec![mi.state],
+            _ if handle == h.state => vec![self.own_state.get(&con).copied().unwrap_or(mi.state)],
             _ if handle == h.opcodes => mi.opcodes_supported().to_le_bytes().to_vec(),
             _ if handle == h.ccid => vec![CCID_GMCS],
             _ => return Err(ATT_ERROR_READ_NOT_PERMITTED),
@@ -164,6 +170,21 @@ impl McpModule {
             return Err(ATT_ERROR_VALUE_CHANGED_DURING_READ_LONG);
         }
         Ok(value)
+    }
+
+    /// Shows the connection `con` the media state `state` as its own (the
+    /// player's own state again once it is the same)
+    fn show_own_state(&mut self, con: u16, state: u8) {
+        if state == self.backend.info().state {
+            self.own_state.remove(&con);
+        } else {
+            self.own_state.insert(con, state);
+        }
+        let handle = self.h.state;
+        self.poster.post(move |ctx| {
+            let sent = ctx.gatt_server().notify(con, handle, &[state]);
+            tracing::info!("MCP: media state 0x{state:02X} shown to 0x{con:04x} alone{}", if sent { "" } else { " (not notified)" });
+        });
     }
 
     /// What to notify since the clients were last told (v1 publish)
@@ -279,7 +300,14 @@ fn send(server: &mut GattServer, handle: u16, value: &[u8], text: bool) {
 
 /// BTstack thread: tell the clients what changed since the last call
 fn publish(ctx: &mut LeCtx<'_>) {
+    // A receiver let to control the player again sees the player's state
+    let kept: Vec<u16> = match ctx.module_mut::<McpModule>() {
+        Some(m) => m.own_state.keys().copied().collect(),
+        None => return,
+    };
+    let let_again: Vec<u16> = kept.into_iter().filter(|&c| ctx.silenced_peer(c).is_none()).collect();
     let Some(m) = ctx.module_mut::<McpModule>() else { return };
+    m.own_state.retain(|c, _| !let_again.contains(c));
     let notes = m.publish_values(now_ms());
     // Playing again (from the PC, say): no receiver's pause stands
     if m.last.state == le_audio::mcp_model::STATE_PLAYING {
@@ -288,10 +316,36 @@ fn publish(ctx: &mut LeCtx<'_>) {
     if !notes.is_empty() {
         tracing::debug!("MCP: publishing {:04X?}", notes.iter().map(|(h, _, _)| *h).collect::<Vec<_>>());
     }
+    let (state_handle, own): (u16, Vec<u16>) = (m.h.state, m.own_state.keys().copied().collect());
     let server = ctx.gatt_server();
     for (handle, value, text) in notes {
+        // A receiver shown its own state keeps it
+        if handle == state_handle && !own.is_empty() {
+            for con in server.clients() {
+                if !own.contains(&con) {
+                    let mtu = server.mtu(con);
+                    server.notify(con, handle, fit(&value, mtu, text));
+                }
+            }
+            continue;
+        }
         send(server, handle, &value, text);
     }
+}
+
+/// BTstack thread: the receiver `from` (an Auracast receiver unmuted from
+/// the app) shown playing again if it was shown its own pause. False: it
+/// was not.
+pub(crate) fn resume_receiver(ctx: &mut LeCtx<'_>, from: [u8; 6]) -> bool {
+    let cons: Vec<u16> = match ctx.module_mut::<McpModule>() {
+        Some(m) => m.own_state.keys().copied().collect(),
+        None => return false,
+    };
+    let Some(con) = cons.into_iter().find(|&c| ctx.peer_identity(c) == Some(from)) else { return false };
+    let Some(m) = ctx.module_mut::<McpModule>() else { return false };
+    m.own_state.remove(&con);
+    m.show_own_state(con, le_audio::mcp_model::STATE_PLAYING);
+    true
 }
 
 /// BTstack thread: the control point result (a client without control
@@ -335,6 +389,7 @@ impl LeModule for McpModule {
             .filter(|&acl| acl != CON_HANDLE_INVALID)
             .collect();
         self.long_reads.retain(|(con, _), _| up.contains(con));
+        self.own_state.retain(|con, _| up.contains(con));
     }
 
     fn add_gatt_services(&mut self, server: &mut GattServerBuilder<'_>) {
@@ -394,8 +449,25 @@ impl LeModule for McpModule {
             if write.handle == self.h.cp
                 && let Some(&op) = write.value.first()
             {
-                tracing::info!("MCP: {} from {} ignored (Auracast receiver)", opcode_name(op), crate::addr_str(&addr));
-                (self.reply_later)(write.con, op, RESULT_COMMAND_CANNOT_BE_COMPLETED);
+                use le_audio::mcp_model::{OP_PAUSE, OP_PLAY, RESULT_SUCCESS, STATE_PAUSED, STATE_PLAYING};
+                // Its own pause / play: shown to it alone, the player goes on
+                let own = match op {
+                    OP_PAUSE => Some(STATE_PAUSED),
+                    OP_PLAY => Some(STATE_PLAYING),
+                    _ => None,
+                };
+                if let Some(state) = own {
+                    tracing::info!(
+                        "MCP: {} from {} kept to it (Auracast receiver not let to control the player)",
+                        opcode_name(op),
+                        crate::addr_str(&addr)
+                    );
+                    self.show_own_state(write.con, state);
+                    (self.reply_later)(write.con, op, RESULT_SUCCESS);
+                } else {
+                    tracing::info!("MCP: {} from {} ignored (Auracast receiver)", opcode_name(op), crate::addr_str(&addr));
+                    (self.reply_later)(write.con, op, RESULT_COMMAND_CANNOT_BE_COMPLETED);
+                }
             }
             return if write.handle == self.h.cp || write.handle == self.h.position {
                 Ok(())

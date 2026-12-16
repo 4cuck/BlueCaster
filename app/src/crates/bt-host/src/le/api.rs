@@ -837,6 +837,12 @@ impl BtHost {
         self.le_run(RUN_TIMEOUT, move |ctx| super::modules::mcp::player_command(ctx, from, op)).unwrap_or(false)
     }
 
+    /// An Auracast receiver unmuted from the app: shown playing again if
+    /// its own Pause was kept to it (it comes back to its BIS on that)
+    pub fn le_resume_receiver(&self, from: [u8; 6]) -> bool {
+        self.le_run(RUN_TIMEOUT, move |ctx| super::modules::mcp::resume_receiver(ctx, from)).unwrap_or(false)
+    }
+
     pub fn le_broadcast_groups(&self) -> Vec<le_audio::broadcast::BroadcastGroup> {
         self.le_run(RUN_TIMEOUT, |ctx| ctx.broadcast_groups()).unwrap_or_default()
     }

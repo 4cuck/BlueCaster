@@ -1325,6 +1325,11 @@ fn assist(
                     if let Err(e) = host.le_write(id, cp, w) {
                         out(&format!("Assistant {who}: Modify Source refused (0x{e:02X})"));
                     }
+                    // Shown its own pause (Xiaomi Buds 5 without control):
+                    // shown playing, it comes back to its BIS only on that
+                    if !m && let Some(a) = bt_host::parse_addr(&job.address) && host.le_resume_receiver(a) {
+                        out(&format!("Assistant {who}: shown playing again (its own pause was kept to it)"));
+                    }
                     // Its own pause is over once muted from here: no Play at its return
                     (muted, paused) = (m, false);
                     update(i, |r| r.muted = m);

@@ -769,6 +769,7 @@
   "ui.dev.auracast_keep_big_hint": "发送变慢时，声音只会短暂卡顿，而不会中断。",
   "ui.dev.auracast_rx_again": "重新连接",
   "ui.dev.auracast_rx_again_hint": "不停止广播，重新连接此接收器：查找、连接并重新指定它的 BIS。",
+  "ui.dev.auracast_broadcast_start": "开始广播",
   "ui.dev.auracast_broadcast_stop": "停止广播",
   "ui.dev.auracast_rx_say_hint": "此扬声器会暂停音乐，短暂播报自己的声道。",
   "ui.dev.auracast_rx_say_failed": "未安装 Windows 语音，无法播报声道。",

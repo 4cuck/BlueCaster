@@ -769,6 +769,7 @@
   "ui.dev.auracast_keep_big_hint": "Коли передавання сповільнюється, звук ненадовго заїкається, а не зникає.",
   "ui.dev.auracast_rx_again": "Підключити знову",
   "ui.dev.auracast_rx_again_hint": "Повернути цей приймач, не зупиняючи трансляцію: знайти його, підключитися і знову віддати йому його BIS.",
+  "ui.dev.auracast_broadcast_start": "Почати трансляцію",
   "ui.dev.auracast_broadcast_stop": "Зупинити трансляцію",
   "ui.dev.auracast_rx_say_hint": "Ненадовго перериває музику на цій колонці, щоб озвучити канал.",
   "ui.dev.auracast_rx_say_failed": "Неможливо озвучити канал: у Windows не встановлено жодного голосу.",

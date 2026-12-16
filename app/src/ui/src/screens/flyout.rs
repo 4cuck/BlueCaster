@@ -188,7 +188,9 @@ impl Flyout {
         // the title's place, no battery, codec or microphone. While it runs
         // or starts only: one that ended in an error keeps its name until
         // the next stream, and Connect is for the device again
-        let broadcast = s.broadcast.as_ref().filter(|_| stream_active(s.state));
+        // Or the last one, to start again (nothing ran after it)
+        let again = crate::ui::stream::idle_broadcast(snap);
+        let broadcast = s.broadcast.as_ref().filter(|_| stream_active(s.state)).or(again.as_ref());
         let parts = if broadcast.is_some() { FlyoutParts { battery: false, ..parts } } else { parts };
         let entry = entry.filter(|_| broadcast.is_none());
 

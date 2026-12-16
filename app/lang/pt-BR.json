@@ -769,6 +769,7 @@
   "ui.dev.auracast_keep_big_hint": "Quando o envio fica lento, o som engasga brevemente em vez de cortar.",
   "ui.dev.auracast_rx_again": "Reconectar",
   "ui.dev.auracast_rx_again_hint": "Alcançar este receptor de novo sem parar a transmissão: procurá-lo, conectar e dar a ele seus BIS de novo.",
+  "ui.dev.auracast_broadcast_start": "Iniciar transmissão",
   "ui.dev.auracast_broadcast_stop": "Parar transmissão",
   "ui.dev.auracast_rx_say_hint": "Interrompe a música neste alto-falante por um instante para anunciar o canal.",
   "ui.dev.auracast_rx_say_failed": "Não é possível anunciar o canal porque nenhuma voz do Windows está instalada.",
