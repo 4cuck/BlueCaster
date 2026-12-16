@@ -333,9 +333,10 @@ Development / testing:
                         the playback EQ on, a point as <Hz>:<dB>[:<Q>[:<type>]]
                         (type peak, lowshelf, highshelf, highpass, lowpass;
                         Q 1 and peak when left out)
-  --headset-mic-toggle <on_s>,<off_s>
+  --headset-mic-toggle <on_s>,<off_s>[,<on_s>,<off_s>...]
                         headset mode on <on_s> seconds after streaming starts
-                        and off at <off_s> (the voice link and back to A2DP)
+                        and off at <off_s> (the voice link and back to A2DP),
+                        as often as given
   --noise-control <off|anc|transparency|adaptive>
                         AirPods: ask for this listening mode once the earbuds
                         offer it
@@ -412,8 +413,8 @@ struct Args {
     /// --mic-gain, --mic-noise-suppression, --mic-compressor: the
     /// microphone's processing
     mic_processing: ipc::MicProcessing,
-    /// --headset-mic-toggle: headset mode on and off at these seconds
-    headset_mic_toggle: Option<(u64, u64)>,
+    /// --headset-mic-toggle: headset mode on, off, on, ... at these seconds
+    headset_mic_toggle: Vec<u64>,
     /// --noise-control: the listening mode asked for once offered
     noise_control: Option<ipc::NoiseMode>,
     script: Option<PathBuf>,
@@ -648,7 +649,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         voice_codec: None,
         mic_rate: None,
         mic_processing: ipc::MicProcessing::default(),
-        headset_mic_toggle: None,
+        headset_mic_toggle: Vec::new(),
         noise_control: None,
         script: None,
         allow_writes: false,
@@ -817,12 +818,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--eq" => a.eq = parse_eq(&value(&mut it, "--eq")?)?,
             "--headset-mic-toggle" => {
                 let v = value(&mut it, "--headset-mic-toggle")?;
-                let (on, off) = v
-                    .split_once(',')
-                    .and_then(|(on, off)| Some((on.trim().parse::<u64>().ok()?, off.trim().parse::<u64>().ok()?)))
-                    .filter(|(on, off)| on < off)
-                    .ok_or("--headset-mic-toggle takes <on_s>,<off_s> with on before off")?;
-                a.headset_mic_toggle = Some((on, off));
+                let secs: Option<Vec<u64>> = v.split(',').map(|s| s.trim().parse::<u64>().ok()).collect();
+                a.headset_mic_toggle = secs
+                    .filter(|s| s.len() >= 2 && s.windows(2).all(|w| w[0] < w[1]))
+                    .ok_or("--headset-mic-toggle takes <on_s>,<off_s>[,<on_s>,<off_s>...] in ascending order")?;
             }
             "--noise-control" => {
                 a.noise_control = Some(match value(&mut it, "--noise-control")?.as_str() {
@@ -1241,7 +1240,7 @@ pub fn run(args: &[String]) -> i32 {
     }
     // --headset-mic-toggle: the stack offers HFP audio from the start, as
     // a stream started in headset mode would
-    if a.headset_mic_toggle.is_some() {
+    if !a.headset_mic_toggle.is_empty() {
         service.set_voice_offered(true);
     }
 
@@ -1546,7 +1545,7 @@ pub fn run(args: &[String]) -> i32 {
             }),
             None => None,
         },
-        headset_mic: if a.headset_mic_toggle.is_none() { a.headset_mic } else { HeadsetMic::Off },
+        headset_mic: if a.headset_mic_toggle.is_empty() { a.headset_mic } else { HeadsetMic::Off },
         mic_output: a.mic_output.clone(),
         voice_codec: a.voice_codec,
         mic_processing: a.mic_processing,
@@ -1765,8 +1764,12 @@ fn stream_session(
     let mut last_summary = Instant::now();
     let mut noise_asked = false;
     // --headset-mic-toggle: the steps still to take
-    let mut toggles: Vec<(u64, HeadsetMic)> =
-        a.headset_mic_toggle.map_or(Vec::new(), |(on, off)| vec![(on, HeadsetMic::On), (off, HeadsetMic::Off)]);
+    let mut toggles: Vec<(u64, HeadsetMic)> = a
+        .headset_mic_toggle
+        .iter()
+        .enumerate()
+        .map(|(i, &at)| (at, if i % 2 == 0 { HeadsetMic::On } else { HeadsetMic::Off }))
+        .collect();
     loop {
         if let Some(since) = streaming_since
             && let (Some(at), Some(request)) = (restart_at, restart)

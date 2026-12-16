@@ -158,6 +158,10 @@ class EmuController(Controller):
     silent_remote_version = False
     # Report encryption as AES-CCM (Secure Connections), not E0 (--ctkd)
     aes_ccm = False
+    # --link-policy-delay: Write Link Policy Settings listed, its Command
+    # Complete this many seconds late. BTstack sends nothing else meanwhile,
+    # as on an adapter with one command slot (CSR, issue #944)
+    link_policy_delay = None
     # Authentication asks the host for its link key first, as a real
     # controller (--ctkd): a device paired before connects without pairing
     # again. Bumble's controller always pairs anew.
@@ -211,6 +215,11 @@ class EmuController(Controller):
             command_opcode=command.op_code,
             return_parameters=hci.HCI_GenericReturnParameters(data),
         ))
+
+    def on_hci_write_link_policy_settings_command(self, command):
+        asyncio.get_running_loop().call_later(
+            self.link_policy_delay or 0, self._complete, command, bytes([0]) + bytes(command.parameters[:2]))
+        return None
 
     def on_hci_read_link_quality_command(self, command):
         self._complete(command, bytes([0]) + bytes(command.parameters[:2]) + bytes([230]))
@@ -1676,6 +1685,11 @@ async def main(args):
     bluecaster_controller.le_drop_first = args.le_drop_first and int(args.le_drop_first, 16)
     bluecaster_controller.encryption_change_delay = args.encryption_change_delay
     bluecaster_controller.silent_remote_version = args.silent_remote_version
+    if args.link_policy_delay is not None:
+        bluecaster_controller.link_policy_delay = args.link_policy_delay
+        bluecaster_controller.supported_commands = bluecaster_controller.supported_commands | {
+            hci.HCI_WRITE_LINK_POLICY_SETTINGS_COMMAND,
+        }
     # --phone: BTstack makes the PC discoverable (inquiry scan) only on a
     # controller that lists BR/EDR, as a real adapter
     if args.dual_mode or args.asha or args.phone:
@@ -2334,6 +2348,8 @@ if __name__ == '__main__':
                         help="seconds until an HCI Disconnect from BlueCaster takes effect")
     parser.add_argument('--encryption-change-delay', type=float, default=0, metavar='S',
                         help="seconds BlueCaster's Encryption Change comes after the sink's")
+    parser.add_argument('--link-policy-delay', type=float, metavar='S',
+                        help="list Write Link Policy Settings and answer it S seconds late")
     parser.add_argument('--ssp-host', action='store_true',
                         help='report Secure Simple Pairing host support in feature page 1')
     parser.add_argument('--rfcomm-on-encryption', action='store_true',

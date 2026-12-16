@@ -169,9 +169,9 @@ In `app/src/core/src/cli.rs`, "Headset microphone":
   output.
 - **`--voice-codec <cvsd|msbc|lc3_swb>`** and **`--mic-rate <hz>`**: see
   [Choosing the microphone's codec](#choosing-the-microphones-codec-issue-86).
-- **`--headset-mic-toggle <on_s>,<off_s>`** (development / testing): turns
-  headset mode on and off at those times (in seconds) during a classic stream,
-  through `Service::set_headset_mic`. `Service::set_voice_offered` makes the
+- **`--headset-mic-toggle <on_s>,<off_s>[,<on_s>,<off_s>...]`** (development /
+  testing): turns headset mode on and off at those times (in seconds) during a
+  classic stream, through `Service::set_headset_mic`. `Service::set_voice_offered` makes the
   stack offer voice from the start.
 
 ### Language keys
@@ -946,6 +946,10 @@ Emulator facts:
 - "voice: A2DP resumed";
 - A2DP media for at least 2 s after the last SCO packet;
 - the test tone in the last second the sink decoded.
+
+`msbc-reopen` runs `--headset-mic-toggle 3,6,9,12` with the same checks and
+expects two audio connections. The second connection skips codec
+negotiation, and a busy controller once blocked it permanently (issue #944).
 
 ### LE
 
