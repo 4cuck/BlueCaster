@@ -2653,6 +2653,25 @@ fn missing_members(
 
 /// The other members of `device`'s coordinated set (the other earbud), not
 /// in `devices` already: either one may be the earbud out of its case
+/// Of an LE scan that did not hear the earbud asked for: the other earbud of
+/// its pair, by its name (`name`, not empty) and a CSIP set identifier it
+/// advertises. JBL Tour Pro 3 (Airoha) paired over classic: the earbud with
+/// the PC's keys no longer advertised over LE, its other one did, unknown to
+/// BlueCaster as a member of the set until one of them connects over LE.
+/// Never one that resolves to another bonded device, nor one of `known`.
+fn namesake(results: &[bt_host::LeScanResult], name: &str, known: &[[u8; 6]]) -> Option<bt_host::LeScanResult> {
+    if name.is_empty() {
+        return None;
+    }
+    results
+        .iter()
+        .filter(|r| r.le_audio && !r.appearance_only && r.connectable && r.rsi.is_some() && r.name == name)
+        .filter(|r| !known.contains(&r.addr.addr))
+        .filter(|r| r.identity.is_none_or(|a| known.contains(&a.addr)))
+        .max_by_key(|r| r.rssi)
+        .cloned()
+}
+
 /// Every try was cut while the stored key secured the link: the device
 /// forgot the pairing (JBL Tour Pro 3, Airoha: it lets the encryption time
 /// out instead of saying it has no key; it said "PIN or Key Missing" over
@@ -2766,6 +2785,20 @@ fn connect_devices(
                 if name.is_empty() {
                     name = found.name;
                 }
+            } else if let Some(found) = (i == 0).then(|| namesake(&host.le_scan_results(), &name, &look_for)).flatten()
+            {
+                // Not heard at all: the other earbud of the pair, unknown as
+                // such until one connected over LE
+                seen = true;
+                addr = found.identity.map_or(found.addr.addr, |a| a.addr);
+                tracing::info!(
+                    "LE Audio: {} does not advertise; {} of the same name and a coordinated set does: connecting it",
+                    bt_host::addr_str(&asked),
+                    found.addr
+                );
+                target = found.addr;
+                advert = found.advert_kind();
+                look_for.push(addr);
             } else if attempt > 1 {
                 return Err(Msg::with("error.le_audio_connect", &[&bt_host::LE_NO_LINK]));
             } else {
@@ -2839,6 +2872,29 @@ fn connect_devices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_other_earbud_of_the_same_name_and_a_set_is_tried() {
+        let earbud = |last: u8, name: &str, rsi: bool| bt_host::LeScanResult {
+            addr: LeAddr { addr: [0x24, 0xC4, 0x06, 0x44, 0x32, last], addr_type: LeAddr::PUBLIC },
+            name: name.to_owned(),
+            le_audio: true,
+            connectable: true,
+            rsi: rsi.then_some([0; 6]),
+            ..Default::default()
+        };
+        let asked = [0x24, 0xC4, 0x06, 0x41, 0x21, 0x6F];
+        let other = earbud(0xEF, "JBL Tour Pro 3", true);
+        let results = vec![earbud(0x01, "Other buds", true), earbud(0x02, "JBL Tour Pro 3", false), other.clone()];
+        assert_eq!(namesake(&results, "JBL Tour Pro 3", &[asked]), Some(other.clone()));
+        // Known already, or nameless asked for: none
+        assert_eq!(namesake(&results, "JBL Tour Pro 3", &[asked, other.addr.addr]), None);
+        assert_eq!(namesake(&results, "", &[asked]), None);
+        // Another bonded device's RPA: not taken for the pair's
+        let bonded =
+            bt_host::LeScanResult { identity: Some(LeAddr { addr: [1; 6], addr_type: LeAddr::PUBLIC }), ..other };
+        assert_eq!(namesake(&[bonded], "JBL Tour Pro 3", &[asked]), None);
+    }
 
     #[test]
     fn only_every_try_cut_while_securing_means_a_forgotten_pairing() {
