@@ -463,7 +463,16 @@ impl Render for Flyout {
                 // A broadcast's receivers: what each does, its channels, Reconnect
                 if !self.receivers.is_empty() && broadcasting(self.core.read(cx)) {
                     let rows = self.receivers.iter().map(|r| crate::ui::receivers::RxRow::live(r, None)).collect();
-                    self.rx_list.update(cx, |l, cx| l.set(rows, true, cx));
+                    let allowed = self
+                        .core
+                        .read(cx)
+                        .snap()
+                        .map(|s| s.settings.dev_debug.auracast_control_receivers.clone())
+                        .unwrap_or_default();
+                    self.rx_list.update(cx, |l, cx| {
+                        l.set(rows, true, cx);
+                        l.set_allowed(&allowed, cx);
+                    });
                     body.push(self.rx_list.clone().into_any_element());
                 }
             } else {

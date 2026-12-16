@@ -480,6 +480,10 @@ pub struct DevDebug {
     /// Auracast assistant: while the broadcast runs, receivers not found,
     /// not playing again or with their link closed are looked at again
     pub auracast_check_receivers: bool,
+    /// Auracast: the receivers (addresses) whose buttons and ear detection
+    /// control the PC's player while a broadcast runs; the others' media
+    /// commands are ignored then
+    pub auracast_control_receivers: Vec<String>,
     /// LE Audio jitter buffer: frames buffered over the prefill base
     /// at the start (0..=7); None: the default (3)
     pub le_buffer_margin: Option<u8>,

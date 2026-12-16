@@ -574,7 +574,11 @@ impl Render for Auracast {
                 })
                 .collect()
         };
-        self.rx_list.update(cx, |l, cx| l.set(rows, live, cx));
+        let allowed = snap.settings.dev_debug.auracast_control_receivers.clone();
+        self.rx_list.update(cx, |l, cx| {
+            l.set(rows, live, cx);
+            l.set_allowed(&allowed, cx);
+        });
         let (name_error, code_error) = (c.name_error(), c.code_error());
         let session = self.session.downgrade();
         let set = move |patch: Box<dyn FnOnce(&mut Choices)>, cx: &mut App| {

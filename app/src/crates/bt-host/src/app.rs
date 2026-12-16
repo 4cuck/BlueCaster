@@ -2973,6 +2973,13 @@ impl HostApp {
     }
 
     fn on_button(&mut self, stack: &Stack, op: u8, pressed: bool) {
+        // A receiver of the broadcast not let to control the player
+        if let Some(addr) = self.remote_addr.filter(crate::receiver_silenced) {
+            if pressed {
+                tracing::info!("AVRCP button 0x{op:02x} from {} ignored (Auracast receiver)", addr_str(&addr));
+            }
+            return;
+        }
         // The IPC clients get every known button, press and release, also
         // with the media keys off
         if let Some(button) = avrcp_button(op) {

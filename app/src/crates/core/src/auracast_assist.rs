@@ -75,6 +75,10 @@ pub struct Job {
     /// told again past [`RESYNC_TRIES`] ([`RESYNC_LATER`]). Each look opens
     /// an LE link beside the BIG for a few seconds.
     pub check: bool,
+    /// Its media commands (MCP, AVRCP buttons) reach the PC's player while
+    /// the broadcast runs; off: ignored (an earbud put in its case paused
+    /// the music for every receiver)
+    pub control: bool,
 }
 
 /// With [`Job::leave`]: how long a receiver plays all the BIS it was asked
@@ -230,6 +234,7 @@ pub fn job_for(
         code,
         leave: false,
         check: false,
+        control: false,
         channels: channels.iter().map(|c| c.trim().to_ascii_uppercase()).collect(),
         volume: None,
         config: None,
@@ -476,6 +481,8 @@ pub type Out = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct Assistants {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
+    /// Its run of [`RECEIVERS`]
+    run: u64,
 }
 
 impl Assistants {
@@ -511,8 +518,9 @@ impl Assistants {
                 (list.0, jobs.iter().map(|j| (j.volume, false)).collect());
             list.0
         };
+        bt_host::set_silenced_receivers(silenced(&jobs));
         if jobs.is_empty() {
-            return Assistants { stop, threads: Vec::new() };
+            return Assistants { stop, threads: Vec::new(), run };
         }
         let host = Arc::new(host);
         let turn = Arc::new(Mutex::new(()));
@@ -552,12 +560,17 @@ impl Assistants {
                     .ok()
             })
             .collect();
-        Assistants { stop, threads }
+        Assistants { stop, threads, run }
     }
 
-    /// Tells each assistant to take the source off its receiver and go
+    /// Tells each assistant to take the source off its receiver and go;
+    /// the receivers' buttons work again (unless another broadcast's
+    /// assistants took over)
     pub fn signal_stop(&self) {
         self.stop.store(true, Ordering::Release);
+        if !superseded(self.run) {
+            bt_host::set_silenced_receivers(Vec::new());
+        }
     }
 
     /// [`Assistants::signal_stop`] and waits for them, at most `limit` (one
@@ -892,6 +905,46 @@ fn synced_bis(s: &bass::ReceiveState) -> Vec<u8> {
 /// so any)
 fn plays_all_asked(asked: &[u8], synced: &[u8]) -> bool {
     !synced.is_empty() && asked.iter().all(|b| synced.contains(b))
+}
+
+/// The receivers whose media commands are ignored while the broadcast runs:
+/// those not let to control it ([`Job::control`])
+fn silenced(jobs: &[Job]) -> Vec<[u8; 6]> {
+    jobs.iter().filter(|j| !j.control).filter_map(|j| bt_host::parse_addr(&j.address)).collect()
+}
+
+/// The setting of the receivers let to control the player changed: those
+/// of the broadcast running (or last run) not in `allowed` are ignored
+/// from now on, while it is on air
+pub fn apply_control(allowed: &[String]) {
+    let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+    let silenced = list
+        .1
+        .iter()
+        .filter(|r| !allowed.iter().any(|a| a.eq_ignore_ascii_case(&r.address)))
+        .filter_map(|r| bt_host::parse_addr(&r.address))
+        .collect();
+    bt_host::set_silenced_receivers(silenced);
+}
+
+/// A set's other members as receivers of their own, with the same BIS and
+/// settings: each earbud of JBL Tour Pro 3 is a receiver with its own BASS
+/// and takes its side's BIS by its location; told only one of them, the
+/// other stayed silent (until it took the source from its twin after a
+/// trip to the case). `group_of`: the members of the set an address
+/// belongs to, with it.
+pub fn with_set_members(jobs: Vec<Job>, group_of: impl Fn(&str) -> Option<Vec<String>>) -> Vec<Job> {
+    let mut all = jobs.clone();
+    for j in &jobs {
+        for m in group_of(&j.address).unwrap_or_default() {
+            let m = m.trim().to_ascii_uppercase();
+            if all.iter().any(|x| x.address == m) {
+                continue;
+            }
+            all.push(Job { address: m, volume: None, ..j.clone() });
+        }
+    }
+    all
 }
 
 /// The phase of the receiver at `i` now
@@ -1351,6 +1404,44 @@ mod tests {
     use le_audio::broadcast::{PairMode, SingleMode};
 
     use super::*;
+
+    fn job(address: &str, control: bool) -> Job {
+        Job {
+            address: address.into(),
+            name: "JBL".into(),
+            broadcast: 0,
+            bis: vec![1, 2],
+            channels: vec!["FL".into(), "FR".into()],
+            volume: Some(90),
+            config: None,
+            code: None,
+            leave: false,
+            check: true,
+            control,
+        }
+    }
+
+    #[test]
+    fn each_earbud_of_a_set_is_told_with_the_same_bis() {
+        let set = ["24:C4:06:41:21:6F".to_string(), "24:c4:06:44:32:ef".to_string()];
+        let group_of = |a: &str| set.iter().any(|m| m.eq_ignore_ascii_case(a)).then(|| set.to_vec());
+        let jobs = with_set_members(vec![job("24:C4:06:41:21:6F", false), job("11:22:33:44:55:66", true)], group_of);
+        let addresses: Vec<&str> = jobs.iter().map(|j| j.address.as_str()).collect();
+        assert_eq!(addresses, ["24:C4:06:41:21:6F", "11:22:33:44:55:66", "24:C4:06:44:32:EF"]);
+        // The twin: same BIS and settings, its own volume unknown
+        assert_eq!(jobs[2].bis, [1, 2]);
+        assert!(jobs[2].check && !jobs[2].control);
+        assert_eq!(jobs[2].volume, None);
+        // Both earbuds chosen: neither twice
+        let both = with_set_members(vec![job("24:C4:06:41:21:6F", false), job("24:C4:06:44:32:EF", false)], group_of);
+        assert_eq!(both.len(), 2);
+    }
+
+    #[test]
+    fn only_receivers_not_let_to_control_are_silenced() {
+        let jobs = [job("24:C4:06:41:21:6F", false), job("11:22:33:44:55:66", true)];
+        assert_eq!(silenced(&jobs), [[0x24, 0xC4, 0x06, 0x41, 0x21, 0x6F]]);
+    }
 
     fn ch(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

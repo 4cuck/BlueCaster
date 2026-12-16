@@ -2634,6 +2634,8 @@ fn apply_dev_overrides(settings: &Settings) {
     crate::health::set_every_interval(settings.log().health_every_interval);
     // Developer > Debug, read when the adapter opens next
     let debug = if settings.debug_mode { settings.dev_debug.clone() } else { Default::default() };
+    // At once: the broadcast running takes the receivers let to control it
+    crate::auracast_assist::apply_control(&debug.auracast_control_receivers);
     hci_transport::iso_intr::set_config(hci_transport::iso_intr::IsoInterfaceConfig {
         bulk: debug.mtk_iso_bulk,
         pad_to: debug.mtk_iso_pad.into(),

@@ -664,6 +664,7 @@ impl BtHost {
             names.join(" + "),
             if config.code.is_some() { "encrypted" } else { "open" }
         );
+        super::broadcast::set_on_air(true);
         let status = LeStreamStatus { active: true, plan, devices: Vec::new(), summary };
         Ok(LeStreamStarted { status, sink: LeSduSink::new(queue), rx: None })
     }

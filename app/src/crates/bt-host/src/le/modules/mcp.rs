@@ -385,6 +385,20 @@ impl LeModule for McpModule {
         if write.handle == 0 {
             return Err(ATT_ERROR_WRITE_NOT_PERMITTED);
         }
+        // A receiver of the broadcast not let to control the player
+        if let Some(addr) = ctx.silenced_peer(write.con) {
+            if write.handle == self.h.cp
+                && let Some(&op) = write.value.first()
+            {
+                tracing::info!("MCP: {} from {} ignored (Auracast receiver)", opcode_name(op), crate::addr_str(&addr));
+                (self.reply_later)(write.con, op, RESULT_COMMAND_CANNOT_BE_COMPLETED);
+            }
+            return if write.handle == self.h.cp || write.handle == self.h.position {
+                Ok(())
+            } else {
+                Err(ATT_ERROR_WRITE_NOT_PERMITTED)
+            };
+        }
         if write.handle == self.h.cp {
             self.on_control_point(write.con, write.value, ctx.media_keys())
         } else if write.handle == self.h.position {

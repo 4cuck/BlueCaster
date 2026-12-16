@@ -711,6 +711,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
             auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
             auracast_check_receivers: s.dev_debug.auracast_check_receivers,
+            auracast_control_receivers: s.dev_debug.auracast_control_receivers.clone(),
             le_buffer_margin: s.dev_debug.le_buffer_margin,
             le_buffer_trim: s.dev_debug.le_buffer_trim,
             le_send_lead: s.dev_debug.le_send_lead,
@@ -816,6 +817,7 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.auracast_big_interleaved = b.auracast_big_interleaved;
     d.auracast_keep_big_with_links = b.auracast_keep_big_with_links;
     d.auracast_check_receivers = b.auracast_check_receivers;
+    d.auracast_control_receivers = b.auracast_control_receivers.clone();
     d.le_buffer_margin = b.le_buffer_margin;
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
@@ -1009,6 +1011,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
         auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
         auracast_check_receivers: s.dev_debug.auracast_check_receivers,
+        auracast_control_receivers: s.dev_debug.auracast_control_receivers.clone(),
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_buffer_trim: s.dev_debug.le_buffer_trim,
         le_send_lead: s.dev_debug.le_send_lead.min(bt_host::SEND_LEAD_MAX),
@@ -4690,11 +4693,19 @@ impl CoreState {
         // Each speaker's own volume as last set: their balance stays
         let config = self.config_dir();
         let volumes = bluecaster_core::auracast_assist::saved_volumes(&config);
-        let jobs: Vec<_> = assistant_jobs(b, &req)?
+        // Each earbud of a set is told too (JBL Tour Pro 3: one BASS each)
+        let sets = self.service.known_le_sets();
+        let jobs = bluecaster_core::auracast_assist::with_set_members(assistant_jobs(b, &req)?, |a| {
+            sets.group_of(a).map(<[String]>::to_vec)
+        });
+        // Only the receivers named in the setting control the player
+        let allowed = &settings.dev_debug.auracast_control_receivers;
+        let jobs: Vec<_> = jobs
             .into_iter()
             .map(|j| {
                 let volume = volumes.get(&j.address).copied();
-                bluecaster_core::auracast_assist::Job { check, volume, config: Some(config.clone()), ..j }
+                let control = allowed.iter().any(|a| a.eq_ignore_ascii_case(&j.address));
+                bluecaster_core::auracast_assist::Job { check, volume, control, config: Some(config.clone()), ..j }
             })
             .collect();
         req.source = settings.received_source(req.source);

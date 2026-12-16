@@ -2026,6 +2026,10 @@ pub struct DevDebug {
     /// Auracast assistant: receivers not reached, not playing or with a
     /// closed link are looked at again while the broadcast runs
     pub auracast_check_receivers: bool,
+    /// Auracast: the receivers (addresses) whose media commands reach the
+    /// PC's player while a broadcast runs; the others' are ignored
+    #[serde(default)]
+    pub auracast_control_receivers: Vec<String>,
     /// LE Audio jitter buffer: frames over the prefill base at the
     /// start (0..=7); None: the default (3)
     #[ts(optional = nullable)]

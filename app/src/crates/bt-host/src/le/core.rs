@@ -626,6 +626,16 @@ impl<'a> LeCtx<'a> {
         self.core.status.clone()
     }
 
+    /// The device on `con` when it is a receiver of the broadcast whose
+    /// media commands are ignored ([`crate::receiver_silenced`]): its
+    /// address, or the identity its address resolves to
+    pub(crate) fn silenced_peer(&self, con: u16) -> Option<[u8; 6]> {
+        let d = self.device_by_handle(con)?;
+        let addr = d.addr.addr;
+        let identity = self.resolved_identity(&addr).map(|a| a.addr);
+        [Some(addr), identity].into_iter().flatten().find(super::broadcast::receiver_silenced)
+    }
+
     /// The "media keys" setting (MCP refuses commands while it is off, as
     /// AVRCP buttons are ignored then)
     pub fn media_keys(&self) -> bool {

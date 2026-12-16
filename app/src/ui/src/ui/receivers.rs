@@ -5,8 +5,11 @@
 //! a stereo receiver's two outputs share the place of one, by their short
 //! names), its own volume (VCP: a slider as the stream's, kept per speaker
 //! and set at each connection, auracast.set_receiver_volume) and Reconnect
-//! (auracast.reconnect_receiver). Before the broadcast starts the receivers
-//! chosen show too, their volume settable ahead.
+//! (auracast.reconnect_receiver), and whether its buttons and ear detection
+//! control the PC's player while the broadcast runs (off by default:
+//! Developer > Debug's auracast_control_receivers names those that do).
+//! Before the broadcast starts the receivers chosen show too, their volume
+//! settable ahead.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -75,12 +78,21 @@ pub struct ReceiverList {
     rows: Vec<RxRow>,
     live: bool,
     volumes: HashMap<String, Entity<RxVolume>>,
+    /// The receivers let to control the player (the setting)
+    allowed: Vec<String>,
 }
 
 impl ReceiverList {
     /// `id`: the ids' prefix, one per place; `narrow`: the flyout's widths
     pub fn new(id: &str, narrow: bool) -> ReceiverList {
-        ReceiverList { id: id.to_owned().into(), narrow, rows: Vec::new(), live: false, volumes: HashMap::new() }
+        ReceiverList {
+            id: id.to_owned().into(),
+            narrow,
+            rows: Vec::new(),
+            live: false,
+            volumes: HashMap::new(),
+            allowed: Vec::new(),
+        }
     }
 
     /// What to show; `live`: the broadcast runs (the outputs speak,
@@ -98,6 +110,14 @@ impl ReceiverList {
         if self.rows != rows || self.live != live {
             self.rows = rows;
             self.live = live;
+            cx.notify();
+        }
+    }
+
+    /// The receivers let to control the player, as the setting has them
+    pub fn set_allowed(&mut self, allowed: &[String], cx: &mut Context<Self>) {
+        if self.allowed != allowed {
+            self.allowed = allowed.to_vec();
             cx.notify();
         }
     }
@@ -162,6 +182,31 @@ impl Render for ReceiverList {
                 .on_click(reconnect)
                 .into_any_element(),
             };
+            // Its buttons and ear detection reach the player, or not
+            let allowed = self.allowed.iter().any(|a| a.eq_ignore_ascii_case(&r.address));
+            let address = r.address.clone();
+            let control = ui::button(
+                SharedString::from(format!("{id}-control-{ix}")),
+                SharedString::default(),
+                if allowed { ButtonKind::Strong } else { ButtonKind::Default },
+            )
+            .icon(ui::icon(IconName::Play))
+            .accessibility_label(t("ui.dev.auracast_rx_control"))
+            .tooltip(t(if allowed { "ui.dev.auracast_rx_control_on" } else { "ui.dev.auracast_rx_control_off" }))
+            .on_click(move |_, _, cx| {
+                let address = address.clone();
+                app::save_settings(
+                    move |s| {
+                        let list = &mut s.dev_debug.auracast_control_receivers;
+                        if list.iter().any(|a| a.eq_ignore_ascii_case(&address)) {
+                            list.retain(|a| !a.eq_ignore_ascii_case(&address));
+                        } else {
+                            list.push(address.to_ascii_uppercase());
+                        }
+                    },
+                    cx,
+                );
+            });
             let volume = self.volumes.get(&r.address).cloned();
             div()
                 .flex()
@@ -177,6 +222,7 @@ impl Render for ReceiverList {
                         .child(
                             div().flex_1().min_w_0().children(volume.map(|v| RxVolumeView { v, percent: w.percent })),
                         )
+                        .child(div().flex_none().child(control))
                         .child(div().flex_none().child(again)),
                 )
         });

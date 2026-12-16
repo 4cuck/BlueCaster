@@ -623,6 +623,7 @@ impl LeCtx<'_> {
         }
         self.core.status = None;
         self.core.queue = None;
+        set_on_air(false);
         tracing::info!("Auracast: stopped");
         for d in b.stopped.drain(..) {
             d(true);
@@ -700,6 +701,30 @@ fn keep_big_with_links() -> bool {
 
 /// Developer > Tools > Auracast: interleaved BIS packing
 static BIG_INTERLEAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A broadcast is on air (from "Auracast: broadcasting" to "Auracast:
+/// stopped")
+static ON_AIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The receivers whose media commands are ignored while [`ON_AIR`]
+static SILENCED: std::sync::Mutex<Vec<[u8; 6]>> = std::sync::Mutex::new(Vec::new());
+
+/// The receivers of a broadcast whose media commands (MCP over LE, AVRCP
+/// buttons over classic) are ignored while it is on air: JBL Tour Pro 3
+/// paused the PC's player through MCP as an earbud went into its case or
+/// came out. Those not listed keep their buttons.
+pub fn set_silenced_receivers(addrs: Vec<[u8; 6]>) {
+    *SILENCED.lock().unwrap_or_else(|e| e.into_inner()) = addrs;
+}
+
+/// A media command from `addr` is ignored now ([`set_silenced_receivers`])
+pub fn receiver_silenced(addr: &[u8; 6]) -> bool {
+    ON_AIR.load(std::sync::atomic::Ordering::Acquire)
+        && SILENCED.lock().unwrap_or_else(|e| e.into_inner()).contains(addr)
+}
+
+pub(crate) fn set_on_air(on: bool) {
+    ON_AIR.store(on, std::sync::atomic::Ordering::Release);
+}
 
 /// The BIS subevents of each BIG created from now on (also one set up
 /// again) take turns (true) or come one BIS after the other (false, the
