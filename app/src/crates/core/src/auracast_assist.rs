@@ -675,6 +675,22 @@ fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str
 }
 
 /// A Broadcast Receive State told; the state when it has a source
+/// A receiver that left all its BIS (none, not "failed to synchronize")
+/// while it keeps the PA and that may control the player (Developer >
+/// Debug's auracast_control_receivers): Xiaomi Buds 5's own pause button
+/// does that. Not told again then, as a signal lost or a BIG set up again
+/// would be.
+fn paused_by_itself(s: &bass::ReceiveState, address: &str) -> bool {
+    left_its_bis(s)
+        && bt_host::broadcast_on_air()
+        && bt_host::parse_addr(address).is_some_and(|a| !bt_host::receiver_silenced(&a))
+}
+
+/// All its BIS left (none, not "failed to synchronize") with the PA kept
+fn left_its_bis(s: &bass::ReceiveState) -> bool {
+    s.pa_sync == PA_SYNCHRONIZED && !s.subgroups.is_empty() && s.subgroups.iter().all(|g| g.bis_sync == 0)
+}
+
 /// A Broadcast Receive State notified: one cut at the link's MTU (two
 /// subgroups with metadata: 25 bytes of JBL Tour Pro 3's) is read whole,
 /// as BASS has a client do
@@ -1170,6 +1186,9 @@ fn assist(
     let mut lost_since: Option<Instant> = None;
     // Lost with the PA too (not synchronized to it any more)
     let mut lost_pa = false;
+    // It left its BIS by itself (its pause) and may control the player:
+    // left as it is until it plays again
+    let mut paused = false;
     let mut resyncs = 0u32;
     let mut last_resync: Option<Instant> = None;
     // The link down at this many checks in a row; when to connect again
@@ -1292,10 +1311,17 @@ fn assist(
                     playing_since = Some(Instant::now());
                 }
                 if phase == Phase::Playing {
-                    if resyncs > 0 {
+                    if resyncs > 0 || paused {
                         out(&format!("Assistant {who}: it plays again"));
                     }
+                    paused = false;
                     played = true;
+                    (lost_since, resyncs, last_resync) = (None, 0, None);
+                } else if played && paused_by_itself(&s, &job.address) {
+                    if !paused {
+                        out(&format!("Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"));
+                    }
+                    paused = true;
                     (lost_since, resyncs, last_resync) = (None, 0, None);
                 } else if played && matches!(phase, Phase::Synced | Phase::Added) {
                     // Without the PA too it is told the same way (its link
@@ -1307,7 +1333,7 @@ fn assist(
                 }
                 all_asked = plays_all_asked(&job.bis, &bis);
                 set_bis(i, bis);
-                set_phase(i, phase, detail);
+                set_phase(i, phase, if paused && phase == Phase::Synced { "paused on it" } else { detail });
                 if s.big_encryption == 1 && !code_sent {
                     match &job.code {
                         Some(code) => {
@@ -1559,6 +1585,26 @@ mod tests {
         assert_eq!(narrow_to(&rear, Some(0x2)).unwrap().bis, [4]);
         // A stereo receiver at the front locations: as asked
         assert_eq!(narrow_to(&rear, Some(0x3)), None);
+    }
+
+    #[test]
+    fn a_pause_is_its_bis_left_with_the_pa_kept() {
+        let state = |pa_sync, bis_sync| bass::ReceiveState {
+            source_id: 1,
+            addr_type: 0,
+            addr: [0; 6],
+            adv_sid: 1,
+            broadcast_id: 0x81BE8E,
+            pa_sync,
+            big_encryption: 0,
+            bad_code: None,
+            subgroups: vec![bass::ReceiveSubgroup { bis_sync, metadata: Vec::new() }],
+        };
+        assert!(left_its_bis(&state(PA_SYNCHRONIZED, 0)));
+        // Failed to synchronize, the PA lost too, still playing: not its pause
+        assert!(!left_its_bis(&state(PA_SYNCHRONIZED, 0xFFFF_FFFF)));
+        assert!(!left_its_bis(&state(0, 0)));
+        assert!(!left_its_bis(&state(PA_SYNCHRONIZED, 0x4)));
     }
 
     #[test]

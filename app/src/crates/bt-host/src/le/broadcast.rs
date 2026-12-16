@@ -722,6 +722,11 @@ pub fn receiver_silenced(addr: &[u8; 6]) -> bool {
         && SILENCED.lock().unwrap_or_else(|e| e.into_inner()).contains(addr)
 }
 
+/// A broadcast is on air now
+pub fn broadcast_on_air() -> bool {
+    ON_AIR.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub(crate) fn set_on_air(on: bool) {
     ON_AIR.store(on, std::sync::atomic::Ordering::Release);
 }
