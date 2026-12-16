@@ -267,6 +267,9 @@ pub(crate) struct HostApp {
     pub local_seid: u8,
     pub remote_seid: u8,
     pub remote_addr: Option<[u8; 6]>,
+    /// The device of the AVRCP link (it may not be the A2DP one: an
+    /// Auracast receiver such as Xiaomi Buds 5 connects its own)
+    avrcp_addr: Option<[u8; 6]>,
     /// ACL handle of the HFP service level connection, once up
     pub hfp_acl: Option<u16>,
     /// The HFP audio connection (headset microphone)
@@ -506,6 +509,7 @@ impl HostApp {
             local_seid: 0,
             remote_seid: 0,
             remote_addr: None,
+            avrcp_addr: None,
             hfp_acl: None,
             voice: Default::default(),
             hid,
@@ -2891,7 +2895,11 @@ impl HostApp {
                     return;
                 }
                 self.avrcp_cid = cid;
-                tracing::info!("AVRCP connected (cid 0x{cid:04x})");
+                self.avrcp_addr = crate::events::addr_at(p, 6);
+                tracing::info!(
+                    "AVRCP connected (cid 0x{cid:04x}{})",
+                    self.avrcp_addr.map(|a| format!(", {}", addr_str(&a))).unwrap_or_default()
+                );
                 self.volume_in_flight = None;
                 // Remembered volume first, while AVRCP is idle, so the audio
                 // does not start at the headphones' own (maybe loud) level
@@ -2973,8 +2981,9 @@ impl HostApp {
     }
 
     fn on_button(&mut self, stack: &Stack, op: u8, pressed: bool) {
-        // A receiver of the broadcast not let to control the player
-        if let Some(addr) = self.remote_addr.filter(crate::receiver_silenced) {
+        // A receiver of the broadcast not let to control the player (the
+        // AVRCP link's device, which may not be the A2DP one)
+        if let Some(addr) = [self.avrcp_addr, self.remote_addr].into_iter().flatten().find(crate::receiver_silenced) {
             if pressed {
                 tracing::info!("AVRCP button 0x{op:02x} from {} ignored (Auracast receiver)", addr_str(&addr));
             }

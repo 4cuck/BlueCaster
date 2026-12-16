@@ -286,24 +286,14 @@ impl Render for ReceiverList {
             });
             let volume = self.volumes.get(&r.address).cloned();
             let battery = r.status.as_ref().and_then(|s| s.battery).filter(|_| narrow);
-            // Between a set's two volumes (over the second's number): its
+            // Between a set's two rows, beside the battery level: its
             // earbuds' volumes together or apart
             let apart = self.apart;
             let together = set_of(r).is_some().then(|| {
-                // What is right of the number: mute, control, Reconnect
-                let right = match w.again {
-                    Some(again) => 32. + 32. + again + 3. * 8.,
-                    None => 3. * SQUARE + 3. * 6.,
-                };
                 div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(px(right))
-                    .w(px(w.percent))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .justify_end()
                     .child(
                         div()
                             .id(SharedString::from(format!("{id}-together-{ix}")))
@@ -327,11 +317,9 @@ impl Render for ReceiverList {
                 .children(head)
                 .child(
                     div()
-                        .relative()
                         .flex()
                         .items_center()
                         .gap(theme::S2)
-                        .children(together)
                         .child(
                             div()
                                 .flex_1()
@@ -341,6 +329,7 @@ impl Render for ReceiverList {
                                 .when(bad, |d| d.text_color(p.bad_text))
                                 .child(text),
                         )
+                        .children(together)
                         // The tray: its battery level above Reconnect
                         .children(battery.map(|b| div().flex_none().text_color(p.text_2).child(format!("{b}%")))),
                 )
