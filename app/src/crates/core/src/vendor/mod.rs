@@ -280,9 +280,9 @@ pub const VENDORS: &[Vendor] = &[
         control: Some(edifier::CONTROL),
         untested: true,
     },
-    // Audio-Technica: LDAC with the app's codec preference (models on a
-    // Realtek chip). Their control service is Realtek's or the common serial
-    // port one.
+    // Audio-Technica: LDAC with the app's codec preference, the battery and
+    // multipoint (models on a Realtek chip). Their control service is
+    // Realtek's or the common serial port one.
     Vendor {
         id: AUDIO_TECHNICA,
         name: "Audio-Technica",
@@ -291,7 +291,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(audio_technica::SWITCH),
-        control: None,
+        control: Some(audio_technica::CONTROL),
         untested: true,
     },
     // UGREEN: LDAC with the app's Hi-Res setting. Their control service is
