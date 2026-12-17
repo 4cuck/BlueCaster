@@ -85,6 +85,10 @@ pub const PROBES: &[Probe] = &[
     // A firmware update service beside the serial port: the earbuds seen are
     // on Bestechnic's chips
     Probe { vendor: super::ONEMORE, fits: update_service_beside },
+    // A serial port on the channel every Baseus model seen uses, then on
+    // Haylou's: their reads are their own frames, tried after all others
+    Probe { vendor: super::BASEUS, fits: |r| serial_port_on(r, 1) },
+    Probe { vendor: super::HAYLOU, fits: |r| serial_port_on(r, 10) },
 ];
 
 /// The probe of a maker, if it has one
@@ -156,6 +160,11 @@ pub fn serial_places(records: &[SdpRecord]) -> Vec<Place> {
 
 fn any_serial_port(records: &[SdpRecord]) -> bool {
     !serial_places(records).is_empty()
+}
+
+/// A serial port record a probe may open on `channel`
+fn serial_port_on(records: &[SdpRecord], channel: u8) -> bool {
+    serial_places(records).iter().any(|p| matches!(p, Place::Channel(c) if *c == channel))
 }
 
 fn jieli(records: &[SdpRecord]) -> bool {
@@ -230,16 +239,52 @@ mod tests {
             candidates(A, &qualcomm, None),
             [super::super::SOUNDPEATS, super::super::EARFUN, super::super::MOONDROP]
         );
-        // No Device ID at all: the same
-        assert_eq!(candidates(A, &[serial(1, None)], None).len(), 3);
+        // No Device ID at all: the same (Baseus too, on channel 1)
+        assert_eq!(candidates(A, &[serial(11, None)], None).len(), 3);
         // Jieli's default record and its serial port's name: UGREEN too
         let jieli = [device_id(1, 0x05D6, 0x000A), serial(1, Some("JL_SPP"))];
-        assert_eq!(candidates(A, &jieli, None).last(), Some(&super::super::UGREEN));
+        assert_eq!(candidates(A, &jieli, None)[3], super::super::UGREEN);
         assert!(candidates(A, &[serial(1, Some("JL_SPP"))], None).contains(&super::super::UGREEN));
         // Bestechnic's update service beside the serial port: 1MORE too
         let bes = [device_id(1, 0x02B0, 0x0000), ota(13), serial(18, Some("Spp1"))];
         assert_eq!(candidates(A, &bes, None).last(), Some(&super::super::ONEMORE));
         assert!(!candidates(A, &bes, None).contains(&super::super::UGREEN));
+    }
+
+    #[test]
+    fn baseus_and_haylou_after_every_other_maker() {
+        use super::super::{BASEUS, EARFUN, HAYLOU, MOONDROP, ONEMORE, SOUNDPEATS, UGREEN};
+        // A serial port on channel 1: Baseus last
+        let qualcomm = [device_id(1, 0x000A, 0xFFFF), serial(1, None)];
+        assert_eq!(candidates(A, &qualcomm, None), [SOUNDPEATS, EARFUN, MOONDROP, BASEUS]);
+        // On channel 10: Haylou last
+        assert_eq!(candidates(A, &[serial(10, None)], None), [SOUNDPEATS, EARFUN, MOONDROP, HAYLOU]);
+        // Jieli's record on channel 1, and Bestechnic's update service beside
+        // channel 10: after UGREEN and 1MORE
+        let jieli = [device_id(1, 0x05D6, 0x000A), serial(1, Some("JL_SPP"))];
+        assert_eq!(candidates(A, &jieli, None)[3..], [UGREEN, BASEUS]);
+        let bes = [device_id(1, 0x02B0, 0x0000), ota(13), serial(10, Some("Spp1"))];
+        assert_eq!(candidates(A, &bes, None)[3..], [ONEMORE, HAYLOU]);
+        // Neither on other channels, nor on the update service's
+        assert!(
+            !candidates(A, &[serial(11, None), serial(2, None)], None).iter().any(|v| [BASEUS, HAYLOU].contains(v))
+        );
+        let mut update_on_1 = serial(1, Some("OTA"));
+        update_on_1.classes.push("66666666-6666-6666-6666-666666666666".into());
+        assert!(!candidates(A, &[update_on_1, ota(10), serial(10, None)], None).contains(&BASEUS));
+        assert!(!candidates(A, &[ota(10), serial(10, None)], None).contains(&HAYLOU));
+        // Their own company ids claim the earbuds: no probe at all
+        for id in [0x0E66, 0x071F] {
+            assert!(candidates(A, &[device_id(1, id, 1), serial(1, None), serial(10, None)], None).is_empty());
+        }
+        // Another maker's Device ID or own service: no probe either
+        assert!(candidates(A, &[device_id(1, 0x0D72, 1), serial(1, None)], None).is_empty());
+        let sony = SdpRecord { classes: vec![super::super::sony::SERVICE_V2.into()], ..Default::default() };
+        assert!(candidates(A, &[sony, serial(1, None), serial(10, None)], None).is_empty());
+        // In TOZO's address block: TOZO's
+        assert!(candidates([0x94, 0x4B, 0xF8, 1, 2, 3], &[serial(1, None)], None).is_empty());
+        // An earlier connection's Device ID kept
+        assert!(candidates(A, &[serial(1, None)], Some(super::super::HUAWEI)).is_empty());
     }
 
     #[test]

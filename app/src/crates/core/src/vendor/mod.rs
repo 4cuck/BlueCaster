@@ -20,6 +20,7 @@
 
 pub mod apple;
 pub mod audio_technica;
+pub mod baseus;
 pub mod bose;
 pub mod cambridge;
 mod channel;
@@ -28,6 +29,7 @@ pub mod earfun;
 pub mod edifier;
 pub mod fiio;
 pub mod gatt;
+pub mod haylou;
 pub mod huawei;
 pub mod jabra;
 pub mod moondrop;
@@ -137,6 +139,8 @@ pub const SENNHEISER: &str = "sennheiser";
 pub const GOOGLE: &str = "google";
 pub const TOZO: &str = "tozo";
 pub const JABRA: &str = "jabra";
+pub const BASEUS: &str = "baseus";
+pub const HAYLOU: &str = "haylou";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -485,6 +489,34 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: None,
         control: Some(jabra::CONTROL),
+        untested: true,
+    },
+    // Baseus: batteries and noise control over the serial port service; no
+    // Device ID record of theirs seen yet, their answer to a battery read
+    // decides (probed)
+    Vendor {
+        id: BASEUS,
+        name: "Baseus",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0E66)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(baseus::CONTROL),
+        untested: true,
+    },
+    // Haylou (Dongguan Liesheng): the battery and noise control over their
+    // control channel; no Device ID record of theirs seen yet, their answer
+    // to a battery read decides (probed)
+    Vendor {
+        id: HAYLOU,
+        name: "Haylou",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x071F)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(haylou::CONTROL),
         untested: true,
     },
 ];
