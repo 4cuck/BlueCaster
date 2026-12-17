@@ -641,7 +641,11 @@ fn run(
             let control = makers.control();
             tries.probing = probing;
             let places = places_now(&mut places, &mut tries, || {
-                if probing { super::probe::places(host, device) } else { (control.places)(host, device) }
+                if probing {
+                    super::probe::places_of(makers.name(), host, device)
+                } else {
+                    (control.places)(host, device)
+                }
             });
             let mut fresh = (control.protocol)(places);
             if probing {

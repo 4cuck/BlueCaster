@@ -212,8 +212,6 @@ enum Modes {
     /// A model not in the table: every mode offered, and the earbuds'
     /// answers take out what they refuse
     Probe,
-    /// Off and noise cancellation only
-    OffAnc,
     /// Off, noise cancellation, transparency
     Basic,
     /// And Adaptive
@@ -240,18 +238,13 @@ impl Modes {
     }
 
     /// By the product id of the Device ID record (vendor Apple), for Beats
-    /// models, which report no model number of Apple's. None: not a Beats
-    /// model in the table (AirPods go by their model number).
+    /// models, which report no model number of Apple's. Only models whose
+    /// modes are known well are listed. None: not such a Beats model
+    /// (AirPods go by their model number; other Beats models are probed).
     fn by_product(product: u16) -> Option<Modes> {
         match product {
-            // Powerbeats3, BeatsX, Solo3, Powerbeats Pro, Powerbeats4, Flex,
-            // Solo 4, Solo Buds
-            0x2003 | 0x2005 | 0x2006 | 0x200B | 0x200D | 0x2010 | 0x2025 | 0x2026 => Some(Modes::None),
-            // Studio3: noise cancellation on or off
-            0x2009 => Some(Modes::OffAnc),
-            // Solo Pro, Studio Buds, Fit Pro, Studio Buds +, Studio Pro,
-            // Powerbeats Pro 2, Powerbeats Fit
-            0x200C | 0x2011 | 0x2012 | 0x2016 | 0x2017 | 0x201D | 0x202F => Some(Modes::Basic),
+            // Fit Pro, Studio Buds +, Studio Pro, Powerbeats Fit
+            0x2012 | 0x2016 | 0x2017 | 0x202F => Some(Modes::Basic),
             _ => None,
         }
     }
@@ -259,7 +252,6 @@ impl Modes {
     fn list(self) -> Vec<NoiseMode> {
         match self {
             Modes::Waiting | Modes::None => Vec::new(),
-            Modes::OffAnc => vec![NoiseMode::Off, NoiseMode::NoiseCancellation],
             Modes::Basic => vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency],
             Modes::WithAdaptive | Modes::Probe => {
                 vec![NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency, NoiseMode::Adaptive]
@@ -895,49 +887,38 @@ mod tests {
     #[test]
     fn beats_modes_by_product_id() {
         use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
-        // Studio Buds +, Fit Pro, Studio Pro, Powerbeats Fit: offered at once,
+        // Fit Pro, Studio Buds +, Studio Pro, Powerbeats Fit: offered at once,
         // no device info waited for
-        for pid in [0x2016, 0x2012, 0x2017, 0x202F, 0x200C, 0x2011, 0x201D] {
+        for pid in [0x2012, 0x2016, 0x2017, 0x202F] {
             let b = Buds::for_product(Some(pid));
             assert_eq!(b.status.noise_modes, [Off, Anc, Transparency], "{pid:#06X}");
             assert_eq!(b.deadline(), None);
         }
-        // Studio3: noise cancellation on or off
-        assert_eq!(Buds::for_product(Some(0x2009)).status.noise_modes, [Off, Anc]);
-        // No noise control: Solo3, Solo 4, Solo Buds, Powerbeats Pro, Flex ...
-        for pid in [0x2003, 0x2005, 0x2006, 0x200B, 0x200D, 0x2010, 0x2025, 0x2026] {
-            assert!(Buds::for_product(Some(pid)).status.noise_modes.is_empty(), "{pid:#06X}");
-        }
-        // Not in the table (Beats 360, any AirPods): as before, the device
-        // info is waited for
-        for pid in [None, Some(0x2038), Some(0x2014), Some(0x201B)] {
+        // Not in the table: other Beats models (Studio3, Solo Pro, Studio
+        // Buds, Powerbeats Pro 2, Solo 4, Beats 360 ...) and every AirPods,
+        // as before: the device info is waited for, then they are probed
+        for pid in [None, Some(0x2009), Some(0x200C), Some(0x2011), Some(0x201D), Some(0x2025), Some(0x2038)]
+            .into_iter()
+            .chain([Some(0x2014), Some(0x201B)])
+        {
             let b = Buds::for_product(pid);
-            assert_eq!(b.modes, Modes::Waiting);
+            assert_eq!(b.modes, Modes::Waiting, "{pid:?}");
             assert!(!b.by_product);
         }
+        let mut b = Buds::for_product(Some(0x2009));
+        b.info_until = Some(Instant::now());
+        assert!(b.check_deadlines(Instant::now()));
+        assert_eq!(b.status.noise_modes.len(), 4);
     }
 
     #[test]
-    fn beats_without_noise_control_never_offer_it() {
-        let mut b = Buds::for_product(Some(0x2025));
-        // A mode reported anyway, a device info of an unknown model: nothing
-        b.on_packet(&hex("04 00 04 00 09 00 0D 01 00 00 00"));
-        b.on_packet(&info("B1234"));
-        assert!(b.status.noise_modes.is_empty());
-        assert_eq!(b.status.noise, None);
-        // The device info of a known AirPods model does not change it either
-        b.on_packet(&info("A3048"));
-        assert!(b.status.noise_modes.is_empty());
-        let now = Instant::now();
-        assert!(!b.check_deadlines(now + INFO_WAIT));
-        assert!(b.status.noise_modes.is_empty());
-    }
-
-    #[test]
-    fn beats_with_noise_control_echo_their_modes() {
+    fn beats_in_the_table_keep_its_modes() {
         use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
         let mut b = Buds::for_product(Some(0x2016));
+        // The device info of an unknown model, or of a known AirPods model
+        // without noise control, changes nothing
         b.on_packet(&info("B9999"));
+        b.on_packet(&info("A3050"));
         assert_eq!(b.status.noise_modes, [Off, Anc, Transparency]);
         // The echo of each mode written
         for (frame, mode) in [
@@ -955,34 +936,37 @@ mod tests {
         b.on_packet(&hex("04 00 04 00 09 00 0D 04 00 00 00"));
         assert_eq!(b.status.noise, None);
         assert_eq!(b.status.noise_modes, [Off, Anc, Transparency]);
-        // Studio3 refusing Off: not offered again until reported
-        let mut b = Buds::for_product(Some(0x2009));
+        // Off refused: not offered again until reported
         b.asked = Some((Off, Instant::now() + ECHO_TIMEOUT));
         b.on_packet(&hex("04 00 04 00 09 00 0D 02 00 00 00"));
-        assert_eq!(b.status.noise_modes, [Anc]);
+        assert_eq!(b.status.noise_modes, [Anc, Transparency]);
         b.on_packet(&hex("04 00 04 00 09 00 0D 01 00 00 00"));
-        assert_eq!(b.status.noise_modes, [Off, Anc]);
+        assert_eq!(b.status.noise_modes, [Off, Anc, Transparency]);
         // No answer to a mode: the table's modes stay
         b.asked = Some((Anc, Instant::now()));
         assert!(!b.check_asked(Instant::now()));
-        assert_eq!(b.status.noise_modes, [Off, Anc]);
+        assert_eq!(b.status.noise_modes, [Off, Anc, Transparency]);
     }
 
     #[test]
     fn beats_battery_of_headphones_and_earbuds() {
-        // Headphones (Solo 4): one battery, shown for both sides
-        let mut b = Buds::for_product(Some(0x2025));
+        // Headphones (Studio Pro): one battery, shown for both sides
+        let mut b = Buds::for_product(Some(0x2017));
         b.on_packet(&hex("04 00 04 00 04 00 01 01 01 37 01 01"));
         assert_eq!(b.status.left, Some(BudBattery { percent: 55, charging: true }));
         assert_eq!(b.status.right, b.status.left);
         assert_eq!(b.status.case, None);
         assert_eq!(ipc::buds_level(&b.status), Some(55));
-        // Earbuds (Solo Buds): each bud, the case without a battery of its own
-        let mut b = Buds::for_product(Some(0x2026));
+        // Earbuds (Fit Pro): each bud, the case reported absent
+        let mut b = Buds::for_product(Some(0x2012));
         b.on_packet(&hex("04 00 04 00 04 00 03 04 01 5A 02 01 02 01 50 02 01 08 01 00 04 01"));
         assert_eq!(b.status.left.unwrap().percent, 90);
         assert_eq!(b.status.right.unwrap().percent, 80);
         assert_eq!(b.status.case, None);
+        // A Beats model not in the table: the same
+        let mut b = Buds::for_product(Some(0x2025));
+        b.on_packet(&hex("04 00 04 00 04 00 01 01 01 2A 02 01"));
+        assert_eq!(ipc::buds_level(&b.status), Some(42));
     }
 
     #[test]

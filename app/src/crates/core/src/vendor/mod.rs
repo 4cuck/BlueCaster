@@ -490,15 +490,16 @@ pub const VENDORS: &[Vendor] = &[
         untested: true,
     },
     // Shokz: the battery, the equalizer and multipoint over their own
-    // control service. Their Device ID record names their chip's maker; the
-    // service tells them, and the channel counts only once the headphones
-    // answer in Shokz' format.
+    // control service. Their Device ID record names their chip's maker, and
+    // other makers' devices may list the same service: it only makes them
+    // a candidate for a probe ([`probe`]), and the headphones' answer in
+    // Shokz' format decides.
     Vendor {
         id: SHOKZ,
         name: "Shokz",
         ids: &[(ID_SOURCE_BLUETOOTH, 0x0CAC)],
-        services: &[shokz::SERVICE],
-        service_over_device_id: true,
+        services: &[],
+        service_over_device_id: false,
         options: &[],
         switch: None,
         control: Some(shokz::CONTROL),
@@ -832,9 +833,9 @@ mod tests {
         // Only vivo's service counts over another maker's Device ID among
         // the tested vendors: the TWS 5 Pro's names Bestechnic (issue #814).
         // Sony's, Nothing's, Soundcore's, Edifier's and Sennheiser's too
-        // (developer mode only), and realme's and Shokz'
+        // (developer mode only), and realme's
         let over: Vec<&str> = VENDORS.iter().filter(|v| v.service_over_device_id).map(|v| v.id).collect();
-        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER, SENNHEISER, REALME, SHOKZ]);
+        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER, SENNHEISER, REALME]);
         // Either of Sony's two control services
         let sony = vendor(SONY).unwrap();
         assert!(sony.lists_own_service(&[record("956C7B26-D49A-4BA8-B03F-B17D393CB6E2")]));
@@ -1125,25 +1126,19 @@ mod tests {
     }
 
     #[test]
-    fn shokz_by_their_service_never_by_a_chip_makers_id() {
+    fn shokz_claimed_only_by_their_own_company_id() {
         let shokz = vendor(SHOKZ).unwrap();
         let id = |vendor| Some(DeviceId { source: ID_SOURCE_BLUETOOTH, vendor, product: 0 });
-        // Bestechnic's and Qualcomm's default records, as Shokz headphones
-        // give them: theirs only by the service
-        for chip in [id(0x02B0), id(0x000A), None] {
-            assert!(!shokz.claim(chip, false, false).theirs());
-        }
-        let listed =
-            [bt_host::SdpRecord { classes: vec!["0000FEF0-0000-1000-8000-00805F9B34FB".into()], ..Default::default() }];
-        assert!(shokz.lists_own_service(&listed));
-        assert_eq!(shokz.claim(id(0x02B0), true, false), Claim::ServiceOverDeviceId);
-        assert_eq!(shokz.claim(None, true, false), Claim::ServiceWithoutDeviceId);
-        // Shokz' own company id
         assert_eq!(shokz.claim(id(0x0CAC), false, false), Claim::DeviceId);
-        // The chip maker's id names no vendor; another maker's, without the
-        // service, is not Shokz'
+        // Bestechnic's and Qualcomm's default records, as Shokz headphones
+        // give them, or none: not a claim, whatever services are listed
+        // (their service only makes them a candidate for a probe)
+        let fef0 = [bt_host::SdpRecord { classes: vec![shokz::SERVICE.into()], ..Default::default() }];
+        assert!(!shokz.lists_own_service(&fef0));
+        for d in [id(0x02B0), id(0x000A), None] {
+            assert_eq!(shokz.claim(d, shokz.lists_own_service(&fef0), false), Claim::Neither);
+        }
         assert_eq!(of(id(0x02B0).unwrap()).map(|v| v.id), None);
-        assert!(!shokz.claim(id(0x004C), false, false).theirs());
     }
 
     #[test]

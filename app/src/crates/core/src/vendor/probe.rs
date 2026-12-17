@@ -10,7 +10,8 @@
 //! candidate only when the device's SDP records show what its earbuds list
 //! ([`Probe::fits`]). A probe opens only a serial port record that SDP lists
 //! and that is not a firmware update service ([`serial_places`]): never a
-//! fixed channel, never an update service.
+//! fixed channel, never an update service. A maker of [`OWN_SERVICES`]
+//! probes at its own service instead, found by its UUID in SDP.
 
 use std::time::Duration;
 
@@ -85,7 +86,19 @@ pub const PROBES: &[Probe] = &[
     // A firmware update service beside the serial port: the earbuds seen are
     // on Bestechnic's chips
     Probe { vendor: super::ONEMORE, fits: update_service_beside },
+    // Their control service, which other makers' devices may list too: it
+    // is where this probe looks ([`OWN_SERVICES`])
+    Probe { vendor: super::SHOKZ, fits: |r| lists(r, super::shokz::SERVICE) },
 ];
+
+/// Makers whose probe opens a service of their own that SDP lists, instead
+/// of a serial port: (vendor id, service UUID)
+const OWN_SERVICES: &[(&str, &str)] = &[(super::SHOKZ, super::shokz::SERVICE)];
+
+/// Whether the records list the service `uuid` (128-bit form)
+fn lists(records: &[SdpRecord], uuid: &str) -> bool {
+    records.iter().flat_map(|r| &r.classes).any(|c| c.eq_ignore_ascii_case(uuid))
+}
 
 /// The probe of a maker, if it has one
 pub fn probe(vendor: &str) -> Option<&'static Probe> {
@@ -176,6 +189,21 @@ fn update_service_beside(records: &[SdpRecord]) -> bool {
 /// query runs
 const RECORDS_RETRY: [Duration; 4] =
     [Duration::from_millis(250), Duration::from_millis(500), Duration::from_secs(1), Duration::from_secs(2)];
+
+/// Where the probe of the maker named `name` (its [`super::Vendor::name`])
+/// looks: its own service ([`OWN_SERVICES`]), else [`places`]
+pub fn places_of(name: &str, host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+    match own_service(name) {
+        Some(service) => vec![Place::Service(service)],
+        None => places(host, addr),
+    }
+}
+
+/// The service the probe of the maker named `name` opens, if it has one
+fn own_service(name: &str) -> Option<&'static str> {
+    let v = super::VENDORS.iter().find(|v| v.name == name)?;
+    OWN_SERVICES.iter().find(|&&(id, _)| id == v.id).map(|&(_, s)| s)
+}
 
 /// [`serial_places`] of the device (none when its records are not known)
 pub fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
@@ -286,6 +314,70 @@ mod tests {
         assert_eq!(candidates_in(A, &qualcomm, None, modes(SOUNDPEATS, "")), [EARFUN, MOONDROP]);
         // Always: tried as developer mode says, not probed
         assert_eq!(candidates_in(A, &qualcomm, None, modes(EARFUN, MOONDROP)), [SOUNDPEATS]);
+    }
+
+    fn fef0() -> SdpRecord {
+        SdpRecord {
+            classes: vec!["0000FEF0-0000-1000-8000-00805F9B34FB".into()],
+            rfcomm_channel: Some(5),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_shokz_service_only_adds_shokz_last() {
+        use super::super::{Mode, SHOKZ, SOUNDPEATS, VENDORS};
+        let probed = |ids: Vec<&'static str>, developer: bool| -> Vec<&'static str> {
+            // As the stream filters them: untested makers in developer mode only
+            ids.into_iter().filter(|id| developer || !super::super::vendor(id).unwrap().untested).collect()
+        };
+        // Devices that list it beside what they listed before: every claim
+        // and every probe as before, Shokz' after them
+        let chip = device_id(1, 0x000A, 0xFFFF);
+        let sony = SdpRecord { classes: vec![super::super::sony::SERVICE_V2.into()], ..Default::default() };
+        // (records, whether Shokz' probe is added): not where a Device ID
+        // names a maker, nor where a maker claims the device
+        for (before, added) in [
+            (vec![chip.clone(), serial(11, None)], true),
+            (vec![serial(1, None)], true),
+            (vec![device_id(1, 0x02B0, 0), ota(13), serial(18, Some("Spp1"))], true),
+            (vec![device_id(1, 0x05D6, 0x000A), serial(1, Some("JL_SPP"))], true),
+            (vec![chip.clone()], true),
+            (vec![device_id(1, 0x0D72, 1), serial(11, None)], false),
+            (vec![device_id(1, 0x0094, 1), sony.clone(), serial(1, None)], false),
+            (vec![device_id(1, 0x004C, 0x2014)], false),
+        ] {
+            let mut after = before.clone();
+            after.push(fef0());
+            let (was, now) = (candidates(A, &before, None), candidates(A, &after, None));
+            assert_eq!(now[..was.len()], was[..], "{before:?}");
+            let extra: &[&str] = if added { &[SHOKZ] } else { &[] };
+            assert_eq!(now[was.len()..], *extra, "{before:?}");
+            // No vendor claims it by that service
+            for v in VENDORS {
+                let d = bt_host::device_id(&after);
+                assert_eq!(
+                    v.claim(d, v.lists_own_service(&after), false),
+                    v.claim(d, v.lists_own_service(&before), false),
+                    "{} {before:?}",
+                    v.id
+                );
+            }
+            // Developer mode off: nothing of it is probed, as before
+            assert_eq!(probed(now.clone(), false), probed(was.clone(), false));
+            // On: the same makers first
+            assert_eq!(probed(now, true)[..was.len()], was[..]);
+        }
+        // Shokz left alone: as before exactly
+        let mut after = vec![chip, serial(11, None), fef0()];
+        let never_shokz = |id: &str| if id == SHOKZ { Mode::Never } else { Mode::Auto };
+        assert_eq!(candidates_in(A, &after, None, never_shokz), candidates(A, &after[..2], None));
+        // Its probe opens its own service, never a serial port
+        assert!(matches!(own_service("Shokz"), Some(s) if s == super::super::shokz::SERVICE));
+        assert_eq!(own_service("SoundPEATS"), None);
+        assert!(super::super::vendor(SOUNDPEATS).is_some());
+        after.truncate(1);
+        assert!(candidates(A, &after, None).is_empty());
     }
 
     #[test]

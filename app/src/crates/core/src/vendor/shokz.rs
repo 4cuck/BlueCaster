@@ -5,10 +5,11 @@
 //! "Exception: headphone control messages").
 //!
 //! The service is an RFCOMM one, 0xFEF0, whose channel SDP gives. Their
-//! Device ID record names only their chip's maker, so the service tells
-//! Shokz headphones apart; as another maker's device may list the same
-//! service, the channel counts as Shokz' only once the firmware read is
-//! answered in Shokz' format, and is given up otherwise.
+//! Device ID record names only their chip's maker, and another maker's
+//! device may list the same service: a device that lists it is probed
+//! ([`super::probe`]) after every other maker, and counts as Shokz' only
+//! once the firmware read is answered in Shokz' format. Shokz' own company
+//! id in a Device ID record would claim it outright.
 //!
 //! A frame is an 8-byte link header (`A5 5A`, the length after it, the
 //! fragment count and number, two zero bytes), then, in a first fragment,
@@ -25,10 +26,10 @@
 //! followed by a read of what it set, and only that read shows it. The
 //! battery has no push and is read every minute.
 //!
-//! The equalizer's presets carry tuning bytes that differ per model. The
-//! model comes from the firmware string's prefix: for one known model the
-//! presets and the five custom bands are offered; for others, only the
-//! presets whose bytes the headphones reported themselves. Multipoint off
+//! The equalizer's presets carry tuning bytes that differ per model, and
+//! which model is which is not known for sure: only the presets whose bytes
+//! the headphones reported themselves are offered, sent back as they came.
+//! Custom bands are not offered (their step is not known). Multipoint off
 //! names the host that stays: this adapter, so it is offered only once the
 //! adapter's address is known. Noise control, the case battery and other
 //! settings are not used.
@@ -44,7 +45,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
-use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
+use ipc::{BudBattery, EqStatus, NoiseMode};
 
 use super::channel::Place;
 use super::control::{self, Control, Out};
@@ -326,51 +327,12 @@ impl Req {
     }
 }
 
-/// The model, by the firmware string's prefix
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Model {
-    #[default]
-    Unknown,
-    /// OpenRun Pro 2
-    OpenRunPro2,
-}
-
-impl Model {
-    fn of(firmware: &str) -> Model {
-        if firmware.starts_with("BOS_") { Model::OpenRunPro2 } else { Model::Unknown }
-    }
-
-    /// Its presets, as Shokz' app names them, with their tuning bytes;
-    /// empty: only those the headphones report ([`Shokz::learned`])
-    fn presets(self) -> &'static [(&'static str, [u8; 8])] {
-        match self {
-            Model::OpenRunPro2 => &[
-                ("Standard", [0x01, 0, 0, 0, 0, 0, 0, 0]),
-                ("Vocal", [0x02, 0xFA, 0xFE, 0x04, 0x05, 0x01, 0, 0]),
-                ("Bass Boost", [0x03, 0x09, 0xF9, 0, 0, 0, 0, 0]),
-                ("Treble Boost", [0x04, 0, 0, 0x01, 0x04, 0x05, 0, 0]),
-                ("Classic", [0x08, 0, 0, 0, 0, 0, 0, 0]),
-            ],
-            Model::Unknown => &[],
-        }
-    }
-
-    /// Whether the five custom bands are offered
-    fn custom(self) -> bool {
-        self == Model::OpenRunPro2
-    }
-}
-
-/// The custom preset's code
-const CUSTOM: u8 = 0x05;
-const CUSTOM_BANDS: usize = 5;
-/// A custom band's range, in the headphones' steps
-const CUSTOM_MAX: i16 = 5;
-/// A custom band: -5 to +5 steps, one step shown as 1 dB
-const CUSTOM_BAND: EqBand = EqBand { hz: 0, min: -CUSTOM_MAX * 10, max: CUSTOM_MAX * 10, step: 10 };
+/// A preset's tuning bytes after its code, as the write takes them
+const TUNING: usize = 7;
 
 /// A preset's name by its code, for presets learned from the headphones.
-/// The custom ones and the swimming one (a player mode) are left out.
+/// The custom ones (5, 6) and the swimming one (7, a player mode) are left
+/// out.
 fn preset_name(code: u8) -> Option<&'static str> {
     Some(match code {
         1 => "Standard",
@@ -394,7 +356,6 @@ struct Shokz {
     identified: bool,
     /// The firmware read went unanswered: not Shokz' protocol here
     wrong: bool,
-    model: Model,
     queue: VecDeque<Req>,
     /// The request out, until when its answer is waited for, its sends
     pending: Option<(Req, Instant, u32)>,
@@ -403,8 +364,6 @@ struct Shokz {
     eq_code: Option<u8>,
     /// Presets the headphones reported, with their tuning bytes
     learned: Vec<[u8; 8]>,
-    /// The custom bands as read, in the headphones' steps
-    custom: Vec<i8>,
     /// Multipoint as read
     multipoint: Option<bool>,
 }
@@ -426,34 +385,25 @@ impl Shokz {
         }
     }
 
-    /// The presets offered, with their tuning bytes
+    /// The presets offered: those the headphones reported, with their
+    /// tuning bytes
     fn presets(&self) -> Vec<(&'static str, [u8; 8])> {
-        let fixed = self.model.presets();
-        if !fixed.is_empty() {
-            return fixed.to_vec();
-        }
         self.learned.iter().filter_map(|b| Some((preset_name(b[0])?, *b))).collect()
     }
 
-    /// The equalizer shown, once its read was answered
+    /// The equalizer shown, once its read was answered and a preset is
+    /// known
     fn eq_status(&self) -> Option<EqStatus> {
         let code = self.eq_code?;
         let presets = self.presets();
-        let custom = self.model.custom();
-        if presets.is_empty() && !custom {
+        if presets.is_empty() {
             return None;
         }
-        let preset = presets.iter().position(|p| p.1[0] == code).map(|i| i as u32);
-        let gains = if custom && code == CUSTOM && self.custom.len() == CUSTOM_BANDS {
-            self.custom.iter().map(|&g| i16::from(g) * 10).collect()
-        } else {
-            Vec::new()
-        };
         Some(EqStatus {
             presets: presets.iter().map(|p| p.0.to_owned()).collect(),
-            preset,
-            bands: if custom { vec![CUSTOM_BAND; CUSTOM_BANDS] } else { Vec::new() },
-            gains,
+            preset: presets.iter().position(|p| p.1[0] == code).map(|i| i as u32),
+            bands: Vec::new(),
+            gains: Vec::new(),
         })
     }
 
@@ -491,7 +441,7 @@ impl Shokz {
             (PUSH, EQ_PUSH) => {
                 if let Some(&code) = m.args.first() {
                     self.eq_code = Some(code);
-                    if !watching && self.model.presets().is_empty() && !self.learned.iter().any(|b| b[0] == code) {
+                    if !watching && !self.learned.iter().any(|b| b[0] == code) {
                         // Its tuning bytes, to offer it again
                         self.ask(Req::Read(EQ));
                     }
@@ -512,12 +462,11 @@ impl Shokz {
             .take(48)
             .map(|&b| char::from(b))
             .collect();
-        self.model = Model::of(&text);
         if watching {
             return;
         }
         if !self.identified {
-            tracing::info!("Shokz: firmware {text} ({:?})", self.model);
+            tracing::info!("Shokz: firmware {text}");
         }
         self.identified = true;
         for code in [BATTERY, EQ, MULTIPOINT] {
@@ -533,22 +482,14 @@ impl Shokz {
     fn eq(&mut self, args: &[u8]) {
         let [0, code, tuning @ ..] = args else { return };
         self.eq_code = Some(*code);
-        if *code == CUSTOM {
-            self.custom = tuning
-                .iter()
-                .take(CUSTOM_BANDS)
-                .map(|&b| b as i8)
-                .filter(|g| i16::from(*g).abs() <= CUSTOM_MAX)
-                .collect();
-        }
-        // A preset's five band bytes at least; the rest is zero in every
-        // preset known
-        if preset_name(*code).is_some() && tuning.len() >= CUSTOM_BANDS {
+        // Learnt only with all of its tuning bytes, which the write sends
+        // back as they came
+        if preset_name(*code).is_some()
+            && let Some(tuning) = tuning.get(..TUNING)
+        {
             let mut bytes = [0u8; 8];
             bytes[0] = *code;
-            for (b, t) in bytes[1..].iter_mut().zip(tuning) {
-                *b = *t;
-            }
+            bytes[1..].copy_from_slice(tuning);
             match self.learned.iter_mut().find(|b| b[0] == *code) {
                 Some(b) => *b = bytes,
                 None => self.learned.push(bytes),
@@ -656,18 +597,6 @@ impl control::Protocol for Shokz {
 
     fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
         let Some(&(_, bytes)) = self.presets().get(preset) else { return };
-        self.ask(Req::Eq(bytes));
-        self.send_next(Instant::now(), out);
-    }
-
-    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
-        if !self.model.custom() || gains.len() != CUSTOM_BANDS {
-            return;
-        }
-        let mut bytes = [CUSTOM, 0, 0, 0, 0, 0, 0, 0];
-        for (b, &g) in bytes[1..].iter_mut().zip(gains) {
-            *b = ((g / 10).clamp(-CUSTOM_MAX, CUSTOM_MAX) as i8) as u8;
-        }
         self.ask(Req::Eq(bytes));
         self.send_next(Instant::now(), out);
     }
@@ -976,8 +905,8 @@ mod tests {
         sent.iter().flat_map(|f| r.push(f)).map(|m| (m.group, m.code, m.args)).collect()
     }
 
-    /// Identified as OpenRun Pro 2, its reads answered: battery, equalizer
-    /// Standard, multipoint on
+    /// Identified, its reads answered: battery, equalizer Standard (with
+    /// its tuning bytes), multipoint on
     fn ready() -> (Shokz, Out) {
         let mut p = Shokz::default();
         p.local_address(HOST);
@@ -986,7 +915,6 @@ mod tests {
         assert_eq!(messages(&out.take_sent()), [(2, FIRMWARE, vec![])]);
         p.received(&answer(2, 0x8002, b"BOS_HU_R_47_20251023"), &mut out);
         assert!(p.identified());
-        assert_eq!(p.model, Model::OpenRunPro2);
         assert_eq!(messages(&out.take_sent()), [(2, BATTERY, vec![])]);
         p.received(&answer(2, 0x8003, &hex("00 07 FF 00")), &mut out);
         assert_eq!(messages(&out.take_sent()), [(2, EQ, vec![])]);
@@ -1003,26 +931,29 @@ mod tests {
         assert_eq!(out.status.left.unwrap().percent, 80);
         assert_eq!(out.status.multipoint, Some(true));
         assert!(out.status.noise_modes.is_empty());
+        // Only the preset reported, and no custom bands
         let eq = out.status.eq.clone().unwrap();
-        assert_eq!(eq.presets, ["Standard", "Vocal", "Bass Boost", "Treble Boost", "Classic"]);
-        assert_eq!(eq.preset, Some(0));
-        assert_eq!(eq.bands.len(), 5);
-        // A preset: written once, shown once read back
-        p.set_eq_preset(1, &mut out);
-        assert_eq!(messages(&out.take_sent()), [(1, EQ_SET, hex("02 FA FE 04 05 01 00 00"))]);
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        assert_eq!((eq.presets, eq.preset, eq.bands.len()), (vec!["Standard".to_string()], Some(0), 0));
+        // The preset changed on the headphones: its bytes are read, then it
+        // is offered too
+        p.received(&answer(3, EQ_PUSH, &[2]), &mut out);
+        assert_eq!(messages(&out.take_sent()), [(2, EQ, vec![])]);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, None);
+        p.received(&answer(2, 0x8008, &hex("00 02 FA FE 04 05 01 00 00")), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!((eq.presets, eq.preset), (vec!["Standard".to_string(), "Vocal".to_string()], Some(1)));
+        // A preset: written once with its bytes as reported, shown once read
+        // back
+        p.set_eq_preset(0, &mut out);
+        assert_eq!(messages(&out.take_sent()), [(1, EQ_SET, hex("01 00 00 00 00 00 00 00"))]);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
         p.received(&answer(1, 0x800E, &hex("00 00 00 00")), &mut out);
         assert_eq!(messages(&out.take_sent()), [(2, EQ, vec![])]);
-        p.received(&answer(2, 0x8008, &hex("00 02 FA FE 04 05 01 00 00")), &mut out);
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
-        // Custom bands, in whole steps
-        p.set_eq_gains(&[-50, -20, 0, 30, 50], &mut out);
-        assert_eq!(messages(&out.take_sent()), [(1, EQ_SET, hex("05 FB FE 00 03 05 00 00"))]);
-        p.received(&answer(1, 0x800E, &hex("00 00 00 00")), &mut out);
-        out.take_sent();
-        p.received(&answer(2, 0x8008, &hex("00 05 FB FE 00 03 05 00 00")), &mut out);
-        let eq = out.status.eq.clone().unwrap();
-        assert_eq!((eq.preset, eq.gains), (None, vec![-50, -20, 0, 30, 50]));
+        p.received(&answer(2, 0x8008, &hex("00 01 00 00 00 00 00 00 00")), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        // Custom bands are never written
+        p.set_eq_gains(&[0; 5], &mut out);
+        assert!(out.take_sent().is_empty());
         // Multipoint off names this adapter, reversed; on names none
         p.set_multipoint(false, &mut out);
         assert_eq!(messages(&out.take_sent()), [(1, MULTIPOINT, hex("66 55 44 33 22 11"))]);
@@ -1033,9 +964,25 @@ mod tests {
         assert_eq!(out.status.multipoint, Some(false));
         p.set_multipoint(true, &mut out);
         assert_eq!(messages(&out.take_sent()), [(1, MULTIPOINT_ON, vec![])]);
-        // The preset changed on the headphones
-        p.received(&answer(3, EQ_PUSH, &[3]), &mut out);
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+    }
+
+    #[test]
+    fn presets_need_all_their_tuning_bytes() {
+        let (mut p, mut out) = ready();
+        // No bytes, or fewer than the write takes: not offered
+        for args in ["00 02", "00 02 FC 00 03 02 02", "00 02 FC 00 03 02 02 00"] {
+            p.received(&answer(2, 0x8008, &hex(args)), &mut out);
+            assert_eq!(out.status.eq.as_ref().unwrap().presets, ["Standard"], "{args}");
+        }
+        // The custom ones and the swimming one are never learnt
+        for code in ["05", "06", "07"] {
+            p.received(&answer(2, 0x8008, &hex(&format!("00 {code} 01 02 03 04 05 00 00"))), &mut out);
+            assert_eq!(out.status.eq.as_ref().unwrap().presets, ["Standard"], "{code}");
+            assert_eq!(out.status.eq.as_ref().unwrap().preset, None);
+        }
+        // A status other than 0: not a reading
+        p.received(&answer(2, 0x8008, &hex("01 02 FC 00 03 02 02 00 00")), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().presets, ["Standard"]);
     }
 
     #[test]
@@ -1056,7 +1003,7 @@ mod tests {
         assert!(out.take_sent().is_empty());
         assert!(!p.wrong_place());
         // A write without an answer: read back, not sent again
-        p.set_eq_preset(2, &mut out);
+        p.set_eq_preset(0, &mut out);
         assert_eq!(messages(&out.take_sent()).len(), 1);
         at += ANSWER_WAIT;
         p.timer(at, &mut out);
@@ -1090,34 +1037,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_models_offer_only_presets_they_report() {
-        let mut p = Shokz::default();
-        p.local_address(HOST);
-        let mut out = Out::default();
-        p.start(&mut out);
-        p.received(&answer(2, 0x8002, b"HC_HU_V_01_20250101"), &mut out);
-        assert_eq!(p.model, Model::Unknown);
-        out.take_sent();
-        p.received(&answer(2, 0x8003, &hex("00 04 FF 00")), &mut out);
-        // An answer without tuning bytes: nothing to offer
-        p.received(&answer(2, 0x8008, &hex("00 02")), &mut out);
-        assert_eq!(out.status.eq, None);
-        // With them: that preset, and no custom bands
-        p.received(&answer(2, 0x8008, &hex("00 02 FC 00 03 02 02 00 00")), &mut out);
-        let eq = out.status.eq.clone().unwrap();
-        assert_eq!((eq.presets, eq.preset, eq.bands.len()), (vec!["Vocal".to_string()], Some(0), 0));
-        // Custom bands are never written to them
-        p.set_eq_gains(&[0; 5], &mut out);
-        // A preset changed on the headphones: its bytes are read
-        out.take_sent();
-        p.received(&answer(3, EQ_PUSH, &[3]), &mut out);
-        assert!(messages(&out.take_sent()).iter().all(|m| m.0 == READ));
-        p.set_eq_preset(0, &mut out);
-        let sent = messages(&out.take_sent());
-        assert!(sent.iter().all(|m| m.1 != EQ_SET || m.2 == hex("02 FC 00 03 02 02 00 00")));
-    }
-
-    #[test]
     fn multipoint_waits_for_the_adapters_address() {
         let mut p = Shokz::default();
         let mut out = Out::default();
@@ -1142,7 +1061,8 @@ mod tests {
         p.observe(&answer(2, 0x8010, &hex("00 00 01 00")), true, &mut out);
         assert!(out.take_sent().is_empty());
         assert_eq!(out.status.left.unwrap().percent, 30);
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        assert_eq!(out.status.eq.as_ref().unwrap().presets, ["Bass Boost"]);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
         assert_eq!(out.status.multipoint, Some(false));
         assert!(!p.identified());
     }
@@ -1150,7 +1070,8 @@ mod tests {
     #[test]
     fn every_frame_sent_is_allowed() {
         let (mut p, mut out) = ready();
-        for i in 0..5 {
+        p.received(&answer(2, 0x8008, &hex("00 03 09 F9 00 00 00 00 00")), &mut out);
+        for i in 0..3 {
             p.set_eq_preset(i, &mut out);
             p.received(&answer(1, 0x800E, &hex("00 00 00 00")), &mut out);
         }
