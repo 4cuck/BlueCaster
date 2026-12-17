@@ -370,6 +370,17 @@ LE_GATT_SINK = ['--codecs', 'sbc', '--ctkd', '--ctkd-public-identity', '--dual-m
 # Further cases: name -> (BlueCaster -c, emu_sink.py arguments, the codec expected,
 # more BlueCaster arguments)
 NEGOTIATION = {
+    # Developer > Tools > Bit rate test (issue #897): each codec's own steps,
+    # 10 s each (the first 5 s counted as startup), the best two again (LHDC
+    # V5), and the stream's own encoder back at the end. The test ends the
+    # run; --duration is only a limit.
+    'rate-lhdcv5': ('lhdcv5', [], 'lhdcv5', ['--rate-test', '10:10:400,500,530,540', '--duration', '200']),
+    'rate-sbc': ('sbc', [], 'sbc', ['--rate-test', '10', '--duration', '200']),
+    'rate-ldac': ('ldac', [], 'ldac', ['--rate-test', '10', '--duration', '200']),
+    'rate-aac': ('aac', [], 'aac', ['--rate-test', '10:0:128,256', '--duration', '200']),
+    'rate-opus': ('opus', [], 'opus', ['--rate-test', '10:0:128,320', '--duration', '200']),
+    # aptX: a fixed rate, nothing to step; the stream plays on
+    'rate-aptx': ('aptx', [], 'aptx', ['--rate-test', '10']),
     # The playback EQ on (--eq, EQ_POINTS): a cut leaves the level alone, a
     # boost is taken off again by the preamp
     'sbc-eq': ('sbc', [], 'sbc', ['--eq', '1500:-6:2']),
@@ -836,6 +847,28 @@ PAIRED = f'new link key from pairing with {SINK_ADDRESS}'
 # What these cases' logs must, and must not, have: name -> (log, text, whether
 # it is there, or how many times)
 LOG_CHECKS = {
+    # The bit rate test: every step ran to its end, the stream's own encoder
+    # came back, and the steps it went through are in the log
+    'rate-lhdcv5': [('bluecaster.log', 'Bit rate test: Done', True),
+                    ('bluecaster.log', 'the stream\'s own settings are back', True),
+                    ('bluecaster.log', '(cut short)', False),
+                    ('bluecaster.log', 'LHDC V5: 530 kbps set in developer mode', True),
+                    ('bluecaster.log', 'LHDC V5: 540 kbps set in developer mode', True),
+                    ('bluecaster.log', '(long)', 2)],
+    'rate-sbc': [('bluecaster.log', 'Bit rate test: Done', True),
+                 ('bluecaster.log', 'the stream\'s own settings are back', True),
+                 ('bluecaster.log', '(cut short)', False)],
+    'rate-ldac': [('bluecaster.log', 'Bit rate test: Done', True),
+                  ('bluecaster.log', 'the stream\'s own settings are back', True),
+                  ('bluecaster.log', '(cut short)', False)],
+    'rate-aac': [('bluecaster.log', 'Bit rate test: Done', True),
+                 ('bluecaster.log', 'the stream\'s own settings are back', True),
+                 ('bluecaster.log', '(cut short)', False)],
+    'rate-opus': [('bluecaster.log', 'Bit rate test: Done', True),
+                  ('bluecaster.log', 'the stream\'s own settings are back', True),
+                  ('bluecaster.log', 'Opus: 320 kbps set in developer mode', True),
+                  ('bluecaster.log', '(cut short)', False)],
+    'rate-aptx': [('bluecaster.log', 'Bit rate test: refused (rate_test.unsupported)', True)],
     # SSC: the bit rate of each mode, 128 kbps without the unlimited flag
     'ssc': [('bluecaster.log', 'encoder ready: SSC 192 kbps', True)],
     'ssc-uhq': [('bluecaster.log', 'encoder ready: SSC 584 kbps', True)],
@@ -1591,6 +1624,13 @@ def start_agent_killer(log_path, delay, pid=None):
     return thread
 
 
+def case_duration(args, bluecaster_args):
+    """The longest a case streams: its own --duration (a limit for --rate-test) or the run's"""
+    if '--duration' in bluecaster_args:
+        return max(args.duration, int(bluecaster_args[bluecaster_args.index('--duration') + 1]))
+    return args.duration
+
+
 def run_codec(args, codec, port):
     out = os.path.join(args.out, codec)
     shutil.rmtree(out, ignore_errors=True)
@@ -1631,7 +1671,7 @@ def run_codec(args, codec, port):
                      '-c', cli_codec, '--test-tone', '--duration', str(args.duration),
                      '--hci-capture-keep', 'audio', '--hci-capture', src_capture] + bluecaster_args
                     + (['--max-packet', str(args.max_packet)] if args.max_packet else []),
-                    stdout=log, stderr=subprocess.STDOUT, env=env, timeout=args.duration + 90).returncode
+                    stdout=log, stderr=subprocess.STDOUT, env=env, timeout=case_duration(args, bluecaster_args) + 90).returncode
             except subprocess.TimeoutExpired:
                 rc = 'timeout'
         if rc != 0 and codec not in EXPECT_ERROR:

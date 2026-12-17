@@ -594,6 +594,9 @@ pub enum ServiceEvent {
     /// PC audio link (developer mode): turned on or off, its state changed,
     /// or a second passed while it is on ([`Service::pc_link_status`])
     PcLink,
+    /// The bit rate test started, took a step or ended, or a second passed
+    /// while it runs ([`Service::rate_test_status`])
+    RateTest,
     /// A classic device's LE Audio side was found and saved with it, and the
     /// device set to connect over classic first ([`Inner::add_le_side`]):
     /// the settings and the device list changed
@@ -882,6 +885,9 @@ pub(crate) struct Inner {
     bitpool_change: Mutex<Option<stream::Bitpools>>,
     /// The user asked to restart the A2DP stream ([`Service::request_resync`])
     resync_request: AtomicBool,
+    /// The bit rate test (developer mode, issue #897): the session's
+    /// encoder setup, the change it asks of the session and its results
+    rate_test: crate::rate_test::Shared,
     /// The running A2DP stream would be set up the same with "Show only
     /// options it supports" off / on ([`Service::change_unlisted`]); None
     /// while none is set up
@@ -982,6 +988,16 @@ impl Inner {
         self.host.lock().unwrap_or_else(|e| e.into_inner()).is_none()
             && !self.running.load(Ordering::Acquire)
             && !self.power.suspending()
+    }
+
+    /// The bit rate test's meeting point ([`crate::rate_test`])
+    pub(crate) fn rate_test(&self) -> &crate::rate_test::Shared {
+        &self.rate_test
+    }
+
+    /// The link's counters
+    pub(crate) fn link_stats(&self) -> Arc<LinkStats> {
+        self.stats.clone()
     }
 
     pub(crate) fn send_event(&self, e: ServiceEvent) {
@@ -2715,6 +2731,7 @@ impl Service {
             source_kept: Mutex::new(None),
             bitpool_change: Mutex::new(None),
             resync_request: AtomicBool::new(false),
+            rate_test: Default::default(),
             unlisted_keeps: Mutex::new(None),
             scan_classic: Mutex::new(Vec::new()),
         });
@@ -2778,6 +2795,10 @@ impl Service {
         self.inner.stats.clone()
     }
 
+    pub(crate) fn inner(&self) -> &Arc<Inner> {
+        &self.inner
+    }
+
     pub fn config_dir(&self) -> &std::path::Path {
         &self.inner.opts.config_dir
     }
@@ -2816,6 +2837,10 @@ impl Service {
         if sink_off && self.inner.sink.on() {
             tracing::info!("A2DP sink turned off in the settings: the tool stops");
             self.sink_stop();
+        }
+        // So does the bit rate test
+        if !self.inner.settings.lock().unwrap_or_else(|e| e.into_inner()).rate_test() {
+            self.inner.rate_test().cancel();
         }
         // The shared radio is a transport of its own: the stack starts anew
         // for the next connection

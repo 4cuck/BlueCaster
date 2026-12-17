@@ -279,6 +279,12 @@ pub(crate) fn err(code: &str, key: &str) -> ErrorInfo {
     ErrorInfo { code: code.into(), message: Msg::new(key) }
 }
 
+/// A refused rate_test.plan or rate_test.start: its code is also its
+/// message's language key
+fn rate_test_error(code: &'static str) -> ErrorInfo {
+    err(code, code)
+}
+
 /// A request whose parameters do not make sense (ipc.error.bad_request)
 /// More headphones (developer mode) as the clients see them
 fn to_ipc_outputs(service: &Service) -> Vec<ipc::OutputState> {
@@ -3239,6 +3245,7 @@ impl CoreState {
             outputs: Vec::new(),
             pc_link: service.pc_link_status(),
             gaia: None,
+            rate_test: service.rate_test_status(),
             capture: None,
             // Set by logging::init, first thing in main
             clock_ms: crate::logging::hub().clock(),
@@ -3416,6 +3423,7 @@ impl CoreState {
                 Event::Outputs(v) => s.outputs = v.clone(),
                 Event::PcLink(v) => s.pc_link = v.clone(),
                 Event::Gaia(v) => s.gaia = v.clone(),
+                Event::RateTest(v) => s.rate_test = v.clone(),
                 Event::HotkeysFailed(v) => s.hotkeys_failed = v.clone(),
                 // Not state: no revision
                 Event::Link(_)
@@ -3922,6 +3930,14 @@ impl CoreState {
                 let v = to_ipc_outputs(&self.service);
                 if v != s.outputs {
                     self.publish(Event::Outputs(v));
+                }
+                return;
+            }
+            // The bit rate test (developer mode)
+            ServiceEvent::RateTest => {
+                let v = self.service.rate_test_status();
+                if v != s.rate_test {
+                    self.publish(Event::RateTest(v));
                 }
                 return;
             }
@@ -7025,6 +7041,27 @@ impl CoreState {
                 .await
             }
             Method::SinkStatus => Ok(json(&self.service.sink_status())),
+            // The bit rate test (developer mode, issue #897)
+            Method::RateTestPlan => {
+                self.feature_only(CoreSettings::rate_test)?;
+                self.service.rate_test_plan().map(|p| json(&p)).map_err(rate_test_error)
+            }
+            Method::RateTestStart { steps, step_secs, long_secs } => {
+                self.feature_only(CoreSettings::rate_test)?;
+                // A test that runs ends first (its session puts the settings
+                // back): a worker thread
+                blocking(Box::new(move |me| {
+                    me.service.rate_test_start(steps, step_secs, long_secs).map(|s| json(&s)).map_err(rate_test_error)
+                }))
+                .await
+            }
+            Method::RateTestStop => {
+                blocking(Box::new(move |me| {
+                    me.service.rate_test_stop();
+                    Ok(Value::Null)
+                }))
+                .await
+            }
             // PC audio link: discovery and pairing block for seconds (worker
             // threads; the link keeps one scan and one pairing at a time)
             Method::PcLinkScan { host } => {

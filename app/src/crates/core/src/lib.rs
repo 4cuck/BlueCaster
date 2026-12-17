@@ -38,6 +38,7 @@ pub mod paths;
 pub mod pc_link;
 pub mod pc_link_keys;
 pub mod profiles;
+mod rate_test;
 mod service;
 pub mod service_data;
 pub mod settings;

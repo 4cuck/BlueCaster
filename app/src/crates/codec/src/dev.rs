@@ -121,9 +121,62 @@ static CURRENT: RwLock<DevOverrides> = RwLock::new(DevOverrides {
     opus05_bitrate_kbps: 0,
 });
 
-/// The overrides in force
+/// The bit rate test's rate (issue #897): one codec's encoder bit rate in
+/// kbps while the test runs, on top of the saved overrides and never saved
+static TEST_KBPS: RwLock<Option<(crate::CodecKind, u32)>> = RwLock::new(None);
+
+/// The overrides in force: the saved ones, with the bit rate test's rate
+/// in place of its codec's
 pub fn overrides() -> DevOverrides {
-    *CURRENT.read().unwrap_or_else(|e| e.into_inner())
+    let mut o = *CURRENT.read().unwrap_or_else(|e| e.into_inner());
+    if let Some((kind, kbps)) = test_kbps() {
+        with_kbps(&mut o, kind, kbps);
+    }
+    o
+}
+
+/// `kind`'s bit rate field of `o` set to `kbps`; false for a codec without
+/// one
+pub fn with_kbps(o: &mut DevOverrides, kind: crate::CodecKind, kbps: u32) -> bool {
+    use crate::CodecKind;
+    let field = match kind {
+        CodecKind::Aac => &mut o.aac_bitrate_kbps,
+        CodecKind::LhdcV5 => &mut o.lhdcv5_bitrate_kbps,
+        CodecKind::Opus => &mut o.opus_bitrate_kbps,
+        CodecKind::Opus05 => &mut o.opus05_bitrate_kbps,
+        _ => return false,
+    };
+    *field = kbps;
+    true
+}
+
+/// The range of `kind`'s bit rate field, for the codecs that have one
+pub fn kbps_range(kind: crate::CodecKind) -> Option<std::ops::RangeInclusive<u32>> {
+    use crate::CodecKind;
+    match kind {
+        CodecKind::Aac => Some(AAC_KBPS),
+        CodecKind::LhdcV5 => Some(LHDCV5_KBPS),
+        CodecKind::Opus | CodecKind::Opus05 => Some(OPUS_KBPS),
+        _ => None,
+    }
+}
+
+/// The bit rate test's rate in force, if any
+pub fn test_kbps() -> Option<(crate::CodecKind, u32)> {
+    *TEST_KBPS.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Sets the bit rate test's rate (None: the saved overrides alone again).
+/// Read when an encoder is created, as the overrides are.
+pub fn set_test_kbps(rate: Option<(crate::CodecKind, u32)>) {
+    let mut cur = TEST_KBPS.write().unwrap_or_else(|e| e.into_inner());
+    if *cur != rate {
+        match rate {
+            Some((kind, kbps)) => tracing::info!("bit rate test: {kind} at {kbps} kbps"),
+            None => tracing::info!("bit rate test: saved bit rates in force again"),
+        }
+        *cur = rate;
+    }
 }
 
 /// Sets the overrides; logs when they change

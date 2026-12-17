@@ -83,4 +83,9 @@ pc_link: boolean,
  * Developer > Tools > GAIA: the equalizer and noise control of
  * headphones with a Qualcomm chip, over their GAIA service
  */
-gaia: boolean, };
+gaia: boolean, 
+/**
+ * Developer > Tools > Bit rate test: steps the stream through bit
+ * rates and counts the drops of each (issue #897)
+ */
+rate_test: boolean, };

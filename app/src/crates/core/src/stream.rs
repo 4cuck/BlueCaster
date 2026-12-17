@@ -2111,6 +2111,107 @@ impl Drop for TwsLive {
 
 /// Starts the encode thread; ABR as the encoder runs it (and the TWS
 /// matrix mixer when it is on)
+/// What [`swap_encoder`] keeps: the link's configuration, the capture's
+/// input and the host
+struct SwapLink<'a> {
+    config: &'a Configuration,
+    remote: &'a RemoteCaps,
+    input: &'a SharedInput,
+    host: &'a BtHost,
+}
+
+/// A new encoder for `encoder_config` in place of the running one, on the
+/// same link and capture (an SBC bitpool change, a bit rate test's step);
+/// `info` gets its bit rate and details. Ok: ABR runs in it.
+fn swap_encoder(
+    pipeline: &mut Option<Pipeline>,
+    kind: CodecKind,
+    encoder_config: &EncoderConfig,
+    (input_format, input_mask): (Format, u32),
+    link: &SwapLink<'_>,
+    info: &mut StreamInfo,
+) -> Result<bool, Msg> {
+    // The same stream goes on: the new pipeline takes over its RTP
+    // timestamps and sequence
+    let Some((sink, at)) = pipeline.take().and_then(Pipeline::stop_at) else {
+        return Err(Msg::new("error.encode_thread"));
+    };
+    let encoder = match codec::create(kind, encoder_config) {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!("encoder: {e}");
+            link.host.return_media_sink(sink);
+            return Err(Msg::new("error.encoder_init"));
+        }
+    };
+    let abr = encoder.abr_active();
+    info.bitrate_kbps = encoder.bitrate_kbps();
+    info.bitrate_capped = encoder.bitrate_capped();
+    let (mtu, rate) = (encoder_config.mtu, encoder_config.sample_rate);
+    info.details = Some(Box::new(codec_details(kind, link.config, link.remote, &*encoder, mtu, rate)));
+    let channels = encoder_config.channels;
+    let (p, new_input) =
+        start_pipeline_from(encoder, input_format, input_mask, channels, mtu, (sink, Some(at)), link.host);
+    if let Ok(mut i) = link.input.0.lock() {
+        *i = new_input;
+    }
+    *pipeline = Some(p);
+    Ok(abr)
+}
+
+/// A bit rate test's change on the encoder setup of the session: `own`
+/// keeps the session's own (`req`, `config`) while a step is in place.
+/// A step starts from the session's own setup with ABR off; the test's rate
+/// goes to codec::dev, read when the encoder is created.
+fn rate_test_apply(
+    change: crate::rate_test::Change,
+    own: &mut Option<(StreamRequest, EncoderConfig)>,
+    kind: CodecKind,
+    req: &mut StreamRequest,
+    config: &mut EncoderConfig,
+    peer: impl Fn(&StreamRequest) -> PeerParams,
+) {
+    use crate::rate_test::{Change, Step};
+    let step = match change {
+        Change::Restore => {
+            if let Some((r, c)) = own.take() {
+                *req = r;
+                *config = c;
+            }
+            codec::dev::set_test_kbps(None);
+            return;
+        }
+        Change::Step(step) => step,
+    };
+    let (own_req, own_config) = own.get_or_insert_with(|| (req.clone(), *config)).clone();
+    *req = own_req;
+    *config = own_config;
+    config.abr = false;
+    match step {
+        Step::Kbps(kbps) => codec::dev::set_test_kbps(Some((kind, kbps))),
+        Step::Quality(q) => {
+            codec::dev::set_test_kbps(None);
+            config.quality = q;
+        }
+        Step::Bitpool(b) => {
+            codec::dev::set_test_kbps(None);
+            let mut pools = Bitpools {
+                sbc: req.sbc_bitpool,
+                sbcxq: req.sbcxq_bitpool,
+                sbc_min: req.sbc_min_bitpool,
+                sbcxq_min: req.sbcxq_min_bitpool,
+            };
+            if kind == CodecKind::SbcXq {
+                (pools.sbcxq, pools.sbcxq_min) = (b, b);
+            } else {
+                (pools.sbc, pools.sbc_min) = (b, b);
+            }
+            req.set_bitpools(pools);
+            config.peer = peer(req);
+        }
+    }
+}
+
 fn start_pipeline(
     encoder: Box<dyn Encoder>,
     format: Format,
@@ -2118,6 +2219,21 @@ fn start_pipeline(
     channels: u32,
     mtu: u16,
     sink: MediaSink,
+    host: &BtHost,
+) -> (Pipeline, CaptureInput) {
+    start_pipeline_from(encoder, format, mask, channels, mtu, (sink, None), host)
+}
+
+/// [`start_pipeline`] going on from where the stream's last pipeline
+/// stopped (`sink`'s continuation, [`Pipeline::stop_at`]): its RTP
+/// timestamps and sequence go on, as on the same stream they must
+fn start_pipeline_from(
+    encoder: Box<dyn Encoder>,
+    format: Format,
+    mask: u32,
+    channels: u32,
+    mtu: u16,
+    (sink, from): (MediaSink, Option<pipeline::packetizer::Continuation>),
     host: &BtHost,
 ) -> (Pipeline, CaptureInput) {
     // The queue guard takes the queue depth as ABR does
@@ -2138,7 +2254,7 @@ fn start_pipeline(
             sub: ipc::AuracastSub::None,
         }),
     );
-    Pipeline::start(
+    Pipeline::start_from(
         PipelineConfig {
             encoder,
             input: input_format(format),
@@ -2161,6 +2277,7 @@ fn start_pipeline(
         },
         sink,
         host.stats().clone(),
+        from,
     )
 }
 
@@ -2338,6 +2455,8 @@ fn app_hint_text(listed: Option<&[SdpRecord]>, wanted: CodecKind) -> Option<Msg>
 
 /// One connection of [`run`]; `again` set: connect anew
 fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>) {
+    // The bit rate test's rate and setup go with the session, however it ends
+    let rate_test = crate::rate_test::SessionGuard::new(inner);
     let addr = bt_host::addr_str(&req.device);
     tracing::info!(
         "stream: device {addr} codec {} quality {:?} bit depth {} rate {} source {}",
@@ -3215,6 +3334,10 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut side_ticks = 0u32;
     let mut lost_for_good = false;
     let mut discontinuities = DiscontinuityLog::default();
+    // The bit rate test (developer mode, issue #897): the setup it plans
+    // for, and the session's own while a step runs
+    inner.rate_test().publish(crate::rate_test::Setup { kind, config: encoder_config, session: rate_test.session });
+    let mut rate_own: Option<(StreamRequest, EncoderConfig)> = None;
     set_queue_max_wait(host.stats(), &encoder_config.peer);
     let mut health = StreamHealth::start(host.stats().clone(), format.sample_rate, active.health());
     let mut resync = crate::loss_resync::LossResync::from_env();
@@ -3372,39 +3495,50 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         } else if let Some(b) = inner.take_bitpool_change() {
             encoder_req.set_bitpools(b);
             encoder_config.peer = peer_params(&host, &remote, kind, channels, &encoder_req);
-            let sink = pipeline.take().and_then(Pipeline::stop);
-            let Some(sink) = sink else {
-                inner.notify(StreamState::Error, Msg::new("error.encode_thread"));
+            let link = SwapLink { config: &config, remote: &remote, input: &input, host: &host };
+            if let Err(m) =
+                swap_encoder(&mut pipeline, kind, &encoder_config, (input_format, input_mask), &link, &mut info)
+            {
+                inner.notify(StreamState::Error, m);
                 lost_for_good = true;
                 break;
-            };
-            let encoder = match codec::create(kind, &encoder_config) {
-                Ok(e) => e,
-                Err(e) => {
-                    tracing::error!("encoder: {e}");
-                    host.return_media_sink(sink);
-                    inner.notify(StreamState::Error, Msg::new("error.encoder_init"));
-                    lost_for_good = true;
-                    break;
-                }
-            };
-            tracing::info!("{}: bitpool changed, now {} kbps", kind.name(), encoder.bitrate_kbps());
-            info.bitrate_kbps = encoder.bitrate_kbps();
-            info.details = Some(Box::new(codec_details(
-                kind,
-                &config,
-                &remote,
-                &*encoder,
-                encoder_config.mtu,
-                format.sample_rate,
-            )));
-            let (p, new_input) =
-                start_pipeline(encoder, input_format, input_mask, channels, encoder_config.mtu, sink, &host);
-            if let Ok(mut i) = input.0.lock() {
-                *i = new_input;
             }
-            pipeline = Some(p);
+            tracing::info!("{}: bitpool changed, now {} kbps", kind.name(), info.bitrate_kbps);
             inner.stream_info(info.clone());
+        }
+
+        // The bit rate test: a step's encoder in place of the session's own,
+        // or its own again, on the same link (the capture goes on)
+        if let Some((id, change)) = inner.rate_test().take_change() {
+            if headset.active() {
+                inner.rate_test().applied(id, Err(crate::rate_test::End::Voice));
+            } else {
+                rate_test_apply(change, &mut rate_own, kind, &mut encoder_req, &mut encoder_config, |r| {
+                    peer_params(&host, &remote, kind, channels, r)
+                });
+                let link = SwapLink { config: &config, remote: &remote, input: &input, host: &host };
+                match swap_encoder(&mut pipeline, kind, &encoder_config, (input_format, input_mask), &link, &mut info) {
+                    Ok(abr) => {
+                        info.abr = abr || (vbr && encoder_config.abr);
+                        inner.stream_info(info.clone());
+                        // LHDC V5's frames vary in length: at a set rate its
+                        // encoder's own sizing says how many fit
+                        let frames_per_packet = info.details.as_ref().and_then(|d| d.frames_per_packet).or_else(|| {
+                            (kind == CodecKind::LhdcV5 && codec::dev::test_kbps().is_some()).then(|| {
+                                codec::lhdcv5::set_kbps_frames_per_packet(&encoder_config, info.bitrate_kbps) as u32
+                            })
+                        });
+                        let applied = crate::rate_test::Applied { kbps: info.bitrate_kbps, frames_per_packet };
+                        inner.rate_test().applied(id, Ok(applied));
+                    }
+                    Err(m) => {
+                        inner.rate_test().applied(id, Err(crate::rate_test::End::Encoder));
+                        inner.notify(StreamState::Error, m);
+                        lost_for_good = true;
+                        break;
+                    }
+                }
+            }
         }
 
         // Application capture follows the app: it may quit and start again
@@ -3814,6 +3948,13 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             break;
         };
         r.remote = as_asked(with_assumed(r.remote, &assumed), forced, unlisted);
+        // A bit rate test's step ends with the link: the new stream starts
+        // with the session's own encoder setup (the test cuts the step short)
+        if let Some((own_req, own_config)) = rate_own.take() {
+            encoder_req = own_req;
+            encoder_config = own_config;
+            codec::dev::set_test_kbps(None);
+        }
         // The encoder follows the new stream: its MTU and the device's
         // settings (e.g. its SBC bitpool range) may have changed
         let new_config = EncoderConfig {
@@ -3832,6 +3973,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             if pipeline.is_some() && !changed { "reset" } else { "started anew" }
         );
         encoder_config = new_config;
+        inner.rate_test().publish(crate::rate_test::Setup { kind, config: encoder_config, session: rate_test.session });
         if r.config != config {
             // Set up from what the device lists now: the switch restarts
             inner.set_unlisted_keeps([false; 2]);
