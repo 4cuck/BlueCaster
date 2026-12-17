@@ -842,9 +842,11 @@ pub struct Candidate {
     pub bass: Option<bool>,
 }
 
-/// The saved LE Audio devices (le_audio_devices.txt), each with whether it
-/// has BASS as far as known: those with first, then not known, then
-/// without; by name within each
+/// The saved LE Audio devices (le_audio_devices.txt), and the classic ones
+/// whose LE side has BASS without LE Audio streaming (an Auracast receiver
+/// only, [`crate::le_gatt_check::Outcome::BroadcastSink`]), each with
+/// whether it has BASS as far as known: those with first, then not known,
+/// then without; by name within each
 pub fn candidates(config_dir: &std::path::Path) -> Vec<Candidate> {
     let cache = crate::paths::pairing_dir(config_dir).join(bt_host::le_gatt_cache::FILE_NAME);
     const BASS: &str = "0000184f-0000-1000-8000-00805f9b34fb";
@@ -855,6 +857,13 @@ pub fn candidates(config_dir: &std::path::Path) -> Vec<Candidate> {
             Candidate { address: d.address, name: d.name, bass }
         })
         .collect();
+    let codecs = crate::devices::load_codecs(config_dir);
+    for d in crate::devices::load(config_dir) {
+        let sink = codecs.get(&d.address.to_uppercase()).and_then(|k| k.le_gatt).and_then(|r| r.bass) == Some(true);
+        if sink && !list.iter().any(|c| c.address.eq_ignore_ascii_case(&d.address)) {
+            list.push(Candidate { address: d.address, name: d.name, bass: Some(true) });
+        }
+    }
     let rank = |b: Option<bool>| match b {
         Some(true) => 0,
         None => 1,
@@ -1342,6 +1351,30 @@ mod tests {
     use le_audio::broadcast::{PairMode, SingleMode};
 
     use super::*;
+
+    #[test]
+    fn a_classic_device_with_bass_only_is_a_candidate() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-bass-sink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::devices::save(&dir, "00:11:22:33:44:01", "Speaker").unwrap();
+        crate::devices::save(&dir, "00:11:22:33:44:02", "Headphones").unwrap();
+        let mut codecs = std::collections::BTreeMap::new();
+        let sink = crate::le_gatt_check::Record::after(None, 1, crate::le_gatt_check::Outcome::BroadcastSink);
+        let none = crate::le_gatt_check::Record::after(None, 1, crate::le_gatt_check::Outcome::NoLeAudio);
+        codecs.insert(
+            "00:11:22:33:44:01".to_string(),
+            crate::stream::KnownCodecs { le_gatt: sink, ..Default::default() },
+        );
+        codecs.insert(
+            "00:11:22:33:44:02".to_string(),
+            crate::stream::KnownCodecs { le_gatt: none, ..Default::default() },
+        );
+        crate::devices::save_codecs(&dir, &codecs).unwrap();
+        let list = candidates(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(list, [Candidate { address: "00:11:22:33:44:01".into(), name: "Speaker".into(), bass: Some(true) }]);
+    }
 
     fn ch(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

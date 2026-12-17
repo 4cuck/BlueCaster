@@ -4115,6 +4115,8 @@ impl Service {
                     r.adv.len(),
                     r.scan_rsp.len()
                 );
+                // Its LE side may have BASS only (an Auracast receiver)
+                crate::stream::look_from_scan(&self.inner, &host, r, &saved);
             }
             for e in &entries {
                 tracing::debug!(
