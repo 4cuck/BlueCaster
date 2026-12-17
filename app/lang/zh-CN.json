@@ -2001,7 +2001,7 @@
   "ui.mic_side_left": "左",
   "ui.mic_side_right": "右",
   "ui.mic_tws_unavailable": "TWS 下不可用",
-  "ui.mic_tws_unavailable_hint": "TWS 组合播放时麦克风关闭：耳机模式会让一只音箱退出组合。要使用麦克风，请在“更多耳机”中移除组合。",
+  "ui.mic_tws_unavailable_hint": "TWS 组合播放时麦克风关闭。要使用麦克风，请在“更多耳机”中移除组合。",
   "ui.mic_label": "麦克风：",
   "status.voice_codec": "语音：%s",
   "codec.cvsd": "CVSD",

@@ -2001,7 +2001,7 @@
   "ui.mic_side_left": "Esquerdo",
   "ui.mic_side_right": "Direito",
   "ui.mic_tws_unavailable": "indisponível em TWS",
-  "ui.mic_tws_unavailable_hint": "O microfone fica desligado enquanto um par TWS toca: o modo headset tiraria uma caixa do par. Remova o par em Mais fones de ouvido para usá-lo.",
+  "ui.mic_tws_unavailable_hint": "O microfone fica desligado enquanto um par TWS toca. Remova o par em Mais fones de ouvido para usá-lo.",
   "ui.mic_label": "Mic:",
   "status.voice_codec": "Voz: %s",
   "codec.cvsd": "CVSD",

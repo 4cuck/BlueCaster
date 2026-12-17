@@ -2001,7 +2001,7 @@
   "ui.mic_side_left": "左",
   "ui.mic_side_right": "右",
   "ui.mic_tws_unavailable": "TWS では使用不可",
-  "ui.mic_tws_unavailable_hint": "TWS ペアの再生中はマイクを使えません。ヘッドセットモードにするとペアから片方のスピーカーが外れます。使うには「追加のヘッドホン」でペアを解除してください。",
+  "ui.mic_tws_unavailable_hint": "TWS ペアの再生中はマイクを使えません。使うには「追加のヘッドホン」でペアを解除してください。",
   "ui.mic_label": "マイク:",
   "status.voice_codec": "音声: %s",
   "codec.cvsd": "CVSD",

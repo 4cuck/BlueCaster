@@ -2001,7 +2001,7 @@
   "ui.mic_side_left": "Izquierdo",
   "ui.mic_side_right": "Derecho",
   "ui.mic_tws_unavailable": "no disponible en TWS",
-  "ui.mic_tws_unavailable_hint": "El micrófono está desactivado mientras suena una pareja TWS: el modo auriculares sacaría un altavoz de la pareja. Quita la pareja en Más auriculares para usarlo.",
+  "ui.mic_tws_unavailable_hint": "El micrófono está desactivado mientras suena una pareja TWS. Quita la pareja en Más auriculares para usarlo.",
   "ui.mic_label": "Micro:",
   "status.voice_codec": "Voz: %s",
   "codec.cvsd": "CVSD",

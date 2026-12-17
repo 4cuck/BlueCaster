@@ -2001,7 +2001,7 @@
   "ui.mic_side_left": "Links",
   "ui.mic_side_right": "Rechts",
   "ui.mic_tws_unavailable": "in TWS nicht verfügbar",
-  "ui.mic_tws_unavailable_hint": "Das Mikrofon ist aus, solange ein TWS-Paar spielt: Der Headset-Modus würde einen Lautsprecher aus dem Paar nehmen. Zum Verwenden das Paar unter „Weitere Kopfhörer“ entfernen.",
+  "ui.mic_tws_unavailable_hint": "Das Mikrofon ist aus, solange ein TWS-Paar spielt. Zum Verwenden das Paar unter „Weitere Kopfhörer“ entfernen.",
   "ui.mic_label": "Mikro:",
   "status.voice_codec": "Sprache: %s",
   "codec.cvsd": "CVSD",

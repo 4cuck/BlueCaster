@@ -2001,7 +2001,7 @@
   "ui.mic_side_left": "Left",
   "ui.mic_side_right": "Right",
   "ui.mic_tws_unavailable": "unavailable in TWS",
-  "ui.mic_tws_unavailable_hint": "The microphone is off while a TWS pair plays: headset mode would take one speaker off the pair. Remove the pair in More headphones to use it.",
+  "ui.mic_tws_unavailable_hint": "The microphone is off while a TWS pair plays. Remove the pair in More headphones to use it.",
   "ui.mic_label": "Mic:",
   "status.voice_codec": "Voice: %s",
   "codec.cvsd": "CVSD",

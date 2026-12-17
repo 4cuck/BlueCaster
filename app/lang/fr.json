@@ -2001,7 +2001,7 @@
   "ui.mic_side_left": "Gauche",
   "ui.mic_side_right": "Droit",
   "ui.mic_tws_unavailable": "indisponible en TWS",
-  "ui.mic_tws_unavailable_hint": "Le micro est coupé tant qu’une paire TWS joue : le mode casque retirerait une enceinte de la paire. Retirez la paire dans Casques supplémentaires pour l’utiliser.",
+  "ui.mic_tws_unavailable_hint": "Le micro est coupé tant qu’une paire TWS joue. Retirez la paire dans Casques supplémentaires pour l’utiliser.",
   "ui.mic_label": "Micro :",
   "status.voice_codec": "Voix : %s",
   "codec.cvsd": "CVSD",

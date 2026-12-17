@@ -2001,7 +2001,7 @@
   "ui.mic_side_left": "왼쪽",
   "ui.mic_side_right": "오른쪽",
   "ui.mic_tws_unavailable": "TWS에서 사용 불가",
-  "ui.mic_tws_unavailable_hint": "TWS 페어 재생 중에는 마이크가 꺼집니다. 헤드셋 모드가 페어에서 스피커 하나를 빼기 때문입니다. 사용하려면 추가 헤드폰에서 페어를 제거하세요.",
+  "ui.mic_tws_unavailable_hint": "TWS 페어 재생 중에는 마이크가 꺼집니다. 사용하려면 추가 헤드폰에서 페어를 제거하세요.",
   "ui.mic_label": "마이크:",
   "status.voice_codec": "음성: %s",
   "codec.cvsd": "CVSD",

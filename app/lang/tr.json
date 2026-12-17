@@ -2001,7 +2001,7 @@
   "ui.mic_side_left": "Sol",
   "ui.mic_side_right": "Sağ",
   "ui.mic_tws_unavailable": "TWS'de kullanılamaz",
-  "ui.mic_tws_unavailable_hint": "Bir TWS çifti çalarken mikrofon kapalıdır: kulaklık modu bir hoparlörü çiftten çıkarırdı. Kullanmak için çifti Ek kulaklıklar bölümünden kaldırın.",
+  "ui.mic_tws_unavailable_hint": "Bir TWS çifti çalarken mikrofon kapalıdır. Kullanmak için çifti Ek kulaklıklar bölümünden kaldırın.",
   "ui.mic_label": "Mikrofon:",
   "status.voice_codec": "Görüşme: %s",
   "codec.cvsd": "CVSD",
