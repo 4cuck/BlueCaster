@@ -104,7 +104,7 @@ const RECORDS_TRIES: usize = 5;
 const RECORDS_RETRY: Duration = Duration::from_millis(500);
 
 /// TOZO's GATT service over LE, where earbuds answer
-const LE_PLACE: GattPlace = GattPlace { service: 0xB610, command: 0xB611, answers: 0xB612 };
+const LE_PLACE: GattPlace = GattPlace { service: 0xB610, command: 0xB611, answers: 0xB612, ..GattPlace::BASE };
 /// From the subscription to the answers over LE to the first read: the
 /// earbuds' burst of state frames is passed over meanwhile
 const LE_SETTLE: Duration = Duration::from_millis(1200);
