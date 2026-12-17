@@ -307,7 +307,7 @@ fn firmware_presence_and_scan() {
 #[test]
 fn rom_dongles_and_wifi_loaded_combos() {
     // Barrot ROM dongles: by the exact ID, not the whole VID
-    for pid in [0x0001, 0x0010, 0x0012] {
+    for pid in [0x0001, 0x0010, 0x0012, 0x0013, 0x0014] {
         assert_eq!(vendor_for_usb(0x33FA, pid, None), ChipVendor::Barrot);
         assert!(is_bluetooth_vendor_vid(0x33FA, pid));
         assert!(chip_supported(ChipVendor::Barrot, 0x33FA, pid));
@@ -346,4 +346,35 @@ fn rom_dongles_and_wifi_loaded_combos() {
     assert_eq!(company_name(0x08E7), Some("Barrot"));
     assert_eq!(company_name(0x0048), Some("Marvell"));
     assert_eq!(company_name(0x03E0), Some("Actions"));
+}
+
+#[test]
+fn ids_from_newer_driver_packages() {
+    // MediaTek: 26.40.3.71 (0489:E193, 0E8D:E028) and 25.40.2.227 to
+    // 26.40.2.229 (13D3:3598, 35F5:7922, a VID of its own)
+    for (vid, pid) in [(0x0489, 0xE193), (0x0E8D, 0xE028), (0x13D3, 0x3598), (0x35F5, 0x7922)] {
+        assert_eq!(vendor_for_usb(vid, pid, None), ChipVendor::MediaTek);
+        assert!(chip_supported(ChipVendor::MediaTek, vid, pid));
+        assert!(is_bluetooth_vendor_vid(vid, pid));
+    }
+    assert!(mediatek_usb_ids().any(|id| id == (0x35F5, 0x7922)));
+    // The MT7935 IDs of 26.40.3.71 have no loader
+    for pid in [0x7928, 0x7935] {
+        assert_eq!(vendor_for_usb(0x0E8D, pid, None), ChipVendor::MediaTek);
+        assert_eq!(chip_support_tag(ChipVendor::MediaTek, 0x0E8D, pid), Some("unsupported"));
+    }
+    // Qualcomm ROME (10.0.0.1016 to 10.0.0.1238) and WCN6855 (1.0.0.1076)
+    for (vid, pid) in [(0x0CF3, 0x535B), (0x0CF3, 0xE007), (0x0CF3, 0xE009), (0x0CF3, 0xE010), (0x0489, 0xE0DE)] {
+        assert_eq!(vendor_for_usb(vid, pid, None), ChipVendor::Qualcomm);
+        assert!(chip_supported(ChipVendor::Qualcomm, vid, pid));
+    }
+    // QCA6290 still has no loader
+    assert!(!chip_supported(ChipVendor::Qualcomm, 0x0CF3, 0xE400));
+    // Broadcom: Dell Wireless 375, from ROM
+    assert_eq!(vendor_for_usb(0x413C, 0x8188, None), ChipVendor::Broadcom);
+    assert_eq!(bt_host::broadcom::patch_files(0x413C, 0x8188), None);
+    // No duplicates in the loader tables
+    for (i, a) in LOADER_CHIPS.iter().enumerate() {
+        assert!(LOADER_CHIPS[i + 1..].iter().all(|b| (b.1, b.2) != (a.1, a.2)), "{a:?}");
+    }
 }

@@ -249,6 +249,7 @@ Los adaptadores USB Bluetooth 5.0+ funcionan mejor con tasas de bits altas como 
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | Del controlador de Windows de Realtek, o el archivo que indica el registro | Aún no se ha probado en hardware real |
 | CSR | Adaptadores CSR8510 | No necesita | Funcionan sin más |
 | Barrot | Adaptadores Bluetooth 5.3 / 5.4 / 6.0 (`33FA:0001`, `33FA:0010`, `33FA:0012`) | No necesita | Por ahora, dos informes de usuarios |
+| Barrot | Adaptadores Bluetooth 6.0 (`33FA:0013`, `33FA:0014`) | No necesita | Aún no se ha probado en hardware real |
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | Del controlador Wi-Fi: mantenga el Wi-Fi activado | Aún no se ha probado en hardware real |
 | Actions | Adaptadores ATS2851 (`10D7:B012`) | No necesita | Aún no se ha probado en hardware real |
 | Broadcom | ASUS BT400 (BCM20702), otros BCM20702 / BCM20703 / BCM43142 | Parche opcional ([detalles](#broadcom-details)) | Funciona sin el parche |
@@ -257,7 +258,7 @@ Los adaptadores USB Bluetooth 5.0+ funcionan mejor con tasas de bits altas como 
 | MediaTek | MT7663 | El archivo de parche del controlador de MediaTek, o el archivo que indica el registro | Aún no se ha probado en hardware real |
 | Qualcomm | QCA61x4, QCA9377, WCN6855 (FastConnect 6900), WCN785x (FastConnect 7800) | Del controlador de Qualcomm, o de `qca/` de linux-firmware | Aún no se ha probado en hardware real |
 | Qualcomm Atheros | AR3012 y otros AR30xx (portátiles antiguos) | Del controlador de Qualcomm Atheros, o los archivos que indica el registro | Aún no se ha probado en hardware real |
-| MediaTek, Qualcomm | MT7630, MT7650, QCA6290 | – | No compatibles ([ayude a añadir uno](chip-support)) |
+| MediaTek, Qualcomm | MT7935, MT7630, MT7650, QCA6290 | – | No compatibles ([ayude a añadir uno](chip-support)) |
 
 Los archivos de linux-firmware, o los que indica el registro, van en la carpeta de firmware.
 

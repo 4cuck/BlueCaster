@@ -249,6 +249,7 @@ LDAC のような高ビットレートには、Bluetooth 5.0 以上の USB ア�
 | Realtek | RTL8852BD（`0BDA:B853`）、RTL8852BT、RTL8922A | Realtek の Windows ドライバーから、またはログに示されたファイル | 実機では未検証 |
 | CSR | CSR8510 ドングル | 不要 | 挿すだけで動作 |
 | Barrot | Bluetooth 5.3 / 5.4 / 6.0 ドングル（`33FA:0001`、`33FA:0010`、`33FA:0012`） | 不要 | ユーザーからの報告は今のところ 2 件 |
+| Barrot | Bluetooth 6.0 ドングル（`33FA:0013`、`33FA:0014`） | 不要 | 実機では未検証 |
 | Marvell | Microsoft Surface Pro / Surface Book（88W8897） | Wi-Fi ドライバーから。Wi-Fi はオンのままにする | 実機では未検証 |
 | Actions | ATS2851 ドングル（`10D7:B012`） | 不要 | 実機では未検証 |
 | Broadcom | ASUS BT400 (BCM20702)、そのほかの BCM20702 / BCM20703 / BCM43142 | パッチは任意（[詳細](#broadcom-details)） | パッチなしでも動作 |
@@ -257,7 +258,7 @@ LDAC のような高ビットレートには、Bluetooth 5.0 以上の USB ア�
 | MediaTek | MT7663 | MediaTek のドライバーのパッチファイル、またはログに示されたファイル | 実機では未検証 |
 | Qualcomm | QCA61x4、QCA9377、WCN6855（FastConnect 6900）、WCN785x（FastConnect 7800） | Qualcomm のドライバーから、または linux-firmware の `qca/` | 実機では未検証 |
 | Qualcomm Atheros | AR3012 などの AR30xx（古いノート PC） | Qualcomm Atheros のドライバーから、またはログに示されたファイル | 実機では未検証 |
-| MediaTek、Qualcomm | MT7630、MT7650、QCA6290 | – | 未対応（[対応の追加に協力する](chip-support)） |
+| MediaTek、Qualcomm | MT7935、MT7630、MT7650、QCA6290 | – | 未対応（[対応の追加に協力する](chip-support)） |
 
 linux-firmware から入手したファイルや、ログに示されたファイルは、ファームウェアフォルダーに置いてください。
 

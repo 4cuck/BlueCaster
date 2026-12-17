@@ -249,6 +249,7 @@ LDAC 같은 고비트레이트 코덱에는 USB Bluetooth 5.0 이상 어댑터�
 | Realtek | RTL8852BD(`0BDA:B853`), RTL8852BT, RTL8922A | Realtek의 Windows 드라이버에서 읽거나, 로그에 표시된 파일 | 아직 실제 하드웨어에서 테스트하지 않음 |
 | CSR | CSR8510 동글 | 필요 없음 | 바로 작동 |
 | Barrot | Bluetooth 5.3 / 5.4 / 6.0 동글(`33FA:0001`, `33FA:0010`, `33FA:0012`) | 필요 없음 | 지금까지 사용자 보고 2건 |
+| Barrot | Bluetooth 6.0 동글(`33FA:0013`, `33FA:0014`) | 필요 없음 | 아직 실제 하드웨어에서 테스트하지 않음 |
 | Marvell | Microsoft Surface Pro / Surface Book(88W8897) | Wi-Fi 드라이버에서 읽음: Wi-Fi를 켜 두세요 | 아직 실제 하드웨어에서 테스트하지 않음 |
 | Actions | ATS2851 동글(`10D7:B012`) | 필요 없음 | 아직 실제 하드웨어에서 테스트하지 않음 |
 | Broadcom | ASUS BT400(BCM20702), 그 밖의 BCM20702 / BCM20703 / BCM43142 | 선택 사항인 패치([자세히](#broadcom-details)) | 패치 없이도 작동 |
@@ -257,7 +258,7 @@ LDAC 같은 고비트레이트 코덱에는 USB Bluetooth 5.0 이상 어댑터�
 | MediaTek | MT7663 | MediaTek 드라이버의 패치 파일, 또는 로그에 표시된 파일 | 아직 실제 하드웨어에서 테스트하지 않음 |
 | Qualcomm | QCA61x4, QCA9377, WCN6855(FastConnect 6900), WCN785x(FastConnect 7800) | Qualcomm 드라이버에서 읽거나, linux-firmware `qca/` | 아직 실제 하드웨어에서 테스트하지 않음 |
 | Qualcomm Atheros | AR3012 등 AR30xx(구형 노트북) | Qualcomm Atheros 드라이버에서 읽거나, 로그에 표시된 파일 | 아직 실제 하드웨어에서 테스트하지 않음 |
-| MediaTek, Qualcomm | MT7630, MT7650, QCA6290 | – | 미지원([지원 추가 돕기](chip-support)) |
+| MediaTek, Qualcomm | MT7935, MT7630, MT7650, QCA6290 | – | 미지원([지원 추가 돕기](chip-support)) |
 
 linux-firmware에서 가져온 파일이나 로그에 표시된 파일은 펌웨어 폴더에 넣으세요.
 

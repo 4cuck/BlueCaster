@@ -248,6 +248,7 @@ USB Bluetooth 5.0+ adapters work best for high bit rates like LDAC. [Verified Ha
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | From Realtek's Windows driver, or the file named in the log | Not yet tested on real hardware |
 | CSR | CSR8510 dongles | None needed | Works out of the box |
 | Barrot | Bluetooth 5.3 / 5.4 / 6.0 dongles (`33FA:0001`, `33FA:0010`, `33FA:0012`) | None needed | Two user reports so far |
+| Barrot | Bluetooth 6.0 dongles (`33FA:0013`, `33FA:0014`) | None needed | Not yet tested on real hardware |
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | From the Wi-Fi driver: keep Wi-Fi on | Not yet tested on real hardware |
 | Actions | ATS2851 dongles (`10D7:B012`) | None needed | Not yet tested on real hardware |
 | Broadcom | ASUS BT400 (BCM20702), other BCM20702 / BCM20703 / BCM43142 | Optional patch ([details](#broadcom-details)) | Works without the patch |
@@ -256,7 +257,7 @@ USB Bluetooth 5.0+ adapters work best for high bit rates like LDAC. [Verified Ha
 | MediaTek | MT7663 | Patch file from MediaTek's driver, or the file named in the log | Not yet tested on real hardware |
 | Qualcomm | QCA61x4, QCA9377, WCN6855 (FastConnect 6900), WCN785x (FastConnect 7800) | From Qualcomm's driver, or linux-firmware `qca/` | Not yet tested on real hardware |
 | Qualcomm Atheros | AR3012 and other AR30xx (older laptops) | From Qualcomm Atheros' driver, or the files named in the log | Not yet tested on real hardware |
-| MediaTek, Qualcomm | MT7630, MT7650, QCA6290 | – | Not supported ([help add one](chip-support)) |
+| MediaTek, Qualcomm | MT7935, MT7630, MT7650, QCA6290 | – | Not supported ([help add one](chip-support)) |
 
 Put files from linux-firmware, or files the log names, in the firmware folder.
 

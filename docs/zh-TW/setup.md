@@ -249,6 +249,7 @@ Windows 透過這張介面卡配對的耳機，可以沿用原本的配對。
 | Realtek | RTL8852BD（`0BDA:B853`）、RTL8852BT、RTL8922A | 來自 Realtek 的 Windows 驅動程式，或記錄中列出的檔案 | 尚未在實際硬體上測試 |
 | CSR | CSR8510 接收器 | 不需要 | 隨插即用 |
 | Barrot | Bluetooth 5.3 / 5.4 / 6.0 接收器（`33FA:0001`、`33FA:0010`、`33FA:0012`） | 不需要 | 目前有兩份使用者回報 |
+| Barrot | Bluetooth 6.0 接收器（`33FA:0013`、`33FA:0014`） | 不需要 | 尚未在實際硬體上測試 |
 | Marvell | Microsoft Surface Pro / Surface Book（88W8897） | 來自 Wi-Fi 驅動程式：請保持 Wi-Fi 開啟 | 尚未在實際硬體上測試 |
 | Actions | ATS2851 接收器（`10D7:B012`） | 不需要 | 尚未在實際硬體上測試 |
 | Broadcom | ASUS BT400 (BCM20702) 及其他 BCM20702 / BCM20703 / BCM43142 | 選用的修補檔（[詳細資訊](#broadcom-details)） | 沒有修補檔也能運作 |
@@ -257,7 +258,7 @@ Windows 透過這張介面卡配對的耳機，可以沿用原本的配對。
 | MediaTek | MT7663 | 來自 MediaTek 驅動程式的修補檔，或記錄中列出的檔案 | 尚未在實際硬體上測試 |
 | Qualcomm | QCA61x4、QCA9377、WCN6855（FastConnect 6900）、WCN785x（FastConnect 7800） | 來自 Qualcomm 的驅動程式，或 linux-firmware `qca/` | 尚未在實際硬體上測試 |
 | Qualcomm Atheros | AR3012 及其他 AR30xx（較舊的筆記型電腦） | 來自 Qualcomm Atheros 的驅動程式，或記錄中列出的檔案 | 尚未在實際硬體上測試 |
-| MediaTek、Qualcomm | MT7630、MT7650、QCA6290 | – | 不支援（[協助加入支援](chip-support)） |
+| MediaTek、Qualcomm | MT7935、MT7630、MT7650、QCA6290 | – | 不支援（[協助加入支援](chip-support)） |
 
 從 linux-firmware 取得的檔案，或記錄中列出的檔案，請放入韌體資料夾。
 
