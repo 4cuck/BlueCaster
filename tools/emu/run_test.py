@@ -514,6 +514,11 @@ NEGOTIATION = {
     'huawei-low-latency-kept': ('aac', HUAWEI_SINK + ['--huawei', 'off'], 'aac', HUAWEI_NAME),
     'huawei-low-latency-developer-off': ('aac', HUAWEI_SINK + ['--huawei', 'off'], 'aac',
                                          HUAWEI_NAME + ['--earbuds-ll']),
+    # Their other settings over the same channel (developer mode): read once
+    # the stream runs, after the connection's low latency read closed its
+    # channel; noise cancelling asked for
+    'huawei-control': ('aac', HUAWEI_SINK + ['--huawei', 'off', '--huawei-control'], 'aac',
+                       HUAWEI_NAME + ['--noise-control', 'anc']),
     # Enco Free4 earbuds that cap LHDC V5 until asked for Hi-Res (issue #237):
     # one new connection for the write gives the first stream 1000 kbps, the
     # second goes by what they list, with no write; with the mode off or on
@@ -773,6 +778,7 @@ DEV_SETTINGS = {
     'oppo-every-connection': {'debug_mode': True, 'dev_vendors': {'oppo': {'options': ['every_connection']}}},
     'huawei-low-latency': {'debug_mode': True},
     'huawei-low-latency-kept': {'debug_mode': True},
+    'huawei-control': {'debug_mode': True},
     'ctkd': CTKD_ON,
     'ctkd-next-connection': CTKD_ON,
     'ctkd-unlisted': CTKD_ON,
@@ -862,9 +868,17 @@ LOG_CHECKS = {
     'huawei-no-ldac-drop': [('sink.log', QUALITY_ON, True), ('sink.log', QUALITY_OFF, True)],
     'huawei-no-ldac-mode-on': [('sink.log', QUALITY_ON, True), ('sink.log', QUALITY_OFF, False)],
     'huawei-low-latency': [('sink.log', LOW_LATENCY_ON, 1), ('bluecaster.log', 'Huawei: low latency set on', 1)],
-    'huawei-low-latency-kept': [('sink.log', 'Huawei control: 2B6C 0200', 1), ('sink.log', LOW_LATENCY_ON, False),
+    # The control session reads low latency again on its own channel
+    'huawei-low-latency-kept': [('sink.log', 'Huawei control: 2B6C 0200', True), ('sink.log', LOW_LATENCY_ON, False),
                                 ('bluecaster.log', 'Huawei: low latency is off', 1)],
     'huawei-low-latency-developer-off': [('sink.log', 'Huawei control', False)],
+    'huawei-control': [('sink.log', 'Huawei control: 0107 02000a000f00', 1),
+                       ('sink.log', 'Huawei control: noise control mode 1 level 0', 1),
+                       ('sink.log', 'Huawei control: 2B6C 01', False),
+                       ('bluecaster.log', 'Huawei: control channel open for noise control', True),
+                       ('bluecaster.log', 'Buds: left 80%, right 60% (charging), case 40%', True),
+                       ('bluecaster.log', 'Huawei: NoiseCancellation in force', 1),
+                       ('bluecaster.log', 'multipoint on', True)],
     'oppo-hi-res': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2),
                     ('sink.log', 'AVDTP connection', 3)],
     'oppo-hi-res-on': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2)],

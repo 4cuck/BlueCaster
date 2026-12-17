@@ -3160,7 +3160,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         let mut list = Vec::new();
         let mut asked = 0;
         for v in vendor::VENDORS.iter().filter(|v| inner.developer() || !v.untested) {
-            let Some(control) = v.control.as_ref() else { continue };
+            let Some(control) = v.control_in(inner.developer()) else { continue };
             let theirs = match vendors_checked.iter().find(|(id, _)| *id == v.id) {
                 // Told already (its codec switch): not asked, nor logged, again
                 Some(&(_, theirs)) => theirs,
