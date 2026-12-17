@@ -219,7 +219,7 @@ Bei anderen Herstellern zeigt ein Etikett, woher die Firmware kommt:
 | **Aus dem WLAN-Treiber** | Marvell | WLAN eingeschaltet lassen |
 | **Aus dem Firmware-Ordner** | Intel | Siehe [Details zu Intel](#intel-details) |
 | **Optional** | Broadcom | Siehe [Details zu Broadcom](#broadcom-details) |
-| **Nicht nötig** | CSR, Barrot, Actions | |
+| **Nicht nötig** | CSR, Barrot, Actions, Realtek RTL8761C | |
 
 Nach dem Laden steht auf dem Etikett **Geladen** oder **Nicht geladen**.
 
@@ -247,6 +247,8 @@ USB-Bluetooth-Adapter ab Bluetooth 5.0 eignen sich am besten für hohe Bitraten 
 |:---------|:-----------------|:---------|:---------|
 | Realtek | TP-Link UB500, RTL8761BU | Aus dem Treiber von Realtek, oder [herunterladen](#firmware) | Am besten getestet |
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | Aus dem Windows-Treiber von Realtek, oder die im Protokoll genannte Datei | Noch nicht auf der Hardware getestet |
+| Realtek | RTL8761C-Dongles (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | Keine nötig | Funktioniert sofort |
+| Realtek | RTL8922D | – | Nicht unterstützt ([beim Hinzufügen helfen](chip-support)) |
 | CSR | CSR8510-Dongles | Keine nötig | Funktioniert sofort |
 | Barrot | Dongles mit Bluetooth 5.3 / 5.4 / 6.0 (`33FA:0001`, `33FA:0010`, `33FA:0012`) | Keine nötig | Bisher zwei Nutzerberichte |
 | Barrot | Dongles mit Bluetooth 6.0 (`33FA:0013`, `33FA:0014`) | Keine nötig | Noch nicht auf der Hardware getestet |

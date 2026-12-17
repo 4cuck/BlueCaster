@@ -109,6 +109,40 @@ fn oem_table_entries() {
     assert_eq!(chip_of(0x0BDA, 0xB85E), Some("RTL8851BU"));
     assert_eq!(chip_of(0x2357, 0x0607), Some("RTL8761BU"));
     assert_eq!(display_name(0x13D3, 0x3529, Some(0xC821), ChipVendor::Realtek), "RTL8821CU (0x13D3:0x3529)");
+    // Newer drivers: RTL8761B dongles (0BDA:A760, issue #208) and combo modules
+    assert_eq!(chip_of(0x0BDA, 0xA760), Some("RTL8761BU"));
+    assert_eq!(chip_of(0x37AD, 0x0601), Some("RTL8761BU"));
+    assert_eq!(chip_of(0x7392, 0xC611), Some("RTL8761BU"));
+    assert_eq!(chip_of(0x2357, 0x013C), Some("RTL8821CU"));
+    assert_eq!(chip_of(0x3625, 0x010B), Some("RTL8851BU"));
+}
+
+/// The Realtek chips nothing of BlueCaster loads: each ID once, in no other
+/// table (BTstack's, the OEM table, the driver chips', another vendor's
+/// loader), a Realtek adapter by its ID alone, named in the list
+#[test]
+fn realtek_other_chips() {
+    let table = bt_host::realtek_usb_firmware();
+    for (i, &(vid, pid, chip)) in REALTEK_OTHER_CHIPS.iter().enumerate() {
+        let id = format!("{vid:04X}:{pid:04X}");
+        assert!(REALTEK_OTHER_CHIPS[i + 1..].iter().all(|o| (o.0, o.1) != (vid, pid)), "{id} twice");
+        assert_eq!(resolve_realtek_pid(vid, pid, table), None, "{id} goes to BTstack's download");
+        assert!(bt_host::realtek_btnic::chip(vid, pid).is_none(), "{id} has a loader");
+        assert!(!LOADER_CHIPS.iter().any(|&(_, v, p)| (v, p) == (vid, pid)), "{id} is another loader's");
+        assert!(!QUALCOMM_AR30XX.contains(&(vid, pid)), "{id}");
+        assert_eq!(vendor_for_usb(vid, pid, None), ChipVendor::Realtek, "{id}");
+        assert_eq!(chip_supported(ChipVendor::Realtek, vid, pid), chip.built_in_firmware, "{id}");
+    }
+    // RTL8761C: firmware in flash, runs as it is (ASUS USB-BT600, Edimax)
+    assert_eq!(realtek_other_chip(0x0B05, 0x1D70).map(|c| c.name), Some("RTL8761C"));
+    assert_eq!(display_name(0x7392, 0xF611, None, ChipVendor::Realtek), "RTL8761C (0x7392:0xF611)");
+    assert_eq!(chip_support_tag(ChipVendor::Realtek, 0x0B05, 0x1BEF), None);
+    // RTL8922D: no loader yet
+    assert_eq!(display_name(0x0BDA, 0x88F1, None, ChipVendor::Realtek), "RTL8922D (0x0BDA:0x88F1) [unsupported]");
+    assert_eq!(chip_support_tag(ChipVendor::Realtek, 0x13D3, 0x3645), Some("unsupported"));
+    // Other Realtek IDs are unchanged
+    assert!(chip_supported(ChipVendor::Realtek, 0x0BDA, 0x8771));
+    assert_eq!(realtek_other_chip(0x0BDA, 0x8771), None);
 }
 
 #[test]

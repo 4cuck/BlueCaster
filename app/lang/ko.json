@@ -152,6 +152,7 @@
   "firmware.vendor_broadcom": "Broadcom 어댑터: Realtek 파일이 필요 없습니다.",
   "firmware.vendor_csr": "CSR 어댑터: 펌웨어 파일이 필요 없습니다.",
   "firmware.vendor_barrot": "Barrot 어댑터: 펌웨어 파일이 필요 없습니다.",
+  "firmware.vendor_realtek_builtin": "펌웨어가 내장된 Realtek 어댑터: 펌웨어 파일이 필요 없습니다.",
   "firmware.vendor_marvell": "Marvell 어댑터. Wi-Fi 드라이버가 펌웨어를 로드하므로 Wi-Fi를 켜 두세요.",
   "firmware.vendor_actions": "Actions 어댑터: 펌웨어 파일이 필요 없습니다.",
   "firmware.intel_files": "Intel 펌웨어 파일을 펌웨어 폴더에 넣으세요.",

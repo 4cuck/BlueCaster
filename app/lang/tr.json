@@ -152,6 +152,7 @@
   "firmware.vendor_broadcom": "Broadcom bağdaştırıcısı: Realtek dosyası gerekmez.",
   "firmware.vendor_csr": "CSR bağdaştırıcısı: üretici yazılımı dosyası gerekmez.",
   "firmware.vendor_barrot": "Barrot bağdaştırıcısı: üretici yazılımı dosyası gerekmez.",
+  "firmware.vendor_realtek_builtin": "Yerleşik üretici yazılımlı Realtek bağdaştırıcısı: üretici yazılımı dosyası gerekmez.",
   "firmware.vendor_marvell": "Marvell bağdaştırıcısı. Üretici yazılımını Wi-Fi sürücüsü yükler, bu nedenle Wi-Fi'yi açık tutun.",
   "firmware.vendor_actions": "Actions bağdaştırıcısı: üretici yazılımı dosyası gerekmez.",
   "firmware.intel_files": "Intel'in üretici yazılımı dosyalarını üretici yazılımı klasörüne koyun.",

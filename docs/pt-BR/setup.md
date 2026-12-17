@@ -219,7 +219,7 @@ Para outros fabricantes, uma etiqueta mostra de onde vem o firmware:
 | **Do driver Wi-Fi** | Marvell | Mantenha o Wi-Fi ligado |
 | **Da pasta de firmware** | Intel | Consulte [Detalhes da Intel](#intel-details) |
 | **Opcional** | Broadcom | Consulte [Detalhes da Broadcom](#broadcom-details) |
-| **Desnecessário** | CSR, Barrot, Actions | |
+| **Desnecessário** | CSR, Barrot, Actions, Realtek RTL8761C | |
 
 Depois do carregamento, a etiqueta mostra **Carregado** ou **Não carregado**.
 
@@ -247,6 +247,8 @@ Adaptadores USB Bluetooth 5.0+ funcionam melhor com taxas de bits altas, como as
 |:--------|:-----------------|:---------|:------|
 | Realtek | TP-Link UB500, RTL8761BU | Do driver da Realtek, ou [baixe-o](#firmware) | O mais testado |
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | Do driver da Realtek para Windows, ou o arquivo indicado no registro | Ainda não testado em hardware real |
+| Realtek | Adaptadores RTL8761C (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | Não é necessário | Funcionam sem configuração extra |
+| Realtek | RTL8922D | – | Incompatível ([ajude a adicionar suporte](chip-support)) |
 | CSR | Adaptadores CSR8510 | Não é necessário | Funcionam sem configuração extra |
 | Barrot | Adaptadores Bluetooth 5.3 / 5.4 / 6.0 (`33FA:0001`, `33FA:0010`, `33FA:0012`) | Não é necessário | Dois relatos de usuários até agora |
 | Barrot | Adaptadores Bluetooth 6.0 (`33FA:0013`, `33FA:0014`) | Não é necessário | Ainda não testado em hardware real |

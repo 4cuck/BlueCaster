@@ -152,6 +152,7 @@
   "firmware.vendor_broadcom": "Adaptador Broadcom: no necesita archivos de Realtek.",
   "firmware.vendor_csr": "Adaptador CSR: no necesita archivos de firmware.",
   "firmware.vendor_barrot": "Adaptador Barrot: no necesita archivos de firmware.",
+  "firmware.vendor_realtek_builtin": "Adaptador Realtek con firmware integrado: no necesita archivos de firmware.",
   "firmware.vendor_marvell": "Adaptador Marvell. El controlador de Wi-Fi carga el firmware, así que mantenga el Wi-Fi activado.",
   "firmware.vendor_actions": "Adaptador Actions: no necesita archivos de firmware.",
   "firmware.intel_files": "Coloque los archivos de firmware de Intel en la carpeta de firmware.",

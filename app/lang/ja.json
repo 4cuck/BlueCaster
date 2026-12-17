@@ -152,6 +152,7 @@
   "firmware.vendor_broadcom": "Broadcom アダプター。Realtek のファイルは不要です。",
   "firmware.vendor_csr": "CSR アダプター。ファームウェアファイルは不要です。",
   "firmware.vendor_barrot": "Barrot アダプター。ファームウェアファイルは不要です。",
+  "firmware.vendor_realtek_builtin": "ファームウェア内蔵の Realtek アダプター。ファームウェアファイルは不要です。",
   "firmware.vendor_marvell": "Marvell アダプター。ファームウェアは Wi-Fi ドライバーが読み込むため、Wi-Fi はオンのままにしてください。",
   "firmware.vendor_actions": "Actions アダプター。ファームウェアファイルは不要です。",
   "firmware.intel_files": "Intel のファームウェアファイルをファームウェアフォルダーに置いてください。",
