@@ -246,7 +246,9 @@ const RTL8922D: RealtekOtherChip = RealtekOtherChip { name: "RTL8922D", built_in
 /// The chips of [`RealtekOtherChip`]: USB VID, PID, chip. From RtkBtFilter2
 /// 18.4045 to 246.4051 and RtkBtFilterD 20.11.3038 (USB ID to chip table),
 /// and the INFs of RtkBtFilterD 22.11.3038 to 118.11.3041, whose only file is
-/// the RTL8761C's. None is in BTstack's table, [`OEM_TABLE`] or
+/// the RTL8761C's. 0B05:1D70 (ASUS USB-BT600) is in none of them: ASUS' own
+/// download for it has RTL8761CU files (issue #808).
+/// None is in BTstack's table, [`OEM_TABLE`] or
 /// crate::realtek_btnic::CHIPS.
 pub static REALTEK_OTHER_CHIPS: &[(u16, u16, &RealtekOtherChip)] = &[
     (0x04BB, 0x0A16, &RTL8761C),
