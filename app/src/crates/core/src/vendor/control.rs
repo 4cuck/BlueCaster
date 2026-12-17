@@ -137,6 +137,10 @@ pub trait Protocol: Send {
     fn identified(&self) -> bool {
         false
     }
+    /// Turns the earbuds' low latency mode on or off; shown in
+    /// `out.status.low_latency` once the earbuds confirm it. Only called
+    /// while `low_latency` is Some.
+    fn set_low_latency(&mut self, _on: bool, _out: &mut Out) {}
 }
 
 /// The earbuds' state as another app's traffic with them shows it
@@ -228,6 +232,11 @@ pub trait Earbuds: Send {
     fn rfcomm(&self) -> bool {
         false
     }
+    /// Turns low latency on or off over this channel; false: not offered
+    /// now (the caller may then use a channel of its own)
+    fn set_low_latency(&self, _on: bool) -> bool {
+        false
+    }
 }
 
 enum Msg {
@@ -237,6 +246,7 @@ enum Msg {
     EqGains(Vec<i16>),
     Multipoint(bool),
     Stop,
+    LowLatency(bool),
 }
 
 /// The makers whose control a stream's earbuds may have, in the order
@@ -414,6 +424,10 @@ impl Earbuds for Session {
 
     fn rfcomm(&self) -> bool {
         true
+    }
+
+    fn set_low_latency(&self, on: bool) -> bool {
+        self.with_status(|s| s.low_latency.is_some()) && self.tx.send(Msg::LowLatency(on)).is_ok()
     }
 }
 
@@ -770,7 +784,7 @@ fn run(
         };
         match msg {
             Msg::Stop => break "the stream ended, or another app took the earbuds over",
-            Msg::Noise(_) | Msg::EqPreset(_) | Msg::EqGains(_) | Msg::Multipoint(_) => {
+            Msg::Noise(_) | Msg::EqPreset(_) | Msg::EqGains(_) | Msg::Multipoint(_) | Msg::LowLatency(_) => {
                 let (Some(id), Some(p)) = (channel, protocol.as_mut()) else {
                     tracing::info!("{name}: a setting not sent, no control channel");
                     continue;
@@ -791,6 +805,10 @@ fn run(
                     Msg::Multipoint(on) => {
                         tracing::info!("{name}: asking for multipoint {}", if on { "on" } else { "off" });
                         p.set_multipoint(on, &mut out);
+                    }
+                    Msg::LowLatency(on) => {
+                        tracing::info!("{name}: asking for low latency {}", if on { "on" } else { "off" });
+                        p.set_low_latency(on, &mut out);
                     }
                     _ => {}
                 }

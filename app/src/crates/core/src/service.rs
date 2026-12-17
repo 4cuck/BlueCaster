@@ -3012,8 +3012,15 @@ impl Service {
     }
 
     /// Sets the connected Huawei earbuds' low latency; Home shows what they
-    /// report after it. False: no such earbuds connected.
+    /// report after it. False: no such earbuds connected. While their
+    /// control session reports low latency, it goes over that session's
+    /// channel: never a second channel beside it.
     pub fn set_earbuds_low_latency(&self, on: bool) -> bool {
+        let session = self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner());
+        if session.as_ref().is_some_and(|s| s.set_low_latency(on)) {
+            return true;
+        }
+        drop(session);
         let Some((host, device)) = self.inner.huawei.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
             return false;
         };

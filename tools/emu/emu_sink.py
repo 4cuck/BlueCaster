@@ -728,13 +728,18 @@ class HuaweiEarbuds:
     drop: the earbuds end the link at the write. silent: nothing answered.
     no_ldac: the write is taken, and LDAC is never listed. channel: the
     protocol is served there, and SDP does not list it. Low latency starts
-    off and is reported as written (issue #842)."""
+    off and is reported as written (issue #842). control: the model, the
+    batteries, noise control, the equalizer's presets and dual connection
+    are answered too, and writes of them taken (a FreeBuds Pro 3's model id,
+    noise control off)."""
 
-    def __init__(self, device, mode_on, drop, silent, no_ldac, channel):
+    def __init__(self, device, mode_on, drop, silent, no_ldac, channel, control=False):
         self.device, self.mode, self.drop, self.silent = device, int(mode_on), drop, silent
-        self.no_ldac = no_ldac
+        self.no_ldac, self.control = no_ldac, control
         self.ldac = False
         self.low_latency = 0
+        # Noise control [level, mode], the preset in force, dual connection
+        self.noise, self.preset, self.dual = [1, 0], 5, 1
         self.connection = None
         device.on('connection', self.on_connection)
         served = Server(device).listen(self.on_dlc, channel or 0)
@@ -754,10 +759,12 @@ class HuaweiEarbuds:
         log.info('Huawei control: %04X %s', command, params.hex())
         if self.silent:
             return
+        if self.control and self.on_control(dlc, command, params):
+            return
         if command == 0x2BA3:
             dlc.write(huawei_packet(command, [(2, bytes([self.mode]))]))
         elif command == 0x2B2F:
-            dlc.write(huawei_packet(command, [(1, b'\x01')]))
+            dlc.write(huawei_packet(command, [(1, bytes([self.dual])]))
         elif command == 0x2B6C and params[:1] == b'\x01':
             self.low_latency = params[2]
             dlc.write(huawei_packet(command, [(2, bytes([self.low_latency]))]))
@@ -774,6 +781,33 @@ class HuaweiEarbuds:
             self.ldac = self.mode == 1 and not self.no_ldac
             if self.drop:
                 asyncio.ensure_future(self.connection.disconnect())
+
+    def on_control(self, dlc, command, params):
+        """The settings of --huawei-control; False: not one of them."""
+        done = [(0x7F, (100000).to_bytes(4, 'big'))]
+        if command == 0x0107:
+            dlc.write(huawei_packet(command, [(2, b'\x01\x49'), (15, b'EMU00001')]))
+        elif command == 0x0108:
+            dlc.write(huawei_packet(command, [(1, b'\x46'), (2, bytes([80, 60, 40])), (3, b'\x00\x01\x00')]))
+        elif command == 0x2B2A:
+            dlc.write(huawei_packet(command, [(1, bytes(self.noise))]))
+        elif command == 0x2B04:
+            mode, level = params[2], params[3]
+            self.noise = [self.noise[0] if level == 0xFF else level, mode]
+            log.info('Huawei control: noise control mode %d level %d', mode, self.noise[0])
+            dlc.write(huawei_packet(command, [(2, b'\x00')]))
+        elif command == 0x2B4A:
+            dlc.write(huawei_packet(command, [(1, b'\x01'), (2, bytes([self.preset])),
+                                              (3, b'\x02\x03\x05\x09\xFF')]))
+        elif command == 0x2B49:
+            self.preset = params[2]
+            dlc.write(huawei_packet(command, done))
+        elif command == 0x2B2E:
+            self.dual = params[2]
+            dlc.write(huawei_packet(command, done))
+        else:
+            return False
+        return True
 
 
 def oppo_packet(command, sequence, payload):
@@ -1743,7 +1777,7 @@ async def main(args):
     huawei = None
     if args.huawei:
         huawei = HuaweiEarbuds(device, args.huawei == 'on', args.huawei_drop, args.huawei_silent,
-                               args.huawei_no_ldac, args.huawei_channel)
+                               args.huawei_no_ldac, args.huawei_channel, args.huawei_control)
     if args.echo:
         EchoService(device)
     oppo = None
@@ -2429,6 +2463,8 @@ if __name__ == '__main__':
                         help='sound quality first is taken, and LDAC is never listed')
     parser.add_argument('--huawei-channel', type=int,
                         help='serve the control channel on this RFCOMM channel, not listed in SDP')
+    parser.add_argument('--huawei-control', action='store_true',
+                        help='also answer the batteries, noise control, the equalizer and dual connection')
     parser.add_argument('--echo', action='store_true',
                         help=f'serve an echo service on RFCOMM ({EchoService.UUID})')
     parser.add_argument('--oppo', choices=['off', 'on'],

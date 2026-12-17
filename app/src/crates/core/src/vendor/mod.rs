@@ -112,6 +112,11 @@ pub struct Vendor {
     pub untested: bool,
 }
 
+/// Vendors whose other features were tried with real headphones, but not
+/// their control session ([`Vendor::control`]): it runs only while
+/// developer mode is on ([`Vendor::control_in`])
+const UNTESTED_CONTROL: &[&str] = &[HUAWEI];
+
 pub const OPPO: &str = "oppo";
 pub const APPLE: &str = "apple";
 pub const HUAWEI: &str = "huawei";
@@ -164,7 +169,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: None,
-        control: None,
+        control: Some(huawei::CONTROL),
         untested: false,
     },
     Vendor {
@@ -619,6 +624,14 @@ impl Vendor {
     pub fn lists_own_service(&self, records: &[bt_host::SdpRecord]) -> bool {
         records.iter().flat_map(|r| &r.classes).any(|c| self.services.iter().any(|s| service_matches(s, c)))
     }
+
+    /// Its control session, unless that was not tried with real headphones
+    /// ([`Vendor::untested`], [`UNTESTED_CONTROL`]) and `developer` mode is
+    /// off
+    pub fn control_in(&self, developer: bool) -> Option<&control::Control> {
+        let untested = self.untested || UNTESTED_CONTROL.contains(&self.id);
+        self.control.as_ref().filter(|_| developer || !untested)
+    }
 }
 
 /// Whether a service class is the one of a [`Vendor::services`] entry
@@ -797,6 +810,22 @@ mod tests {
         set_overrides(Overrides::new());
         assert_eq!(mode(OPPO), Mode::Auto);
         assert!(!option(OPPO, OPPO_EVERY_CONNECTION));
+    }
+
+    #[test]
+    fn huaweis_control_session_only_in_developer_mode() {
+        // Its LDAC and low latency requests are for everyone
+        let huawei = vendor(HUAWEI).unwrap();
+        assert!(!huawei.untested && huawei.control.is_some());
+        assert!(huawei.control_in(false).is_none());
+        assert!(huawei.control_in(true).is_some());
+        for v in VENDORS.iter().filter(|v| v.control.is_some()) {
+            assert!(v.control_in(true).is_some(), "{}", v.id);
+            // Every control session is developer mode's so far
+            assert!(v.control_in(false).is_none(), "{}", v.id);
+        }
+        // A vendor tried with real headphones and without a control session
+        assert!(vendor(OPPO).unwrap().control_in(false).is_none());
     }
 
     #[test]
