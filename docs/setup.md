@@ -218,7 +218,7 @@ For other vendors, a tag shows where the firmware comes from:
 | **From the Wi-Fi driver** | Marvell | Keep Wi-Fi on |
 | **From the firmware folder** | Intel | See [Intel details](#intel-details) |
 | **Optional** | Broadcom | See [Broadcom details](#broadcom-details) |
-| **Not needed** | CSR, Barrot, Actions | |
+| **Not needed** | CSR, Barrot, Actions, Realtek RTL8761C | |
 
 After loading, the tag reads **Loaded** or **Not loaded**.
 
@@ -246,6 +246,8 @@ USB Bluetooth 5.0+ adapters work best for high bit rates like LDAC. [Verified Ha
 |:--------|:-----------------|:---------|:------|
 | Realtek | TP-Link UB500, RTL8761BU | From Realtek's driver, or [download it](#firmware) | Best tested |
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | From Realtek's Windows driver, or the file named in the log | Not yet tested on real hardware |
+| Realtek | RTL8761C dongles (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | None needed | Works out of the box |
+| Realtek | RTL8922D | – | Not supported ([help add one](chip-support)) |
 | CSR | CSR8510 dongles | None needed | Works out of the box |
 | Barrot | Bluetooth 5.3 / 5.4 / 6.0 dongles (`33FA:0001`, `33FA:0010`, `33FA:0012`) | None needed | Two user reports so far |
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | From the Wi-Fi driver: keep Wi-Fi on | Not yet tested on real hardware |

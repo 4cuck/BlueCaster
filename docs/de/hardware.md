@@ -34,10 +34,10 @@ Haben Sie andere Hardware ausprobiert? Berichten Sie bitte in einem [Issue](http
 | Generischer RTL8761B-Dongle | Realtek RTL8761BU | 0BDA:A729 | USB-Dongle | ✅ | Firmware `rtl8761bu`. Kein LE Audio | [#66](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/66), [#86](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/86) |
 | Realtek RTL8852BE (Notebook) | Realtek RTL8852BU | 0BDA:4853 | Eingebaut | ✅ | Firmware `rtl8852bu` | [#81](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/81) |
 | ASUS BT400 | Broadcom BCM20702 | 0B05:17CB | USB-Dongle | ✅ | Keine Firmware-Dateien nötig | [#18](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/18), [#27](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/27), [#30](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/30) |
-| ASUS USB-BT600 | Realtek | 0B05:1D70 | USB-Dongle | ✅ | LE Audio und Auracast (bis zu zwei Broadcasts gleichzeitig) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
-| ASUS USB-BT540 | Realtek | 0B05:1BEF | USB-Dongle | ✅ | LE Audio, auch mit Mikrofon | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
-| Dongle „Realtek Bluetooth 6.0“ | Realtek RTL8761B | 0BDA:A760 | USB-Dongle | ✅ | Noch nicht automatisch erkannt. Kein LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
-| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | USB-Dongle | ✅ | Keine Firmware-Dateien nötig. LE Audio und Auracast (nur öffentliche Broadcasts getestet) | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| ASUS USB-BT600 | Realtek RTL8761C | 0B05:1D70 | USB-Dongle | ✅ | LE Audio und Auracast (bis zu zwei Broadcasts gleichzeitig) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
+| ASUS USB-BT540 | Realtek RTL8761C | 0B05:1BEF | USB-Dongle | ✅ | LE Audio, auch mit Mikrofon | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
+| Dongle „Realtek Bluetooth 6.0“ | Realtek RTL8761B | 0BDA:A760 | USB-Dongle | ✅ | Kein LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek RTL8761C | 7392:F611 | USB-Dongle | ✅ | Keine Firmware-Dateien nötig. LE Audio und Auracast (nur öffentliche Broadcasts getestet) | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | CSR8510-A10-Dongle | CSR8510 | 0A12:0001 | USB-Dongle | ✅ | Keine Firmware-Dateien nötig | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | Eingebaut | ✅ | AAC und LDAC. Firmware `ibt-0180-0041` oder `ibt-1040-0041` aus `intel/` von linux-firmware (das Protokoll nennt die Datei) | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261), [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | Eingebaut | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |

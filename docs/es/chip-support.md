@@ -11,7 +11,8 @@ BlueCaster controla directamente el adaptador Bluetooth (WinUSB). Por eso, BlueC
 
 | Fabricante | Compatibles | Aún sin probar en el hardware | Todavía sin cargador |
 |:--|:--|:--|:--|
-| Realtek, Intel, Broadcom, CSR | Todos | | |
+| Intel, Broadcom, CSR | Todos | | |
+| Realtek | Todos los demás | | RTL8922D |
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Los demás chips de MediaTek (los más antiguos) |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 

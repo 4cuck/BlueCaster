@@ -34,10 +34,10 @@ nav_order: 2.5
 | Типовий донгл RTL8761B | Realtek RTL8761BU | 0BDA:A729 | USB-донгл | ✅ | Мікропрограма `rtl8761bu`. Без LE Audio | [#66](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/66), [#86](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/86) |
 | Realtek RTL8852BE (ноутбук) | Realtek RTL8852BU | 0BDA:4853 | Вбудований | ✅ | Мікропрограма `rtl8852bu` | [#81](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/81) |
 | ASUS BT400 | Broadcom BCM20702 | 0B05:17CB | USB-донгл | ✅ | Файли мікропрограми не потрібні | [#18](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/18), [#27](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/27), [#30](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/30) |
-| ASUS USB-BT600 | Realtek | 0B05:1D70 | USB-донгл | ✅ | LE Audio і Auracast (до двох трансляцій одночасно) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
-| ASUS USB-BT540 | Realtek | 0B05:1BEF | USB-донгл | ✅ | LE Audio, разом із мікрофоном | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
-| Донгл «Realtek Bluetooth 6.0» | Realtek RTL8761B | 0BDA:A760 | USB-донгл | ✅ | Поки що не визначається автоматично. Без LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
-| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | USB-донгл | ✅ | Файли мікропрограми не потрібні. LE Audio і Auracast (перевірено лише відкриті трансляції) | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| ASUS USB-BT600 | Realtek RTL8761C | 0B05:1D70 | USB-донгл | ✅ | LE Audio і Auracast (до двох трансляцій одночасно) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
+| ASUS USB-BT540 | Realtek RTL8761C | 0B05:1BEF | USB-донгл | ✅ | LE Audio, разом із мікрофоном | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
+| Донгл «Realtek Bluetooth 6.0» | Realtek RTL8761B | 0BDA:A760 | USB-донгл | ✅ | Без LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek RTL8761C | 7392:F611 | USB-донгл | ✅ | Файли мікропрограми не потрібні. LE Audio і Auracast (перевірено лише відкриті трансляції) | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | Донгл CSR8510 A10 | CSR8510 | 0A12:0001 | USB-донгл | ✅ | Файли мікропрограми не потрібні | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | Вбудований | ✅ | AAC і LDAC. Мікропрограма `ibt-0180-0041` або `ibt-1040-0041` з linux-firmware `intel/` (назву вказано в журналі) | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261), [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | Вбудований | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |

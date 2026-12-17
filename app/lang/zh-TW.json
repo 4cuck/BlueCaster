@@ -152,6 +152,7 @@
   "firmware.vendor_broadcom": "Broadcom 介面卡：不需要 Realtek 檔案。",
   "firmware.vendor_csr": "CSR 介面卡：不需要韌體檔案。",
   "firmware.vendor_barrot": "Barrot 介面卡：不需要韌體檔案。",
+  "firmware.vendor_realtek_builtin": "內建韌體的 Realtek 介面卡：不需要韌體檔案。",
   "firmware.vendor_marvell": "Marvell 介面卡。韌體由 Wi-Fi 驅動程式載入，請保持 Wi-Fi 開啟。",
   "firmware.vendor_actions": "Actions 介面卡：不需要韌體檔案。",
   "firmware.intel_files": "請將 Intel 的韌體檔案放入韌體資料夾。",

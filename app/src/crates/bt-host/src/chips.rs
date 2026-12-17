@@ -205,7 +205,87 @@ pub static OEM_TABLE: &[OemChipMapping] = &[
     OemChipMapping { vid: 0x3188, pid: 0x8771, realtek_pid: 0x8771 }, // RTL8761BU
     OemChipMapping { vid: 0x33F2, pid: 0x1688, realtek_pid: 0x8771 }, // RTL8761BU
     OemChipMapping { vid: 0x6655, pid: 0x8771, realtek_pid: 0x8771 }, // RTL8761BU
+    // Newer Realtek Windows drivers. RTL8761B: the INFs of the dongle packages
+    // RtkBtfilter 1.3.1016 to 1.9.1051 and RtkBtFilterD 16.11.3036 to
+    // 20.11.3040, whose only firmware is the RTL8761B's (issue #208: 0BDA:A760
+    // ran with the RTL8761BU chosen by hand). The combo modules: the USB ID
+    // to chip table of RtkBtFilterD 20.11.3038.
+    OemChipMapping { vid: 0x0BDA, pid: 0x876F, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x0BDA, pid: 0x877B, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x0BDA, pid: 0xA760, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x2C4E, pid: 0x012B, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x3707, pid: 0x876F, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x37AD, pid: 0x0601, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x37AD, pid: 0x0602, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x7392, pid: 0xC611, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x2357, pid: 0x013C, realtek_pid: 0xC821 }, // RTL8821CU
+    OemChipMapping { vid: 0x2C4E, pid: 0x0128, realtek_pid: 0xB851 }, // RTL8851BU
+    OemChipMapping { vid: 0x3625, pid: 0x010B, realtek_pid: 0xB851 }, // RTL8851BU
 ];
+
+/// A Realtek chip that neither BTstack's download nor crate::realtek_btnic
+/// loads: known by the USB ID to chip table of Realtek's Windows drivers, so
+/// the adapter list names it and tells whether it can run
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RealtekOtherChip {
+    pub name: &'static str,
+    /// The chip runs firmware it keeps in its own flash; Realtek's driver
+    /// only updates that flash, which BlueCaster never does
+    pub built_in_firmware: bool,
+}
+
+/// RTL8761C: firmware in flash. The driver's only file for it is a flash
+/// update (rtl8761c_mp_chip_upgrade.dat). The ASUS USB-BT540 / BT600 and the
+/// Edimax 7392:F611 run on it without any file (issues #498, #808, #936).
+const RTL8761C: RealtekOtherChip = RealtekOtherChip { name: "RTL8761C", built_in_firmware: true };
+/// RTL8922D: needs a download, but its firmware (rtl8922d_mp_chip_new.dat)
+/// holds only signed sections with a configuration of their own, which
+/// crate::realtek_btnic cannot send yet
+const RTL8922D: RealtekOtherChip = RealtekOtherChip { name: "RTL8922D", built_in_firmware: false };
+
+/// The chips of [`RealtekOtherChip`]: USB VID, PID, chip. From RtkBtFilter2
+/// 18.4045 to 246.4051 and RtkBtFilterD 20.11.3038 (USB ID to chip table),
+/// and the INFs of RtkBtFilterD 22.11.3038 to 118.11.3041, whose only file is
+/// the RTL8761C's. None is in BTstack's table, [`OEM_TABLE`] or
+/// crate::realtek_btnic::CHIPS.
+pub static REALTEK_OTHER_CHIPS: &[(u16, u16, &RealtekOtherChip)] = &[
+    (0x04BB, 0x0A16, &RTL8761C),
+    (0x0B05, 0x1BEF, &RTL8761C),
+    (0x0B05, 0x1BF6, &RTL8761C),
+    (0x0B05, 0x1D70, &RTL8761C),
+    (0x0BDA, 0xC761, &RTL8761C),
+    (0x2C0A, 0x876E, &RTL8761C),
+    (0x7392, 0xF611, &RTL8761C),
+    (0x045E, 0x0B54, &RTL8922D),
+    (0x0BDA, 0x88F1, &RTL8922D),
+    (0x0BDA, 0x88F2, &RTL8922D),
+    (0x0BDA, 0x890D, &RTL8922D),
+    (0x0BDA, 0x891D, &RTL8922D),
+    (0x0BDA, 0x892D, &RTL8922D),
+    (0x0BDA, 0x894D, &RTL8922D),
+    (0x0BDA, 0x895D, &RTL8922D),
+    (0x0BDA, 0xC92D, &RTL8922D),
+    (0x0BDA, 0xC94D, &RTL8922D),
+    (0x0BDA, 0xD100, &RTL8922D),
+    (0x0BDA, 0xD101, &RTL8922D),
+    (0x0BDA, 0xD893, &RTL8922D),
+    (0x0BDA, 0xD894, &RTL8922D),
+    (0x0BDA, 0xD895, &RTL8922D),
+    (0x0BDA, 0xD896, &RTL8922D),
+    (0x0BDA, 0xD897, &RTL8922D),
+    (0x0BDA, 0xD898, &RTL8922D),
+    (0x0BDA, 0xD899, &RTL8922D),
+    (0x13D3, 0x3637, &RTL8922D),
+    (0x13D3, 0x3638, &RTL8922D),
+    (0x13D3, 0x3644, &RTL8922D),
+    (0x13D3, 0x3645, &RTL8922D),
+    (0x28DE, 0x1402, &RTL8922D),
+];
+
+/// The chip of a USB VID:PID in [`REALTEK_OTHER_CHIPS`]
+pub fn realtek_other_chip(vid: u16, pid: u16) -> Option<&'static RealtekOtherChip> {
+    REALTEK_OTHER_CHIPS.iter().find(|c| (c.0, c.1) == (vid, pid)).map(|c| c.2)
+}
 
 /// The controller vendor, guessed from the USB VID:PID. Decides which
 /// firmware loader (if any) runs before HCI init: Realtek's, Intel's
@@ -691,6 +771,9 @@ pub const QUALCOMM_AR30XX: &[(u16, u16)] = &[
 /// BlueCaster can bring this adapter up: its vendor needs no loader or has one
 /// for every chip, or the chip is in [`LOADER_CHIPS`] (or [`QUALCOMM_AR30XX`])
 pub fn chip_supported(vendor: ChipVendor, vid: u16, pid: u16) -> bool {
+    if vendor == ChipVendor::Realtek && realtek_other_chip(vid, pid).is_some_and(|c| !c.built_in_firmware) {
+        return false;
+    }
     supported_in(LOADER_CHIPS, vendor, vid, pid)
         || (vendor == ChipVendor::Qualcomm && QUALCOMM_AR30XX.contains(&(vid, pid)))
 }
@@ -773,8 +856,10 @@ pub fn mediatek_usb_ids() -> impl Iterator<Item = (u16, u16)> {
 /// Some means Realtek whatever the VID)
 pub fn vendor_for_usb(vid: u16, pid: u16, realtek_pid: Option<u16>) -> ChipVendor {
     // Also a chip whose firmware only Realtek's Windows driver has, under
-    // a module maker's VID (crate::realtek_btnic)
-    if realtek_pid.is_some() || crate::realtek_btnic::chip(vid, pid).is_some() {
+    // a module maker's VID (crate::realtek_btnic), and the chips of
+    // REALTEK_OTHER_CHIPS
+    if realtek_pid.is_some() || crate::realtek_btnic::chip(vid, pid).is_some() || realtek_other_chip(vid, pid).is_some()
+    {
         return ChipVendor::Realtek;
     }
     // Modules under their maker's VID (AzureWave, Foxconn, ...), which
@@ -942,6 +1027,12 @@ pub fn display_name(vid: u16, pid: u16, realtek_pid: Option<u16>, vendor: ChipVe
         && let Some((chip, _)) = crate::realtek_btnic::chip(vid, pid)
     {
         return chip_display_name(chip, vid, pid);
+    }
+    if vendor == ChipVendor::Realtek
+        && let Some(chip) = realtek_other_chip(vid, pid)
+    {
+        let tag = chip_support_tag(vendor, vid, pid).map(|t| format!(" [{t}]")).unwrap_or_default();
+        return format!("{}{tag}", chip_display_name(chip.name, vid, pid));
     }
     if vendor != ChipVendor::Unknown && vendor != ChipVendor::Realtek {
         let tag = chip_support_tag(vendor, vid, pid).map(|t| format!(" [{t}]")).unwrap_or_default();

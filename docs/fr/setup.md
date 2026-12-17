@@ -219,7 +219,7 @@ Pour les autres fabricants, une étiquette indique d'où vient le firmware :
 | **Du pilote Wi-Fi** | Marvell | Laissez le Wi-Fi activé |
 | **Du dossier du firmware** | Intel | Voir [Détails Intel](#intel-details) |
 | **Facultatif** | Broadcom | Voir [Détails Broadcom](#broadcom-details) |
-| **Inutile** | CSR, Barrot, Actions | |
+| **Inutile** | CSR, Barrot, Actions, Realtek RTL8761C | |
 
 Après le chargement, l'étiquette indique **Chargé** ou **Non chargé**.
 
@@ -247,6 +247,8 @@ Les adaptateurs Bluetooth USB 5.0+ donnent les meilleurs résultats avec les dé
 |:--------|:-----------------|:---------|:------|
 | Realtek | TP-Link UB500, RTL8761BU | Celui du pilote de Realtek, ou [téléchargez-le](#firmware) | Le mieux testé |
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | Celui du pilote Windows de Realtek, ou le fichier indiqué dans le journal | Pas encore testé sur le matériel |
+| Realtek | Dongles RTL8761C (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | Aucun | Fonctionne d'emblée |
+| Realtek | RTL8922D | – | Non pris en charge ([aider à en ajouter](chip-support)) |
 | CSR | Dongles CSR8510 | Aucun | Fonctionne d'emblée |
 | Barrot | Dongles Bluetooth 5.3 / 5.4 / 6.0 (`33FA:0001`, `33FA:0010`, `33FA:0012`) | Aucun | Deux retours d'utilisateurs pour l'instant |
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | Celui du pilote Wi-Fi : laissez le Wi-Fi activé | Pas encore testé sur le matériel |

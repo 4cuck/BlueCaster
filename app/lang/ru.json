@@ -152,6 +152,7 @@
   "firmware.vendor_broadcom": "Адаптер Broadcom: файлы Realtek не нужны.",
   "firmware.vendor_csr": "Адаптер CSR: файлы прошивки не нужны.",
   "firmware.vendor_barrot": "Адаптер Barrot: файлы прошивки не нужны.",
+  "firmware.vendor_realtek_builtin": "Адаптер Realtek со встроенной прошивкой: файлы прошивки не нужны.",
   "firmware.vendor_marvell": "Адаптер Marvell. Прошивку загружает драйвер Wi-Fi, поэтому не выключайте Wi-Fi.",
   "firmware.vendor_actions": "Адаптер Actions: файлы прошивки не нужны.",
   "firmware.intel_files": "Поместите файлы прошивки Intel в папку прошивки.",

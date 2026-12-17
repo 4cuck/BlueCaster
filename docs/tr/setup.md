@@ -219,7 +219,7 @@ Diğer üreticilerde bir etiket, üretici yazılımının nereden geldiğini gö
 | **Wi-Fi sürücüsünden** | Marvell | Wi-Fi'yi açık tutun |
 | **Üretici yazılımı klasöründen** | Intel | Bkz. [Intel ayrıntıları](#intel-details) |
 | **İsteğe bağlı** | Broadcom | Bkz. [Broadcom ayrıntıları](#broadcom-details) |
-| **Gerekmiyor** | CSR, Barrot, Actions | |
+| **Gerekmiyor** | CSR, Barrot, Actions, Realtek RTL8761C | |
 
 Yüklemeden sonra etikette **Yüklendi** veya **Yüklenmedi** yazar.
 
@@ -247,6 +247,8 @@ LDAC gibi yüksek bit hızları için en iyi sonucu USB Bluetooth 5.0 ve üzeri 
 |:--------|:-----------------|:---------|:------|
 | Realtek | TP-Link UB500, RTL8761BU | Realtek'in sürücüsünden veya [indirin](#firmware) | En çok test edilen |
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | Realtek'in Windows sürücüsünden veya günlükte adı geçen dosya | Henüz gerçek donanımda test edilmedi |
+| Realtek | RTL8761C USB bağdaştırıcıları (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | Gerekmez | Kutudan çıktığı gibi çalışır |
+| Realtek | RTL8922D | – | Desteklenmiyor ([eklenmesine yardım edin](chip-support)) |
 | CSR | CSR8510 USB bağdaştırıcıları | Gerekmez | Kutudan çıktığı gibi çalışır |
 | Barrot | Bluetooth 5.3 / 5.4 / 6.0 USB bağdaştırıcıları (`33FA:0001`, `33FA:0010`, `33FA:0012`) | Gerekmez | Şimdiye kadar iki kullanıcı bildirimi |
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | Wi-Fi sürücüsünden: Wi-Fi'yi açık tutun | Henüz gerçek donanımda test edilmedi |

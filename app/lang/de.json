@@ -152,6 +152,7 @@
   "firmware.vendor_broadcom": "Broadcom-Adapter: keine Realtek-Dateien nötig.",
   "firmware.vendor_csr": "CSR-Adapter: keine Firmwaredateien nötig.",
   "firmware.vendor_barrot": "Barrot-Adapter: keine Firmwaredateien nötig.",
+  "firmware.vendor_realtek_builtin": "Realtek-Adapter mit eingebauter Firmware: keine Firmwaredateien nötig.",
   "firmware.vendor_marvell": "Marvell-Adapter. Der WLAN-Treiber lädt die Firmware. Lassen Sie WLAN daher eingeschaltet.",
   "firmware.vendor_actions": "Actions-Adapter: keine Firmware-Dateien nötig.",
   "firmware.intel_files": "Legen Sie die Firmware-Dateien von Intel in den Firmware-Ordner.",
