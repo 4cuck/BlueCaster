@@ -2,6 +2,9 @@
 //! LE Audio stream that plays, set by ear. Not a setting: how far apart
 //! the earbuds start differs from one stream to the next, so it is back at
 //! 0 when the stream is set up again (the core's, which says so).
+//!
+//! The same control for a TWS pair of More headphones ([`Target::Pair`]):
+//! the shift between its two (outputs.tws), kept while the pair is added.
 
 use std::time::{Duration, Instant};
 
@@ -62,7 +65,22 @@ fn frames_text(v: i32, frame: i32) -> String {
     t!("ui.dev.shift_frames", format!("{n:.1}"))
 }
 
+/// Whose shift it sets
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// The LE Audio stream's earbuds (stream.set_channel_shift)
+    Le,
+    /// More headphones' TWS pair (outputs.tws)
+    Pair,
+}
+
+/// The TWS pair of More headphones
+fn pair(snap: &Snapshot) -> Option<ipc::OutputPair> {
+    snap.outputs.iter().find_map(|o| o.tws)
+}
+
 pub struct ChannelShift {
+    target: Target,
     slider: Entity<SliderState>,
     /// What was set here, until the core says the same
     held: Option<i32>,
@@ -74,6 +92,10 @@ pub struct ChannelShift {
 
 impl ChannelShift {
     pub fn new(cx: &mut Context<Self>) -> ChannelShift {
+        ChannelShift::for_target(Target::Le, cx)
+    }
+
+    pub fn for_target(target: Target, cx: &mut Context<Self>) -> ChannelShift {
         let slider =
             cx.new(|_| SliderState::new().min(steps(-MAX) as f32).max(steps(MAX) as f32).step(1.0).default_value(0.0));
         let subs = vec![
@@ -83,11 +105,15 @@ impl ChannelShift {
                 SliderEvent::Release(_) => {}
             }),
         ];
-        ChannelShift { slider, held: None, last_sent: None, pending: None, release: None, _subs: subs }
+        ChannelShift { target, slider, held: None, last_sent: None, pending: None, release: None, _subs: subs }
     }
 
     fn shown(&self, cx: &gpui_kit::App) -> Option<i32> {
-        let now = app::core(cx).read(cx).snap().and_then(in_force)?;
+        let snap = app::core(cx).read(cx).snap()?;
+        let now = match self.target {
+            Target::Le => in_force(snap)?,
+            Target::Pair => pair(snap)?.shift_us,
+        };
         Some(self.held.unwrap_or(now))
     }
 
@@ -104,10 +130,14 @@ impl ChannelShift {
                 cx.notify();
             });
         }));
+        let method = match self.target {
+            Target::Le => Method::StreamSetChannelShift { shift_us: v },
+            Target::Pair => Method::OutputsTws { swap: None, mono: None, shift_us: Some(v), linked: None },
+        };
         let go = move |this: &mut ChannelShift, cx: &mut Context<Self>| {
             this.last_sent = Some(cx.background_executor().now());
             // A failure shows as the slider coming back
-            drop(app::request::<serde_json::Value>(Method::StreamSetChannelShift { shift_us: v }, cx));
+            drop(app::request::<serde_json::Value>(method.clone(), cx));
         };
         self.pending = None;
         let now = cx.background_executor().now();
@@ -132,7 +162,8 @@ impl Render for ChannelShift {
             self.slider.update(cx, |s, cx| s.set_value(steps(v) as f32, window, cx));
         }
         let p = *cx.palette();
-        let label = t("ui.dev.shift");
+        let pair_target = self.target == Target::Pair;
+        let label = t(if pair_target { "ui.dev.multi_tws_shift" } else { "ui.dev.shift" });
         let step = |id: &'static str, text: String, by: i32, cx: &mut Context<Self>| {
             // A whole frame that no longer fits is no frame: not cut short
             let no = off || by == 0 || (by.abs() > FINE && (v + by).abs() > MAX);
@@ -146,25 +177,47 @@ impl Render for ChannelShift {
             .disabled(v == 0)
             .on_click(cx.listener(|this, _, _, cx| this.set(0, cx)));
         // Earbuds that start out of step are often whole frames apart
-        let frame = app::core(cx).read(cx).snap().and_then(playing_le).map_or(0, |le| le.frame_us as i32);
+        let frame = if pair_target {
+            0
+        } else {
+            app::core(cx).read(cx).snap().and_then(playing_le).map_or(0, |le| le.frame_us as i32)
+        };
         let frame_less = step("channel-shift-frame-less", t!("ui.dev.shift_frame", "\u{2212}1"), -frame, cx);
         let frame_more = step("channel-shift-frame-more", t!("ui.dev.shift_frame", "+1"), frame, cx);
         let less = step("channel-shift-less", "\u{2212}0.1".into(), -FINE, cx);
         let more = step("channel-shift-more", "+0.1".into(), FINE, cx);
         // The same sound on both sides: the centre is easy to hear
-        let mono = app::core(cx).read(cx).snap().and_then(playing_le).is_some_and(|le| le.mono);
-        let mono = ui::check("channel-shift-mono", t("ui.dev.auracast_mono"), mono, off, |on, _, cx| {
-            app::send(Method::StreamSetMono { mono: *on }, cx);
+        let snap = app::core(cx).read(cx).snap();
+        let mono = if pair_target {
+            snap.and_then(pair).is_some_and(|p| p.mono)
+        } else {
+            snap.and_then(playing_le).is_some_and(|le| le.mono)
+        };
+        let mono = ui::check("channel-shift-mono", t("ui.dev.auracast_mono"), mono, off, move |on, _, cx| {
+            let method = if pair_target {
+                Method::OutputsTws { swap: None, mono: Some(*on), shift_us: None, linked: None }
+            } else {
+                Method::StreamSetMono { mono: *on }
+            };
+            app::send(method, cx);
         });
-        let actions = div().flex().items_center().gap(theme::S4).child(mono).child(reset);
+        // The pair's Mono is with its other switches (ui::tws_pair)
+        let actions = div().flex().items_center().gap(theme::S4).children((!pair_target).then_some(mono)).child(reset);
         ui::section(label.clone(), Some(actions.into_any_element()), cx)
-            .child(ui::hint(t(if off { "ui.dev.shift_off" } else { "ui.dev.shift_hint" }), cx))
+            .child(ui::hint(
+                t(match (pair_target, off) {
+                    (true, _) => "ui.dev.multi_tws_shift_hint",
+                    (false, true) => "ui.dev.shift_off",
+                    (false, false) => "ui.dev.shift_hint",
+                }),
+                cx,
+            ))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(theme::S3)
-                    .child(frame_less)
+                    .children((!pair_target).then_some(frame_less))
                     .child(less)
                     .child(
                         div()
@@ -173,17 +226,12 @@ impl Render for ChannelShift {
                             .child(Slider::new(&self.slider).disabled(off).accessibility_label(label)),
                     )
                     .child(more)
-                    .child(frame_more)
+                    .children((!pair_target).then_some(frame_more))
                     // Wide enough for both sides' texts: the slider keeps
                     // its width
-                    .child(
-                        div()
-                            .w(px(170.))
-                            .text_right()
-                            .text_color(p.text_2)
-                            .child(text(v))
-                            .child(div().text_size(theme::FS_SMALL).child(frames_text(v, frame))),
-                    ),
+                    .child(div().w(px(170.)).text_right().text_color(p.text_2).child(text(v)).children(
+                        (!pair_target).then(|| div().text_size(theme::FS_SMALL).child(frames_text(v, frame))),
+                    )),
             )
     }
 }

@@ -295,6 +295,9 @@ fn to_ipc_outputs(service: &Service) -> Vec<ipc::OutputState> {
             added_ms: o.added_ms,
             codec_choice: o.choice.map(|k| k.key().into()),
             codecs: o.codecs.iter().map(|k| k.key().into()).collect(),
+            channel: o.pick.key().into(),
+            tws: o.tws.map(|p| ipc::OutputPair { swap: p.swap, mono: p.mono, shift_us: p.shift_us, linked: p.linked }),
+            volume: o.volume,
         })
         .collect()
 }
@@ -3237,6 +3240,7 @@ impl CoreState {
             hotkeys_failed: Vec::new(),
             sink: None,
             outputs: Vec::new(),
+            outputs_channel: String::new(),
             pc_link: service.pc_link_status(),
             gaia: None,
             capture: None,
@@ -3414,6 +3418,7 @@ impl CoreState {
                 Event::HidHealth(h) => s.hid_health = h.clone(),
                 Event::Sink(v) => s.sink = v.clone(),
                 Event::Outputs(v) => s.outputs = v.clone(),
+                Event::OutputsChannel(v) => s.outputs_channel = v.clone(),
                 Event::PcLink(v) => s.pc_link = v.clone(),
                 Event::Gaia(v) => s.gaia = v.clone(),
                 Event::HotkeysFailed(v) => s.hotkeys_failed = v.clone(),
@@ -3922,6 +3927,10 @@ impl CoreState {
                 let v = to_ipc_outputs(&self.service);
                 if v != s.outputs {
                     self.publish(Event::Outputs(v));
+                }
+                let c = self.service.outputs_primary_pick().key().to_string();
+                if c != s.outputs_channel {
+                    self.publish(Event::OutputsChannel(c));
                 }
                 return;
             }
@@ -7068,16 +7077,18 @@ impl CoreState {
                 }))
                 .await
             }
-            Method::OutputsAdd { address } => {
+            Method::OutputsAdd { address, tws } => {
                 self.developer_only()?;
                 if !self.service.settings().multi_output() {
                     return Err(err("developer.off", "ipc.error.developer_only"));
                 }
                 let addr = bt_host::parse_addr(address.trim())
                     .ok_or_else(|| bad_request("outputs.address", "outputs.add", format!("\"{address}\"")))?;
-                self.service.outputs_add(addr, String::new()).map_err(|e| {
+                self.service.outputs_add(addr, String::new(), tws).map_err(|e| {
                     if e == bluecaster_core::OUTPUT_IS_STREAM {
                         err("outputs.stream", "ipc.error.output_is_stream")
+                    } else if e == "tws" {
+                        err("outputs.tws", "ipc.error.failed")
                     } else {
                         err("outputs.full", "ipc.error.failed")
                     }
@@ -7112,6 +7123,24 @@ impl CoreState {
                 };
                 if let Some(addr) = bt_host::parse_addr(address.trim()) {
                     self.service.outputs_codec(addr, choice);
+                }
+                Ok(json(&to_ipc_outputs(&self.service)))
+            }
+            Method::OutputsTws { swap, mono, shift_us, linked } => {
+                self.service.outputs_pair(swap, mono, shift_us, linked);
+                Ok(json(&to_ipc_outputs(&self.service)))
+            }
+            Method::OutputsVolume { address, volume } => {
+                if let Some(addr) = bt_host::parse_addr(address.trim()) {
+                    self.service.outputs_volume(addr, volume);
+                }
+                Ok(json(&to_ipc_outputs(&self.service)))
+            }
+            Method::OutputsChannel { address, channel } => {
+                let pick = pipeline::channels::Pick::from_key(channel.trim())
+                    .ok_or_else(|| bad_request("outputs.channel", "outputs.channel", format!("\"{channel}\"")))?;
+                if let Some(addr) = bt_host::parse_addr(address.trim()) {
+                    self.service.outputs_pick(addr, pick);
                 }
                 Ok(json(&to_ipc_outputs(&self.service)))
             }

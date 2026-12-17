@@ -2204,6 +2204,8 @@ fn start_pipeline(
             crossfeed: Some(crate::crossfeed::handle()),
             // The profile's Swap L/R, as on LE Audio (one stream at a time)
             swap: Some(crate::le_channels::handle()),
+            // More headphones: one side of the sound, or the mix
+            pick: Some(crate::multi_out::primary_pick()),
             mix,
             channel_mask: mask,
         },
@@ -3297,7 +3299,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // each on its own connection, fed from this capture. Not set up unless
     // its tool is on in developer mode or one was added (the command line).
     let _more_headphones = (inner.multi_output() || inner.multi_out.allowed())
-        .then(|| inner.multi_out.attach(host.clone(), &req, kind, format, inner.event_sender()));
+        .then(|| inner.multi_out.attach(host.clone(), &req, kind, format, mask, inner.event_sender()));
     // What the status says of the hearing aid (None: to be said), and
     // until when another status of this stream stays before it
     let mut shown_beside = None;

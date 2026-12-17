@@ -3145,12 +3145,12 @@ impl Service {
     /// beside the stream from now on, connected while a stream runs. Err
     /// "full" when the most are added already, [`OUTPUT_IS_STREAM`] for the
     /// headphones of the session running now (they play already).
-    pub fn outputs_add(&self, addr: [u8; 6], name: String) -> Result<(), &'static str> {
+    pub fn outputs_add(&self, addr: [u8; 6], name: String, tws: bool) -> Result<(), &'static str> {
         let running = self.inner.running.load(Ordering::Acquire);
         if running && self.inner.session_devices.lock().unwrap_or_else(|e| e.into_inner()).contains(&addr) {
             return Err(OUTPUT_IS_STREAM);
         }
-        let r = self.inner.multi_out.add(addr, name);
+        let r = self.inner.multi_out.add(addr, name, tws);
         self.inner.send_event(ServiceEvent::Outputs);
         r
     }
@@ -3180,6 +3180,38 @@ impl Service {
         let r = self.inner.multi_out.set_codec(addr, codec);
         self.inner.send_event(ServiceEvent::Outputs);
         r
+    }
+
+    /// What a headphone plays of the sound (one added, or else the
+    /// stream's own)
+    pub fn outputs_pick(&self, addr: [u8; 6], pick: pipeline::channels::Pick) {
+        self.inner.multi_out.set_pick(addr, pick);
+        self.inner.send_event(ServiceEvent::Outputs);
+    }
+
+    /// The TWS pair's settings (each one left where None); false without
+    /// a pair
+    pub fn outputs_pair(
+        &self,
+        swap: Option<bool>,
+        mono: Option<bool>,
+        shift_us: Option<i32>,
+        linked: Option<bool>,
+    ) -> bool {
+        let r = self.inner.multi_out.set_pair(swap, mono, shift_us, linked);
+        self.inner.send_event(ServiceEvent::Outputs);
+        r
+    }
+
+    /// The volume (0..127) of a headphone added with its AVRCP up (a TWS
+    /// pair's second); false otherwise
+    pub fn outputs_volume(&self, addr: [u8; 6], volume: u8) -> bool {
+        self.inner.multi_out.set_volume(addr, volume.min(127))
+    }
+
+    /// What the stream's own headphones play of the sound
+    pub fn outputs_primary_pick(&self) -> pipeline::channels::Pick {
+        self.inner.multi_out.primary_pick()
     }
 
     /// The further headphones added, in order
@@ -4453,11 +4485,11 @@ mod tests {
         let (own, other) = ([0x11; 6], [0x22; 6]);
         *s.inner.session_devices.lock().unwrap() = vec![own];
         s.inner.running.store(true, Ordering::Release);
-        assert_eq!(s.outputs_add(own, String::new()), Err(OUTPUT_IS_STREAM));
-        assert_eq!(s.outputs_add(other, String::new()), Ok(()));
+        assert_eq!(s.outputs_add(own, String::new(), false), Err(OUTPUT_IS_STREAM));
+        assert_eq!(s.outputs_add(other, String::new(), false), Ok(()));
         // No session running: added, to play beside the next stream to another device
         s.inner.running.store(false, Ordering::Release);
-        assert_eq!(s.outputs_add(own, String::new()), Ok(()));
+        assert_eq!(s.outputs_add(own, String::new(), false), Ok(()));
         let added: Vec<[u8; 6]> = s.outputs_status().iter().map(|o| o.addr).collect();
         assert_eq!(added, [other, own]);
     }
@@ -4467,7 +4499,7 @@ mod tests {
         let s = service();
         let (own, member, other) = ([0x11; 6], [0x12; 6], [0x22; 6]);
         for addr in [own, member, other] {
-            assert_eq!(s.outputs_add(addr, String::new()), Ok(()));
+            assert_eq!(s.outputs_add(addr, String::new(), false), Ok(()));
         }
         // The session's device and the other member of its LE Audio set
         *s.inner.session_devices.lock().unwrap() = vec![own, member];

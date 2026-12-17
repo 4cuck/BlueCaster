@@ -1692,7 +1692,7 @@ impl AlsoRun {
         if self.added.is_none() && since.elapsed() >= Duration::from_secs(a.also.at) {
             self.added = Some(Instant::now());
             for &d in &a.also.devices {
-                match service.outputs_add(d, String::new()) {
+                match service.outputs_add(d, String::new(), false) {
                     Ok(()) => {
                         service.outputs_offset(d, a.also.offset_ms);
                         outln!("More headphones: {} added", bt_host::addr_str(&d));

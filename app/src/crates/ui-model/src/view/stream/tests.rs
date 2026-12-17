@@ -380,6 +380,7 @@ fn snapshot() -> Snapshot {
         hid_health: None,
         sink: None,
         outputs: Vec::new(),
+        outputs_channel: String::new(),
         pc_link: None,
         gaia: None,
         service_mode: false,

@@ -107,6 +107,97 @@ impl Channels {
     }
 }
 
+/// What a stereo output plays of a stereo sound (More headphones: two
+/// speakers as a pair, each one side)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pick {
+    /// Both channels as they are
+    #[default]
+    Stereo,
+    /// The left channel on both its sides
+    Left,
+    /// The right channel on both its sides
+    Right,
+    /// Both channels mixed, on both its sides
+    Mono,
+}
+
+impl Pick {
+    /// "stereo" | "left" | "right" | "mono" (IPC); None: unknown
+    pub fn from_key(key: &str) -> Option<Pick> {
+        match key {
+            "stereo" => Some(Pick::Stereo),
+            "left" => Some(Pick::Left),
+            "right" => Some(Pick::Right),
+            "mono" => Some(Pick::Mono),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Pick::Stereo => "stereo",
+            Pick::Left => "left",
+            Pick::Right => "right",
+            Pick::Mono => "mono",
+        }
+    }
+
+    fn from_bits(b: u8) -> Pick {
+        match b {
+            1 => Pick::Left,
+            2 => Pick::Right,
+            3 => Pick::Mono,
+            _ => Pick::Stereo,
+        }
+    }
+
+    /// Applies it to interleaved stereo frames
+    pub fn apply<T: Copy + Into<f64> + FromMix>(self, frames: &mut [T]) {
+        let pairs = frames.as_chunks_mut::<2>().0;
+        match self {
+            Pick::Stereo => {}
+            Pick::Left => pairs.iter_mut().for_each(|f| f[1] = f[0]),
+            Pick::Right => pairs.iter_mut().for_each(|f| f[0] = f[1]),
+            Pick::Mono => pairs.iter_mut().for_each(|f| {
+                let m = T::from_mix((f[0].into() + f[1].into()) / 2.0);
+                *f = [m, m];
+            }),
+        }
+    }
+}
+
+/// A sample from the mean of two of its kind
+pub trait FromMix {
+    fn from_mix(v: f64) -> Self;
+}
+
+impl FromMix for i16 {
+    fn from_mix(v: f64) -> i16 {
+        v.round() as i16
+    }
+}
+
+impl FromMix for i32 {
+    fn from_mix(v: f64) -> i32 {
+        v.round() as i32
+    }
+}
+
+/// A [`Pick`] shared with the encode thread, followed from the next round
+#[derive(Clone, Debug, Default)]
+pub struct PickHandle(Arc<AtomicU8>);
+
+impl PickHandle {
+    pub fn set(&self, p: Pick) {
+        self.0.store(p as u8, Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> Pick {
+        Pick::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
 /// The settings, shared with the encode thread; [`Channels::default`] at
 /// first (nothing swapped, an earbud alone gets the mono mix)
 #[derive(Clone, Debug, Default)]
@@ -156,6 +247,28 @@ mod tests {
         assert_eq!(Channels { swap: false, alone: AloneChannel::Auto }.source(Left, true), Left);
         // Not alone: the setting does not count
         assert_eq!(with(AloneChannel::Mono).source(Left, false), Right);
+    }
+
+    #[test]
+    fn a_pick_plays_one_side_or_the_mix_on_both() {
+        let run = |p: Pick| {
+            let mut f: Vec<i16> = vec![100, -300, 7, 8];
+            p.apply(&mut f);
+            f
+        };
+        assert_eq!(run(Pick::Stereo), [100, -300, 7, 8]);
+        assert_eq!(run(Pick::Left), [100, 100, 7, 7]);
+        assert_eq!(run(Pick::Right), [-300, -300, 8, 8]);
+        assert_eq!(run(Pick::Mono), [-100, -100, 8, 8]);
+        let mut big = vec![i32::MAX, i32::MAX];
+        Pick::Mono.apply(&mut big);
+        assert_eq!(big, [i32::MAX, i32::MAX]);
+        let h = PickHandle::default();
+        for p in [Pick::Left, Pick::Right, Pick::Mono, Pick::Stereo] {
+            h.set(p);
+            assert_eq!(h.get(), p);
+            assert_eq!(Pick::from_key(p.key()), Some(p));
+        }
     }
 
     #[test]

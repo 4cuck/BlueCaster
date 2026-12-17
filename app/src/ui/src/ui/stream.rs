@@ -752,6 +752,7 @@ pub fn mic_badge(id: impl Into<ElementId>, profile: Option<&Profile>, cx: &App) 
     }
     let profile = profile?;
     let voice = snap.stream.voice.as_ref();
+    let tws = snap.outputs.iter().any(|o| o.tws.is_some());
     let content: Vec<AnyElement> = match voice {
         Some(v) => vec![
             div().child(voice_codec_name(&v.codec)).into_any_element(),
@@ -760,6 +761,8 @@ pub fn mic_badge(id: impl Into<ElementId>, profile: Option<&Profile>, cx: &App) 
         .into_iter()
         .chain(frame_ms(v.frame_us).map(|f| div().child(f).into_any_element()))
         .collect(),
+        // More headphones' TWS pair holds headset mode off (the core's voice)
+        None if tws => vec![div().child(t("ui.mic_tws_unavailable")).into_any_element()],
         None => vec![div().child(model::mic_idle_text(profile, snap.settings.developer_mode)).into_any_element()],
     };
     Some(
@@ -786,6 +789,10 @@ pub fn mic_badge(id: impl Into<ElementId>, profile: Option<&Profile>, cx: &App) 
             .text_color(if voice.is_some() { p.text } else { p.text_2 })
             .when(voice.is_none(), |d| d.opacity(0.55))
             .when(voice.is_some(), |d| d.tooltip(tip(t("ui.headset_mic_quality"))))
+            // A long hint: wrapped, so it fits beside the narrow tray
+            .when(voice.is_none() && tws, |d| {
+                d.tooltip(|window, cx| Tooltip::new(t("ui.mic_tws_unavailable_hint")).max_w(px(260.)).build(window, cx))
+            })
             .child(dot(if voice.is_some() { p.bad } else { p.text_3 }))
             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(t("ui.mic_label")))
             .children(content)

@@ -99,6 +99,9 @@ pub struct PipelineConfig {
     /// Left and right swapped (the profile's "Swap L/R"), last before
     /// encoding, while the stream is stereo; None: as they are
     pub swap: Option<channels::ChannelsHandle>,
+    /// What a stereo output plays of the sound (More headphones), after
+    /// the swap
+    pub pick: Option<channels::PickHandle>,
     /// The matrix mixer (Developer > TWS) instead of keeping the front
     /// left and right, with two outputs: the matrix first, then the
     /// crossfeed and the EQ, then its stereo width, delays and polarity;
@@ -420,6 +423,7 @@ fn encode_thread(
         media_eq,
         crossfeed,
         swap,
+        pick,
         mix,
         channel_mask,
         ..
@@ -429,6 +433,7 @@ fn encode_thread(
     let fmt = encoder.pcm_format();
     let out_ch = channels.clamp(1, 2) as usize;
     let swap = swap.filter(|_| out_ch == 2);
+    let pick = pick.filter(|_| out_ch == 2);
     let in_ch = input.channels as usize;
     let frame_bytes = input.frame_bytes();
     let per_encode = encoder.pcm_frames_per_encode();
@@ -648,6 +653,11 @@ fn encode_thread(
         if swap.as_ref().is_some_and(|h| h.get().swap) {
             pcm16[from16..].as_chunks_mut::<2>().0.iter_mut().for_each(|f| f.swap(0, 1));
             pcm32[from32..].as_chunks_mut::<2>().0.iter_mut().for_each(|f| f.swap(0, 1));
+        }
+        // One side, or the mix, on both (More headphones)
+        if let Some(p) = pick.as_ref().map(channels::PickHandle::get).filter(|&p| p != channels::Pick::Stereo) {
+            p.apply(&mut pcm16[from16..]);
+            p.apply(&mut pcm32[from32..]);
         }
 
         let queue_before = sink.depth() + held_packets;
@@ -1034,6 +1044,7 @@ mod tests {
             media_eq: None,
             crossfeed: None,
             swap: None,
+            pick: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1099,6 +1110,7 @@ mod tests {
             media_eq: None,
             crossfeed: None,
             swap: None,
+            pick: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1124,6 +1136,7 @@ mod tests {
             media_eq: None,
             crossfeed: None,
             swap: None,
+            pick: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1199,6 +1212,7 @@ mod tests {
             media_eq: None,
             crossfeed: None,
             swap: None,
+            pick: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1285,6 +1299,7 @@ mod tests {
             media_eq: None,
             crossfeed: None,
             swap: None,
+            pick: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1390,6 +1405,7 @@ mod tests {
             media_eq,
             crossfeed,
             swap,
+            pick: None,
             mix,
             channel_mask: 0,
         };
