@@ -519,8 +519,7 @@ pub struct KnownCodecs {
     /// is cleared or its LE keys change
     #[serde(default, rename = "le_gatt_checked", skip_serializing_if = "Option::is_none")]
     pub le_gatt: Option<crate::le_gatt_check::Record>,
-    /// The vendor of its Device ID record ([`vendor::Vendor::id`]), when
-    /// one of [`vendor::VENDORS`]
+    /// The vendor identified by Device ID or a maker-specific A2DP codec
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
     /// The vendor ([`vendor::Vendor::id`]) whose probe these earbuds
@@ -593,7 +592,7 @@ impl KnownCodecs {
             hi_res_asked: false,
             le_audio_asked: false,
             le_gatt: None,
-            vendor: None,
+            vendor: vendor::of_vendor_codecs(&remote.unknown_vendor_ids).map(|v| v.id.to_owned()),
             probed: None,
             assumed: Vec::new(),
             switch_asked: Vec::new(),
@@ -1623,14 +1622,18 @@ fn le_gatt_checked(inner: &Inner, addr: &str, name: &str, bond: u32, outcome: cr
     }
 }
 
-/// Earbuds of a vendor's protocol: by the maker's id in their Device ID
-/// record, or by the maker's own service ([`vendor::Vendor::claim`]); never
-/// by their name (the user may choose that). Developer mode may say always
-/// or never.
-/// `kept`: the vendor an earlier connection's Device ID gave
-/// ([`KnownCodecs::vendor`])
-fn vendor_made(host: &BtHost, req: &StreamRequest, records: &mut Records, kept: Option<&str>, id: &str) -> bool {
-    vendor_told(host, req, records, kept, id, true)
+/// Earbuds of a vendor's protocol by [`vendor::Vendor::claim_with`], never
+/// by their name. Developer mode may say always or never.
+/// `kept`: the vendor remembered from an earlier connection.
+fn vendor_made(
+    host: &BtHost,
+    req: &StreamRequest,
+    records: &mut Records,
+    kept: Option<&str>,
+    unknown_vendor_ids: &[u32],
+    id: &str,
+) -> bool {
+    vendor_told(host, req, records, kept, unknown_vendor_ids, id, true)
 }
 
 /// As [`vendor_made`]; `log_others`: also logs the Device ID of earbuds
@@ -1640,6 +1643,7 @@ fn vendor_told(
     req: &StreamRequest,
     records: &mut Records,
     kept: Option<&str>,
+    unknown_vendor_ids: &[u32],
     id: &str,
     log_others: bool,
 ) -> bool {
@@ -1660,12 +1664,15 @@ fn vendor_told(
     // Earbuds whose Device ID names their chip's maker (vivo TWS 5 Pro:
     // Bestechnic, issue #814) are theirs by their own service, for the
     // vendors that say so (Vendor::service_over_device_id)
-    let claim = v.claim_at(req.device, d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id));
+    let claim = v.claim_with(req.device, d, listed.is_some_and(|r| v.lists_own_service(r)), kept, unknown_vendor_ids);
     match d {
         _ if !claim.theirs() && !log_others => {}
         _ if claim == vendor::Claim::AddressBlock => tracing::info!("{}: address block theirs", v.name),
+        None if claim == vendor::Claim::VendorCodec => {
+            tracing::info!("{}: no Device ID from the device, their vendor codec listed", v.name)
+        }
         None if claim == vendor::Claim::EarlierDeviceId => {
-            tracing::info!("{}: no Device ID from the device this time, theirs by an earlier one", v.name)
+            tracing::info!("{}: no Device ID from the device this time, theirs by an earlier connection", v.name)
         }
         None if claim.theirs() => {
             tracing::info!("{}: no Device ID from the device, their own service listed", v.name)
@@ -1679,6 +1686,7 @@ fn vendor_told(
             d.product,
             match claim {
                 vendor::Claim::DeviceId => "theirs",
+                vendor::Claim::VendorCodec => "another maker's, their vendor codec listed",
                 vendor::Claim::ServiceOverDeviceId => "another maker's, their own service listed",
                 _ => "not theirs",
             }
@@ -1687,13 +1695,14 @@ fn vendor_told(
     claim.theirs()
 }
 
-/// For a vendor [`vendor_made`] took the device for: whether their Device ID
-/// or own service tells, or only developer mode's Always. Logs nothing.
+/// Whether the vendor claims the device or only developer mode's Always
+/// selected it. Logs nothing.
 fn control_pick(
     host: &BtHost,
     req: &StreamRequest,
     records: &mut Records,
     kept: Option<&str>,
+    unknown_vendor_ids: &[u32],
     v: &vendor::Vendor,
 ) -> vendor::control::Pick {
     if vendor::mode(v.id) != vendor::Mode::Always {
@@ -1701,7 +1710,7 @@ fn control_pick(
     }
     let listed = records.get(host, req.device);
     let d = listed.and_then(bt_host::device_id);
-    if v.claim_at(req.device, d, listed.is_some_and(|r| v.lists_own_service(r)), kept == Some(v.id)).theirs() {
+    if v.claim_with(req.device, d, listed.is_some_and(|r| v.lists_own_service(r)), kept, unknown_vendor_ids).theirs() {
         vendor::control::Pick::Claimed
     } else {
         vendor::control::Pick::Always
@@ -1720,6 +1729,7 @@ fn probe_makers(
     req: &StreamRequest,
     records: &mut Records,
     kept: Option<&str>,
+    unknown_vendor_ids: &[u32],
     list: &mut Vec<(vendor::control::Pick, &'static str, &'static vendor::control::Control)>,
 ) -> usize {
     use vendor::control::Pick;
@@ -1729,7 +1739,7 @@ fn probe_makers(
     let Some(records) = records.get(host, req.device) else { return 0 };
     let found_before = inner.kept_probed(&bt_host::addr_str(&req.device));
     let mut added = 0;
-    for id in vendor::probe::candidates(req.device, records, kept) {
+    for id in vendor::probe::candidates(req.device, records, kept, unknown_vendor_ids) {
         let Some(v) = vendor::vendor(id).filter(|v| inner.developer() || !v.untested) else { continue };
         let Some(control) = v.control.as_ref() else { continue };
         let pick = if found_before.as_deref() == Some(id) {
@@ -2427,20 +2437,18 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
         connect(&host)
     };
-    // Huawei earbuds that do not list LDAC: asked for, not for Auto, as the
-    // mode stays set on them and trades connection stability for it. No LDAC
-    // from it: earbuds that had it off get it back, and a connection after it.
     let mut records = Records::NotAsked;
-    // The vendor of the Device ID an earlier connection gave: earbuds that
-    // leave the record out now and then stay theirs (issue #842)
     let kept = inner.kept_vendor(&bt_host::addr_str(&req.device));
     // Earbuds another vendor's protocol took are not AirPods
     let mut other_vendor = false;
+    // Huawei earbuds that do not list LDAC: asked for, not for Auto, as the
+    // mode stays set on them and trades connection stability for it. No LDAC
+    // from it: earbuds that had it off get it back, and a connection after it.
     if req.codec == Some(CodecKind::Ldac)
         && !remote.has(CodecKind::Ldac)
         && remote.audio_sinks_in_use == 0
         && !stopped()
-        && vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::HUAWEI)
+        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, vendor::HUAWEI)
     {
         other_vendor = true;
         inner.notify(StreamState::Connecting, Msg::with("status.asking_codec", &[&CodecKind::Ldac.name()]));
@@ -2464,7 +2472,10 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // asks for it, and shown on Home to change while connected. Developer
     // mode only until it was tried with real earbuds.
     let mut _huawei = None;
-    if !stopped() && inner.developer() && vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::HUAWEI) {
+    if !stopped()
+        && inner.developer()
+        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, vendor::HUAWEI)
+    {
         other_vendor = true;
         if let Some(on) = vendor::huawei::low_latency(&host, req.device, req.earbuds_low_latency.then_some(true)) {
             inner.huawei_low_latency(host.clone(), req.device, on);
@@ -2498,12 +2509,14 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let oppo_candidate = remote.has(CodecKind::LhdcV5) && (ask_again || !inner.hi_res_asked(&addr)) && !stopped();
     if oppo_candidate
         && let Some(why) = oppo_blocked
-        && vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::OPPO)
+        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, vendor::OPPO)
     {
         other_vendor = true;
         tracing::info!("OPPO: Hi-Res not asked for: {why}");
     }
-    if oppo_candidate && oppo_blocked.is_none() && vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::OPPO)
+    if oppo_candidate
+        && oppo_blocked.is_none()
+        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, vendor::OPPO)
     {
         other_vendor = true;
         inner.notify(StreamState::Connecting, Msg::new("status.oppo_hi_res"));
@@ -2552,7 +2565,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let looking = check.is_some();
     let keys = check.as_ref().is_some_and(|(k, _)| k.is_some());
     let step = crate::le_gatt_check::step(due.is_some(), forced.is_some(), keys, || {
-        vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::VIVO)
+        vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, vendor::VIVO)
     });
     use crate::le_gatt_check::{NO_KEYS, Outcome, Step};
     if let (Step::Vivo | Step::VivoAdverts, Some((keys, bond))) = (step, check) {
@@ -2602,7 +2615,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         && remote.audio_sinks_in_use == 0
         && !stopped()
         && inner.le_side_used(&addr)
-        && vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::VIVO)
+        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, vendor::VIVO)
     {
         other_vendor = true;
         if vendor::vivo::keep_game_on(&host, req.device) == Some(true) && !stopped() {
@@ -2654,7 +2667,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             if stopped() {
                 continue;
             }
-            let theirs = vendor_made(&host, &req, &mut records, kept.as_deref(), v.id);
+            let theirs = vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, v.id);
             vendors_checked.push((v.id, theirs));
             if !theirs {
                 continue;
@@ -3133,7 +3146,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let airpods = !stopped()
         && inner.developer()
         && (maybe_airpods || vendor::mode(vendor::APPLE) == vendor::Mode::Always)
-        && vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::APPLE);
+        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, vendor::APPLE);
     if airpods {
         inner.start_apple(host.clone(), req.device);
     }
@@ -3155,14 +3168,19 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 Some(&(_, theirs)) => theirs,
                 None => {
                     asked += 1;
-                    vendor_told(&host, &req, &mut records, kept.as_deref(), v.id, false)
+                    vendor_told(&host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, v.id, false)
                 }
             };
             if theirs {
-                list.push((control_pick(&host, &req, &mut records, kept.as_deref(), v), v.name, control));
+                list.push((
+                    control_pick(&host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, v),
+                    v.name,
+                    control,
+                ));
             }
         }
-        let probed = probe_makers(inner, &host, &req, &mut records, kept.as_deref(), &mut list);
+        let probed =
+            probe_makers(inner, &host, &req, &mut records, kept.as_deref(), &remote.unknown_vendor_ids, &mut list);
         let found_by = inner.clone();
         let device = addr.clone();
         let makers =

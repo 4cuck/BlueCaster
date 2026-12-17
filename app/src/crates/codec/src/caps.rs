@@ -676,6 +676,8 @@ pub struct RemoteSep {
 /// What the remote reported during capability discovery
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteCaps {
+    /// Company IDs from unrecognized A2DP vendor codecs, not shared codecs like LDAC.
+    pub unknown_vendor_ids: Vec<u32>,
     pub sbc: Option<RemoteSep>,
     /// The SBC SEP's capabilities, when reported (SBC XQ needs them)
     pub sbc_caps: Option<SbcCapabilities>,
@@ -1056,6 +1058,9 @@ impl RemoteCaps {
             self.aptx = Some(RemoteSep { seid });
             self.aptx_caps = caps;
             return VendorCapability::Taken(CodecKind::Aptx);
+        }
+        if !self.unknown_vendor_ids.contains(&vid) {
+            self.unknown_vendor_ids.push(vid);
         }
         VendorCapability::Unknown { vendor_id: vid, codec_id: cid }
     }
@@ -2076,6 +2081,16 @@ mod tests {
             assert_eq!(c.remote_seid, 7);
         }
         assert_eq!(RemoteCaps::default().forcing(CodecKind::Sbc), None);
+    }
+
+    #[test]
+    fn only_unknown_vendor_ids_are_kept_once() {
+        let mut caps = RemoteCaps::default();
+        caps.add_vendor(1, &vendor_header(0x027D, 0x4C36));
+        caps.add_vendor(2, &vendor_header(0x027D, 0x4C37));
+        caps.add_vendor(3, &vendor_header(LDAC_VENDOR_ID, LDAC_CODEC_ID));
+        caps.add_vendor(4, &vendor_header(APTX_VENDOR_ID, APTX_CODEC_ID));
+        assert_eq!(caps.unknown_vendor_ids, [0x027D]);
     }
 
     #[test]

@@ -99,13 +99,18 @@ pub fn no_maker(d: Option<DeviceId>) -> bool {
 
 /// The makers to probe on a device with these records, in the order tried:
 /// none when its Device ID names a maker, or when a vendor claims the device
-/// at the classic address `addr` by its Device ID, own service or address
-/// block ([`super::Vendor::claim_at`]; `kept`: the vendor an earlier
-/// connection's Device ID gave), whatever that vendor's mode. Only makers
+/// at the classic address `addr` by its Device ID, own service, vendor codec
+/// or address block ([`super::Vendor::claim_with`]; `kept`: the vendor
+/// remembered from an earlier connection), whatever that vendor's mode. Only makers
 /// whose mode is Auto: developer mode's Never leaves them alone, and Always
 /// tries them anyway.
-pub fn candidates(addr: [u8; 6], records: &[SdpRecord], kept: Option<&str>) -> Vec<&'static str> {
-    candidates_in(addr, records, kept, super::mode)
+pub fn candidates(
+    addr: [u8; 6],
+    records: &[SdpRecord],
+    kept: Option<&str>,
+    unknown_vendor_ids: &[u32],
+) -> Vec<&'static str> {
+    candidates_in(addr, records, kept, unknown_vendor_ids, super::mode)
 }
 
 /// [`candidates`], each maker's mode as `mode` gives it
@@ -113,14 +118,16 @@ fn candidates_in(
     addr: [u8; 6],
     records: &[SdpRecord],
     kept: Option<&str>,
+    unknown_vendor_ids: &[u32],
     mode: impl Fn(&str) -> super::Mode,
 ) -> Vec<&'static str> {
     let d = bt_host::device_id(records);
     if !no_maker(d) {
         return Vec::new();
     }
-    let claimed =
-        super::VENDORS.iter().any(|v| v.claim_at(addr, d, v.lists_own_service(records), kept == Some(v.id)).theirs());
+    let claimed = super::VENDORS
+        .iter()
+        .any(|v| v.claim_with(addr, d, v.lists_own_service(records), kept, unknown_vendor_ids).theirs());
     if claimed {
         return Vec::new();
     }
@@ -227,35 +234,45 @@ mod tests {
         // whose earbuds list only a serial port, in the order tried
         let qualcomm = [device_id(1, 0x000A, 0xFFFF), serial(11, None)];
         assert_eq!(
-            candidates(A, &qualcomm, None),
+            candidates(A, &qualcomm, None, &[]),
             [super::super::SOUNDPEATS, super::super::EARFUN, super::super::MOONDROP]
         );
         // No Device ID at all: the same
-        assert_eq!(candidates(A, &[serial(1, None)], None).len(), 3);
+        assert_eq!(candidates(A, &[serial(1, None)], None, &[]).len(), 3);
         // Jieli's default record and its serial port's name: UGREEN too
         let jieli = [device_id(1, 0x05D6, 0x000A), serial(1, Some("JL_SPP"))];
-        assert_eq!(candidates(A, &jieli, None).last(), Some(&super::super::UGREEN));
-        assert!(candidates(A, &[serial(1, Some("JL_SPP"))], None).contains(&super::super::UGREEN));
+        assert_eq!(candidates(A, &jieli, None, &[]).last(), Some(&super::super::UGREEN));
+        assert!(candidates(A, &[serial(1, Some("JL_SPP"))], None, &[]).contains(&super::super::UGREEN));
         // Bestechnic's update service beside the serial port: 1MORE too
         let bes = [device_id(1, 0x02B0, 0x0000), ota(13), serial(18, Some("Spp1"))];
-        assert_eq!(candidates(A, &bes, None).last(), Some(&super::super::ONEMORE));
-        assert!(!candidates(A, &bes, None).contains(&super::super::UGREEN));
+        assert_eq!(candidates(A, &bes, None, &[]).last(), Some(&super::super::ONEMORE));
+        assert!(!candidates(A, &bes, None, &[]).contains(&super::super::UGREEN));
     }
 
     #[test]
     fn a_makers_device_id_or_own_service_means_no_probe() {
         // EarFun's own company id: EarFun claims it, nothing is probed
-        assert!(candidates(A, &[device_id(1, 0x0D72, 1), serial(11, None)], None).is_empty());
+        assert!(candidates(A, &[device_id(1, 0x0D72, 1), serial(11, None)], None, &[]).is_empty());
         // Another brand's id, even one without noise control here
-        assert!(candidates(A, &[device_id(1, 0x0ECB, 1), serial(11, None)], None).is_empty());
+        assert!(candidates(A, &[device_id(1, 0x0ECB, 1), serial(11, None)], None, &[]).is_empty());
         // Sony's own service over a chip maker's Device ID
         let sony = SdpRecord { classes: vec![super::super::sony::SERVICE_V2.into()], ..Default::default() };
-        assert!(candidates(A, &[device_id(1, 0x0094, 1), sony, serial(1, None)], None).is_empty());
+        assert!(candidates(A, &[device_id(1, 0x0094, 1), sony, serial(1, None)], None, &[]).is_empty());
         // No Device ID now, Huawei's before (issue #842)
-        assert!(candidates(A, &[serial(1, None)], Some(super::super::HUAWEI)).is_empty());
+        assert!(candidates(A, &[serial(1, None)], Some(super::super::HUAWEI), &[]).is_empty());
         // No serial port record a probe may open: nothing
-        assert!(candidates(A, &[device_id(1, 0x02B0, 0)], None).is_empty());
-        assert!(candidates(A, &[ota(13)], None).is_empty());
+        assert!(candidates(A, &[device_id(1, 0x02B0, 0)], None, &[]).is_empty());
+        assert!(candidates(A, &[ota(13)], None, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_vendor_codec_means_no_probe_whatever_its_makers_mode() {
+        use super::super::{HUAWEI, Mode};
+        let records = [serial(1, None)];
+        for mode in [Mode::Auto, Mode::Never] {
+            let modes = |id: &str| if id == HUAWEI { mode } else { Mode::Auto };
+            assert!(candidates_in(A, &records, None, &[0x027D], modes).is_empty());
+        }
     }
 
     #[test]
@@ -266,9 +283,9 @@ mod tests {
         let tozo_addr = [0x94, 0x4B, 0xF8, 1, 2, 3];
         let never_tozo = |id: &str| if id == TOZO { Mode::Never } else { Mode::Auto };
         for records in [vec![device_id(1, 0x000A, 0xFFFF), serial(11, None)], vec![serial(11, None)]] {
-            assert!(candidates_in(tozo_addr, &records, None, never_tozo).is_empty());
-            assert!(candidates_in(tozo_addr, &records, None, |_| Mode::Auto).is_empty());
-            assert_eq!(candidates_in(A, &records, None, never_tozo).len(), 3);
+            assert!(candidates_in(tozo_addr, &records, None, &[], never_tozo).is_empty());
+            assert!(candidates_in(tozo_addr, &records, None, &[], |_| Mode::Auto).is_empty());
+            assert_eq!(candidates_in(A, &records, None, &[], never_tozo).len(), 3);
         }
     }
 
@@ -283,9 +300,9 @@ mod tests {
                 _ => Mode::Auto,
             }
         };
-        assert_eq!(candidates_in(A, &qualcomm, None, modes(SOUNDPEATS, "")), [EARFUN, MOONDROP]);
+        assert_eq!(candidates_in(A, &qualcomm, None, &[], modes(SOUNDPEATS, "")), [EARFUN, MOONDROP]);
         // Always: tried as developer mode says, not probed
-        assert_eq!(candidates_in(A, &qualcomm, None, modes(EARFUN, MOONDROP)), [SOUNDPEATS]);
+        assert_eq!(candidates_in(A, &qualcomm, None, &[], modes(EARFUN, MOONDROP)), [SOUNDPEATS]);
     }
 
     #[test]
