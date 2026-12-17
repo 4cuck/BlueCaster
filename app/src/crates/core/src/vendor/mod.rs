@@ -121,7 +121,7 @@ pub struct Vendor {
 /// Vendors whose other features were tried with real headphones, but not
 /// their control session ([`Vendor::control`]): it runs only while
 /// developer mode is on ([`Vendor::control_in`])
-const UNTESTED_CONTROL: &[&str] = &[HUAWEI];
+const UNTESTED_CONTROL: &[&str] = &[HUAWEI, OPPO, VIVO];
 
 pub const OPPO: &str = "oppo";
 pub const APPLE: &str = "apple";
@@ -200,7 +200,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[OPPO_EVERY_CONNECTION],
         switch: None,
-        control: None,
+        control: Some(realme::OPPO_CONTROL),
         untested: false,
     },
     // vivo, and iQOO (the same protocol)
@@ -214,7 +214,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[VIVO_EVERY_CONNECTION],
         switch: None,
-        control: None,
+        control: Some(vivo::CONTROL),
         untested: false,
     },
     // Sony: LDAC with the connection mode that favours sound quality. Their
@@ -990,19 +990,20 @@ mod tests {
     }
 
     #[test]
-    fn huaweis_control_session_only_in_developer_mode() {
-        // Its LDAC and low latency requests are for everyone
-        let huawei = vendor(HUAWEI).unwrap();
-        assert!(!huawei.untested && huawei.control.is_some());
-        assert!(huawei.control_in(false).is_none());
-        assert!(huawei.control_in(true).is_some());
+    fn control_sessions_only_in_developer_mode() {
+        // Huawei's LDAC and low latency requests, OPPO's Hi-Res and vivo's
+        // game mode are for everyone, their control sessions are not
+        for id in [HUAWEI, OPPO, VIVO] {
+            let v = vendor(id).unwrap();
+            assert!(!v.untested && v.control.is_some(), "{id}");
+        }
         for v in VENDORS.iter().filter(|v| v.control.is_some()) {
             assert!(v.control_in(true).is_some(), "{}", v.id);
             // Every control session is developer mode's so far
             assert!(v.control_in(false).is_none(), "{}", v.id);
         }
-        // A vendor tried with real headphones and without a control session
-        assert!(vendor(OPPO).unwrap().control_in(false).is_none());
+        // A vendor without one (Apple's earbuds have a channel of their own)
+        assert!(vendor(APPLE).unwrap().control_in(true).is_none());
     }
 
     #[test]

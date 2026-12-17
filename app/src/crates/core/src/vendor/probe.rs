@@ -87,13 +87,13 @@ pub const PROBES: &[Probe] = &[
     // A firmware update service beside the serial port: the earbuds seen are
     // on Bestechnic's chips
     Probe { vendor: super::ONEMORE, fits: update_service_beside },
-    // Their control service, which other makers' devices may list too: it
-    // is where this probe looks ([`OWN_SERVICES`])
-    Probe { vendor: super::SHOKZ, fits: |r| lists(r, super::shokz::SERVICE) },
     // A serial port on the channel every Baseus model seen uses, then on
     // Haylou's: their reads are their own frames, tried after all others
     Probe { vendor: super::BASEUS, fits: |r| serial_port_on(r, 1) },
     Probe { vendor: super::HAYLOU, fits: |r| serial_port_on(r, 10) },
+    // Their control service, which other makers' devices may list too: it
+    // is where this probe looks ([`OWN_SERVICES`])
+    Probe { vendor: super::SHOKZ, fits: |r| lists(r, super::shokz::SERVICE) },
     // The chip maker's own protocol, on the same signs as UGREEN's
     Probe { vendor: super::JIELI, fits: jieli },
 ];
@@ -406,14 +406,14 @@ mod tests {
     }
 
     #[test]
-    fn the_shokz_service_only_adds_shokz_last() {
+    fn the_shokz_service_only_adds_shokz() {
         use super::super::{Mode, SHOKZ, SOUNDPEATS, VENDORS};
         let probed = |ids: Vec<&'static str>, developer: bool| -> Vec<&'static str> {
             // As the stream filters them: untested makers in developer mode only
             ids.into_iter().filter(|id| developer || !super::super::vendor(id).unwrap().untested).collect()
         };
         // Devices that list it beside what they listed before: every claim
-        // and every probe as before, Shokz' after them
+        // and every probe as before and in the same order, Shokz' added
         let chip = device_id(1, 0x000A, 0xFFFF);
         let sony = SdpRecord { classes: vec![super::super::sony::SERVICE_V2.into()], ..Default::default() };
         // (records, whether Shokz' probe is added): not where a Device ID
@@ -431,9 +431,9 @@ mod tests {
             let mut after = before.clone();
             after.push(fef0());
             let (was, now) = (candidates(A, &before, None), candidates(A, &after, None));
-            assert_eq!(now[..was.len()], was[..], "{before:?}");
-            let extra: &[&str] = if added { &[SHOKZ] } else { &[] };
-            assert_eq!(now[was.len()..], *extra, "{before:?}");
+            let without = |ids: &[&'static str]| ids.iter().copied().filter(|&id| id != SHOKZ).collect::<Vec<_>>();
+            assert_eq!(without(&now), was, "{before:?}");
+            assert_eq!(now.contains(&SHOKZ), added, "{before:?}");
             // No vendor claims it by that service
             for v in VENDORS {
                 let d = bt_host::device_id(&after);
@@ -446,8 +446,8 @@ mod tests {
             }
             // Developer mode off: nothing of it is probed, as before
             assert_eq!(probed(now.clone(), false), probed(was.clone(), false));
-            // On: the same makers first
-            assert_eq!(probed(now, true)[..was.len()], was[..]);
+            // On: the other makers as before
+            assert_eq!(without(&probed(now, true)), was);
         }
         // Shokz left alone: as before exactly
         let mut after = vec![chip, serial(11, None), fef0()];
