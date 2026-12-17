@@ -48,9 +48,12 @@
 //! update and the other commands that change what the earbuds store are
 //! never sent.
 //!
-//! Panasonic's company id in a Device ID record is assumed, not seen: some
-//! models give the chip maker's id instead, and then only developer mode's
-//! "Always" uses the protocol.
+//! Panasonic's company id in a Device ID record is assumed, not seen: the
+//! models known give the chip maker's id instead. For noise control, such
+//! earbuds are probed ([`super::probe`]) when they list the control service
+//! and no other maker claims them: the model read alone, once, and only an
+//! answer with an EAH-AZ80 or EAH-AZ100 id makes them Technics earbuds. The
+//! codec switch still needs a claim.
 //!
 //! Not tried with real earbuds yet: used only in developer mode
 //! ([`super::Vendor::untested`]).
@@ -677,9 +680,12 @@ impl Buds {
 
     fn on_frame(&mut self, f: &Frame, now: Instant, out: &mut Out) {
         let Some(r) = reply(f, f.command) else { return };
-        // A read's value may follow its status in a notice
+        // A read's value may follow its status in a notice; the model read
+        // ends with its answer only
+        let ends =
+            !(r == Reply::Status && !Self::is_write(f.command)) && (self.gate != Gate::Asking || f.kind == ANSWER);
         let asked = match &self.waiting {
-            Some((c, p, _)) if *c == f.command && !(r == Reply::Status && !Self::is_write(*c)) => {
+            Some((c, p, _)) if *c == f.command && ends => {
                 let p = p.clone();
                 self.waiting = None;
                 Some(p)
@@ -687,7 +693,8 @@ impl Buds {
             _ => None,
         };
         match self.gate {
-            Gate::Asking if f.command == MODEL_READ => match r {
+            // Only an answer (5B) to the model read tells the model
+            Gate::Asking if f.command == MODEL_READ && f.kind == ANSWER => match r {
                 Reply::Status => {}
                 Reply::Value(v) => match technics_model(&v).and_then(model_of) {
                     Some(m) => {
@@ -957,6 +964,14 @@ impl Protocol for Buds {
         self.gate == Gate::Wrong
     }
 
+    /// Nothing to change: the model read is all that goes out before the
+    /// answer, and it is sent once
+    fn probe(&mut self) {}
+
+    fn identified(&self) -> bool {
+        self.model().is_some()
+    }
+
     /// The earbuds' answers and notices only, once one of them gave a
     /// Technics model id
     fn observe(&mut self, data: &[u8], from_earbuds: bool, out: &mut Out) {
@@ -967,7 +982,7 @@ impl Protocol for Buds {
         for f in self.frames.feed(data) {
             let Some(r) = reply(&f, f.command) else { continue };
             match (self.gate, f.command, &r) {
-                (Gate::Asking, MODEL_READ, Reply::Value(v)) => {
+                (Gate::Asking, MODEL_READ, Reply::Value(v)) if f.kind == ANSWER => {
                     self.gate = technics_model(v).and_then(model_of).map_or(Gate::Wrong, Gate::Known);
                 }
                 // Taken in: unknown until reported
@@ -1520,5 +1535,68 @@ mod tests {
         p.observe(&from_buds(ANSWER, MODEL_READ, &hex("00 34 12")), true, &mut out);
         p.observe(&hex("05 5B 06 00 0A 00 00 02 64 64"), true, &mut out);
         assert_eq!(out.status, ipc::BudsStatus::default());
+    }
+
+    /// A probe answered with `answer` (nothing when None): whether
+    /// identified, whether given up, and every frame sent until then
+    fn probed(answer: Option<Vec<u8>>) -> (bool, bool, Vec<Vec<u8>>) {
+        let mut p = Buds::new();
+        let mut out = Out::default();
+        p.probe();
+        p.start(&mut out);
+        let mut sent = out.take_sent();
+        match answer {
+            Some(a) => p.received(&a, &mut out),
+            None => p.timer(p.deadline().unwrap(), &mut out),
+        }
+        // Up to the point the session acts on the answer: what follows an
+        // identification is the stream's control, not the probe
+        if !p.identified() {
+            sent.extend(out.take_sent());
+            while let Some(at) = p.deadline() {
+                p.timer(at, &mut out);
+                sent.extend(out.take_sent());
+                if p.deadline() == Some(at) {
+                    break;
+                }
+            }
+        }
+        (p.identified(), p.wrong_place(), sent)
+    }
+
+    #[test]
+    fn a_probe_sends_the_model_read_once_and_takes_only_technics_ids() {
+        let read = hex("05 5A 02 00 00 00");
+        for (answer, technics) in [
+            (from_buds(ANSWER, MODEL_READ, &hex("00 70 00 03 FB 19 02")), true),
+            (from_buds(ANSWER, MODEL_READ, &hex("00 A1 00 00 FA F9 01")), true),
+            (from_buds(ANSWER, MODEL_READ, &hex("00 A3 00")), true),
+            // Another maker's earbuds on the same chip, Technics models not
+            // verified, a refusal, a status alone, too short, empty
+            (from_buds(ANSWER, MODEL_READ, &hex("00 34 12 00")), false),
+            (from_buds(ANSWER, MODEL_READ, &hex("00 80 00")), false),
+            (from_buds(ANSWER, MODEL_READ, &hex("00 40 00")), false),
+            (from_buds(ANSWER, MODEL_READ, &hex("01 70 00")), false),
+            (from_buds(ANSWER, MODEL_READ, &hex("00 70")), false),
+            (from_buds(ANSWER, MODEL_READ, &[]), false),
+        ] {
+            let (identified, given_up, sent) = probed(Some(answer.clone()));
+            assert_eq!((identified, given_up), (technics, !technics), "{answer:02X?}");
+            assert_eq!(sent, std::slice::from_ref(&read), "{answer:02X?}");
+        }
+        // No answer, or one that is no frame of this protocol, a notice or a
+        // command with the id, another command's answer: the read once, then
+        // given up
+        for answer in [
+            None,
+            Some(hex("FF 04 00 00 00 0A 03 09")),
+            Some(from_buds(NOTICE, MODEL_READ, &hex("00 A1 00"))),
+            Some(hex("05 5A 05 00 00 00 00 A1 00")),
+            Some(from_buds(ANSWER, NOISE_READ, &hex("00 01 64 64"))),
+        ] {
+            let (identified, given_up, sent) = probed(answer.clone());
+            assert!(!identified && given_up, "{answer:02X?}");
+            assert_eq!(sent, std::slice::from_ref(&read), "{answer:02X?}");
+        }
     }
 }

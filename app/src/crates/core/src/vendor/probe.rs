@@ -10,7 +10,8 @@
 //! candidate only when the device's SDP records show what its earbuds list
 //! ([`Probe::fits`]). A probe opens only a serial port record that SDP lists
 //! and that is not a firmware update service ([`serial_places`]): never a
-//! fixed channel, never an update service.
+//! fixed channel, never an update service. A maker in [`SERVICE_PROBES`]
+//! opens instead the service it names, when SDP lists it, and nothing else.
 
 use std::time::Duration;
 
@@ -75,7 +76,11 @@ pub struct Probe {
 /// takes them for a request, but nothing is known either of what other
 /// firmware does with them, so they come last, 1MORE's (the least known)
 /// after UGREEN's.
+///
+/// Technics goes first: it opens only its chip maker's control service,
+/// never a serial port, and its probe is that service's model read.
 pub const PROBES: &[Probe] = &[
+    Probe { vendor: super::TECHNICS, fits: technics_service },
     Probe { vendor: super::SOUNDPEATS, fits: any_serial_port },
     Probe { vendor: super::EARFUN, fits: any_serial_port },
     Probe { vendor: super::MOONDROP, fits: any_serial_port },
@@ -86,6 +91,10 @@ pub const PROBES: &[Probe] = &[
     // on Bestechnic's chips
     Probe { vendor: super::ONEMORE, fits: update_service_beside },
 ];
+
+/// Makers whose probe opens their own service (by its UUID in the SDP
+/// records) instead of a serial port record: (vendor id, service)
+const SERVICE_PROBES: &[(&str, &str)] = &[(super::TECHNICS, super::technics::SERVICE)];
 
 /// The probe of a maker, if it has one
 pub fn probe(vendor: &str) -> Option<&'static Probe> {
@@ -154,6 +163,25 @@ pub fn serial_places(records: &[SdpRecord]) -> Vec<Place> {
     channels.into_iter().map(Place::Channel).collect()
 }
 
+/// Where the probe of the maker `vendor` (an id) looks: its own service
+/// when it is one of [`SERVICE_PROBES`] and the records list it, otherwise
+/// [`serial_places`]
+pub fn places_for(vendor: Option<&str>, records: &[SdpRecord]) -> Vec<Place> {
+    match SERVICE_PROBES.iter().find(|&&(v, _)| Some(v) == vendor) {
+        Some(&(_, service)) => {
+            let listed =
+                records.iter().any(|r| !is_update(r) && r.classes.iter().any(|c| c.eq_ignore_ascii_case(service)));
+            if listed { vec![Place::Service(service)] } else { Vec::new() }
+        }
+        None => serial_places(records),
+    }
+}
+
+/// The records list Technics' chip maker's control service
+fn technics_service(records: &[SdpRecord]) -> bool {
+    !places_for(Some(super::TECHNICS), records).is_empty()
+}
+
 fn any_serial_port(records: &[SdpRecord]) -> bool {
     !serial_places(records).is_empty()
 }
@@ -177,12 +205,14 @@ fn update_service_beside(records: &[SdpRecord]) -> bool {
 const RECORDS_RETRY: [Duration; 4] =
     [Duration::from_millis(250), Duration::from_millis(500), Duration::from_secs(1), Duration::from_secs(2)];
 
-/// [`serial_places`] of the device (none when its records are not known)
-pub fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+/// [`places_for`] the maker named `name` ([`super::Vendor::name`]) on the
+/// device (none when its records are not known)
+pub fn places(host: &BtHost, addr: [u8; 6], name: &str) -> Vec<Place> {
+    let vendor = super::VENDORS.iter().find(|v| v.name == name).map(|v| v.id);
     let mut pauses = RECORDS_RETRY.iter();
     loop {
         match host.device_services(addr) {
-            Ok(records) => return serial_places(&records),
+            Ok(records) => return places_for(vendor, &records),
             Err(bt_host::ServicesError::Busy) => match pauses.next() {
                 Some(&pause) => std::thread::sleep(pause),
                 None => return Vec::new(),
@@ -318,6 +348,72 @@ mod tests {
         for p in PROBES {
             let v = super::super::vendor(p.vendor).unwrap();
             assert!(v.control.is_some() && v.untested && v.services.is_empty(), "{}", p.vendor);
+        }
+    }
+
+    /// The record of Technics' chip maker's control service
+    fn airoha(channel: u8) -> SdpRecord {
+        SdpRecord {
+            classes: vec![super::super::technics::SERVICE.to_uppercase()],
+            rfcomm_channel: Some(channel),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn technics_is_probed_on_its_chip_makers_service_only() {
+        use super::super::{EARFUN, MOONDROP, SOUNDPEATS, TECHNICS};
+        let chip = device_id(1, 0x0094, 0x0004);
+        // The service with the chip maker's Device ID, or none: Technics
+        assert_eq!(candidates(A, &[chip.clone(), airoha(21)], None), [TECHNICS]);
+        assert_eq!(candidates(A, &[airoha(21)], None), [TECHNICS]);
+        // Beside a serial port: Technics first, the others in today's order
+        assert_eq!(
+            candidates(A, &[chip.clone(), serial(2, None), airoha(21)], None),
+            [TECHNICS, SOUNDPEATS, EARFUN, MOONDROP]
+        );
+        // Without the service: never Technics
+        assert!(!candidates(A, &[chip.clone(), serial(2, None)], None).contains(&TECHNICS));
+        // The service as a firmware update record: not opened
+        let mut update = airoha(21);
+        update.name = Some("OTA".into());
+        assert!(candidates(A, &[chip.clone(), update], None).is_empty());
+    }
+
+    #[test]
+    fn technics_is_not_probed_when_a_maker_claims_the_earbuds() {
+        use super::super::{Mode, TECHNICS};
+        let airoha_records = |id: SdpRecord| vec![id, airoha(21), serial(2, None)];
+        // Panasonic's company id: claimed by Technics itself, not probed
+        assert!(candidates(A, &airoha_records(device_id(1, 0x003A, 1)), None).is_empty());
+        // Another brand's id, another maker's own service, an earlier
+        // connection's Device ID
+        assert!(candidates(A, &airoha_records(device_id(1, 0x0ECB, 1)), None).is_empty());
+        let sony = SdpRecord { classes: vec![super::super::sony::SERVICE_V2.into()], ..Default::default() };
+        assert!(candidates(A, &[device_id(1, 0x0094, 4), sony, airoha(21)], None).is_empty());
+        assert!(candidates(A, &[airoha(21)], Some(super::super::HUAWEI)).is_empty());
+        // Developer mode's Never or Always: not probed
+        for mode in [Mode::Never, Mode::Always] {
+            let m = move |id: &str| if id == TECHNICS { mode } else { Mode::Auto };
+            assert!(candidates_in(A, &[airoha(21)], None, m).is_empty(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_service_probe_opens_its_service_and_nothing_else() {
+        use super::super::{SOUNDPEATS, TECHNICS};
+        let records = [serial(2, None), airoha(21), ota(13)];
+        // Technics: the service, by its UUID, never a serial port
+        let places = places_for(Some(TECHNICS), &records);
+        assert!(matches!(places[..], [Place::Service(s)] if s == super::super::technics::SERVICE));
+        assert!(places_for(Some(TECHNICS), &[serial(2, None)]).is_empty());
+        // Serial port makers: their serial ports, never the service
+        assert!(matches!(places_for(Some(SOUNDPEATS), &records)[..], [Place::Channel(2)]));
+        assert!(matches!(places_for(None, &records)[..], [Place::Channel(2)]));
+        // The probe of every maker that names a service is its own
+        for &(vendor, service) in SERVICE_PROBES {
+            assert!(probe(vendor).is_some(), "{vendor}");
+            assert!(service.chars().all(|c| !c.is_ascii_uppercase()), "{vendor}");
         }
     }
 }
