@@ -283,8 +283,9 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     // 13D3:3550 and 13D3:3560 (also in its MT7921 driver 1.3.12).
     // 0489:E116, 13D3:3613 and 13D3:3631: in MediaTek's MT79xx drivers
     // 1.1146.0.576 to 1.1147.0.629 (mtkbt_v2.dat), missing before.
-    // 0489:E193 and 0E8D:E028: in 26.40.3.71, under the same install
-    // sections as MT7925 IDs. 13D3:3598 and 35F5:7922: in 25.40.2.227 to
+    // 0489:E193: in 26.40.3.71, under the same install section as MT7925
+    // IDs. 0E8D:E028 there has a section of its own and nothing says which
+    // chip it is, so it is left out. 13D3:3598 and 35F5:7922: in 25.40.2.227 to
     // 26.40.2.229 (mtkbt.dat), which ship MT7902 / MT7922 / MT7961 firmware
     // only. 26.40.3.71 also lists 0E8D:7928 and 0E8D:7935, left out: it
     // ships firmware for a new chip (MT7935) whose start the loader does not
@@ -365,7 +366,6 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::MediaTek, 0x0E8D, 0xD616),
     (ChipVendor::MediaTek, 0x0E8D, 0xE020),
     (ChipVendor::MediaTek, 0x0E8D, 0xE025),
-    (ChipVendor::MediaTek, 0x0E8D, 0xE028),
     (ChipVendor::MediaTek, 0x0E8D, 0xE02D),
     (ChipVendor::MediaTek, 0x0E8D, 0xE0CD),
     (ChipVendor::MediaTek, 0x0E8D, 0xE0D7),
@@ -433,9 +433,9 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     // the ROM version itself and refuses another chip before sending
     // anything. None has been tried yet.
     // 0CF3:535B, 0CF3:E007, 0CF3:E009 and 0CF3:E010 (QCA6174A, QCA61x4A,
-    // QCA9377): in the ROME drivers 10.0.0.1016 to 10.0.0.1238 (atheros_bth.inf),
-    // gone from 10.0.0.1272. 0489:E0DE: in the WCN6855 drivers 1.0.0.1076 to
-    // 1.0.0.1205.
+    // QCA9377): in other packages of the ROME driver (atheros_bth.inf), some
+    // of 10.0.0.1272 too, but not in the one above. 0489:E0DE: in
+    // other WCN6855 packages (BtFilter.inf), 1.0.0.1076 among them.
     (ChipVendor::Qualcomm, 0x045E, 0x00EB),
     (ChipVendor::Qualcomm, 0x045E, 0x0C9E),
     (ChipVendor::Qualcomm, 0x0489, 0xE092),

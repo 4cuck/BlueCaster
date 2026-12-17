@@ -350,20 +350,20 @@ fn rom_dongles_and_wifi_loaded_combos() {
 
 #[test]
 fn ids_from_newer_driver_packages() {
-    // MediaTek: 26.40.3.71 (0489:E193, 0E8D:E028) and 25.40.2.227 to
+    // MediaTek: 26.40.3.71 (0489:E193) and 25.40.2.227 to
     // 26.40.2.229 (13D3:3598, 35F5:7922, a VID of its own)
-    for (vid, pid) in [(0x0489, 0xE193), (0x0E8D, 0xE028), (0x13D3, 0x3598), (0x35F5, 0x7922)] {
+    for (vid, pid) in [(0x0489, 0xE193), (0x13D3, 0x3598), (0x35F5, 0x7922)] {
         assert_eq!(vendor_for_usb(vid, pid, None), ChipVendor::MediaTek);
         assert!(chip_supported(ChipVendor::MediaTek, vid, pid));
         assert!(is_bluetooth_vendor_vid(vid, pid));
     }
     assert!(mediatek_usb_ids().any(|id| id == (0x35F5, 0x7922)));
-    // The MT7935 IDs of 26.40.3.71 have no loader
-    for pid in [0x7928, 0x7935] {
+    // The MT7935 IDs of 26.40.3.71 have no loader; the chip of E028 is unknown
+    for pid in [0x7928, 0x7935, 0xE028] {
         assert_eq!(vendor_for_usb(0x0E8D, pid, None), ChipVendor::MediaTek);
         assert_eq!(chip_support_tag(ChipVendor::MediaTek, 0x0E8D, pid), Some("unsupported"));
     }
-    // Qualcomm ROME (10.0.0.1016 to 10.0.0.1238) and WCN6855 (1.0.0.1076)
+    // Qualcomm ROME (atheros_bth.inf) and WCN6855 (BtFilter.inf)
     for (vid, pid) in [(0x0CF3, 0x535B), (0x0CF3, 0xE007), (0x0CF3, 0xE009), (0x0CF3, 0xE010), (0x0489, 0xE0DE)] {
         assert_eq!(vendor_for_usb(vid, pid, None), ChipVendor::Qualcomm);
         assert!(chip_supported(ChipVendor::Qualcomm, vid, pid));
