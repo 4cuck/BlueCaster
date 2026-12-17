@@ -788,16 +788,19 @@ class OppoEarbuds:
     issue #237's earbuds). drop: the earbuds end the link at the write.
     product: what they report. no_change: the write is taken, and the limit
     stays. spatial: spatial audio is on. no_write: the capabilities list
-    no feature write."""
+    no feature write. control: the capabilities list the battery, noise
+    control and equalizer reads too, answered (noise off, preset 0)."""
 
     PRODUCT = 0x068C10
     # Writing features and reading the codec, and with codec_write the codec
     CAPABILITIES = 1 << 7 | 1 << 17
 
-    def __init__(self, device, hi_res, drop, product, no_change, spatial, codec_write, no_write):
+    def __init__(self, device, hi_res, drop, product, no_change, spatial, codec_write, no_write, control=False):
         self.hi_res, self.drop, self.no_change = int(hi_res), drop, no_change
         self.spatial, self.product = int(spatial), product or self.PRODUCT
         self.capabilities = self.CAPABILITIES | (1 << 37 if codec_write else 0)
+        if control:
+            self.capabilities |= 1 << 1 | 1 << 8 | 1 << 10
         if no_write:
             self.capabilities &= ~(1 << 7)
         self.unlimited = False
@@ -827,6 +830,12 @@ class OppoEarbuds:
             reply(bytes([0, 3, 0x11, 1, 0x18, self.hi_res, 0x1B, self.spatial]))
         elif command == 0x0114:
             reply(bytes([0, 8]))
+        elif command == 0x0106 and self.capabilities & 1 << 1:
+            reply(bytes([0, 2, 1, 0x50, 2, 0x52]))
+        elif command == 0x010C and self.capabilities & 1 << 8:
+            reply(bytes([0, 1, 1, 0x08, 0x00]))
+        elif command == 0x010F and self.capabilities & 1 << 10:
+            reply(bytes([0, 0]))
         elif command in (0x0403, 0x041A):
             on = command == 0x041A or payload[1] == 1
             self.hi_res = int(on)
@@ -846,10 +855,13 @@ class VivoEarbuds:
     """The control service of vivo TWS earbuds: game mode as given. They ask
     for the time after the handshake, as real ones do. drop: the earbuds end
     the link at a write. on_game: called with each game mode written.
-    game_lost: game mode goes off when the classic link ends (issue #947)."""
+    game_lost: game mode goes off when the classic link ends (issue #947).
+    They report a TWS 4's model, its noise payload (noise cancellation), the
+    batteries and a preset when asked."""
 
     def __init__(self, device, game, drop, on_game=None, game_lost=False):
         self.game, self.drop, self.on_game, self.game_lost = int(game), drop, on_game, game_lost
+        self.noise = 0
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -888,6 +900,14 @@ class VivoEarbuds:
                 dlc.write(vivo_packet(3, 0x001B, 0x8509, b''))
             elif command == 0x0251:
                 dlc.write(vivo_packet(3, 0x001B, 0x8251, bytes([0, self.game])))
+            elif command == 0x021B:
+                dlc.write(vivo_packet(3, 0x001B, 0x821B, b'\0\x08DPD2327A\x07QCC3081'))
+            elif command == 0x0230:
+                dlc.write(vivo_packet(3, 0x001B, 0x8230, bytes([0, self.noise, 3, 1])))
+            elif command == 0x0207:
+                dlc.write(vivo_packet(3, 0x001B, 0x8207, bytes([0, 0x53, 0x52, 0x5F, 0])))
+            elif command == 0x0218:
+                dlc.write(vivo_packet(3, 0x001B, 0x8218, bytes([0, 2])))
             elif command == 0x0151:
                 self.game = payload[0]
                 if self.on_game:
@@ -1749,7 +1769,7 @@ async def main(args):
     oppo = None
     if args.oppo:
         oppo = OppoEarbuds(device, args.oppo == 'on', args.oppo_drop, args.oppo_product, args.oppo_no_change,
-                           args.oppo_spatial, args.oppo_codec_write, args.oppo_no_write)
+                           args.oppo_spatial, args.oppo_codec_write, args.oppo_no_write, args.oppo_control)
     if args.vivo:
         on_game = None
         if args.vivo_le_audio_adv:
@@ -2440,6 +2460,8 @@ if __name__ == '__main__':
     parser.add_argument('--oppo-spatial', action='store_true', help='report spatial audio on')
     parser.add_argument('--oppo-codec-write', action='store_true', help='advertise the codec write')
     parser.add_argument('--oppo-no-write', action='store_true', help='advertise no feature write')
+    parser.add_argument('--oppo-control', action='store_true',
+                        help='advertise and answer the battery, noise control and equalizer reads')
     parser.add_argument('--vivo', choices=['off', 'on'],
                         help='serve the control channel of vivo TWS earbuds, game mode as given')
     parser.add_argument('--vivo-drop', action='store_true', help='end the link at a game mode write')

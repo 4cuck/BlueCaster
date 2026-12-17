@@ -521,7 +521,12 @@ NEGOTIATION = {
     # issue #663), or ending the link for it
     'oppo-hi-res': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'], 'lhdcv5', OPPO_TWICE),
     'oppo-hi-res-on': ('lhdcv5', OPPO_SINK + ['--oppo', 'on'], 'lhdcv5', OPPO_TWICE),
-    'oppo-codec-write': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-codec-write'], 'lhdcv5', OPPO_TWICE),
+    # The codec write only on the model whose app sends it (Enco X2); other
+    # earbuds that list it get the feature write alone
+    'oppo-codec-write': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-codec-write', '--oppo-product', '063C10'],
+                         'lhdcv5', OPPO_TWICE),
+    'oppo-codec-write-not-picker': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-codec-write'], 'lhdcv5',
+                                    OPPO_TWICE),
     'oppo-drop': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-drop'], 'lhdcv5', OPPO_NAME),
     # Asked once: three streams, one read of the earbuds
     'oppo-once': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'], 'lhdcv5', OPPO_NAME + ['--sessions', '3']),
@@ -536,6 +541,9 @@ NEGOTIATION = {
     'oppo-no-write': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-no-write'], 'lhdcv5', OPPO_NAME),
     'oppo-spatial': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-spatial'], 'lhdcv5', OPPO_NAME),
     'oppo-other-vendor': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'] + OTHER_VENDOR, 'lhdcv5', OPPO_NAME),
+    # OPPO's noise control, batteries and presets while the stream runs
+    # (developer mode only for now): read after Hi-Res, nothing written
+    'oppo-control': ('lhdcv5', OPPO_SINK + ['--oppo', 'on', '--oppo-control'], 'lhdcv5', OPPO_TWICE),
     # Auto picks LHDC V5: asked the same way
     'oppo-auto': ('auto', OPPO_SINK + ['--oppo', 'off'], 'lhdcv5', OPPO_NAME),
     # vivo earbuds that advertise no LE Audio (issue #814): game mode turned
@@ -544,6 +552,10 @@ NEGOTIATION = {
     # stream unchanged, also when they end the link at the write
     'vivo-game-mode': ('sbc', VIVO_SINK + ['--vivo', 'off'], 'sbc', VIVO_NAME + ['--sessions', '2']),
     'vivo-game-mode-on': ('sbc', VIVO_SINK + ['--vivo', 'on'], 'sbc', VIVO_NAME),
+    # Their noise control, batteries and presets while the stream runs
+    # (developer mode only for now): read on the channel game mode used
+    # before, nothing written, game mode as above
+    'vivo-control': ('sbc', VIVO_SINK + ['--vivo', 'off'], 'sbc', VIVO_NAME),
     'vivo-drop': ('sbc', VIVO_SINK + ['--vivo', 'off', '--vivo-drop'], 'sbc', VIVO_NAME),
     # The TWS 5 Pro's Device ID names their chip's maker (Bestechnic):
     # vivo's own service tells them
@@ -766,6 +778,8 @@ DEV_SETTINGS = {
     'oppo-always': {'debug_mode': True, 'dev_vendors': {'oppo': {'mode': 'always'}}},
     'oppo-never': {'debug_mode': True, 'dev_vendors': {'oppo': {'mode': 'never'}}},
     'oppo-every-connection': {'debug_mode': True, 'dev_vendors': {'oppo': {'options': ['every_connection']}}},
+    'oppo-control': {'debug_mode': True},
+    'vivo-control': {'debug_mode': True},
     'huawei-low-latency': {'debug_mode': True},
     'huawei-low-latency-kept': {'debug_mode': True},
     'ctkd': CTKD_ON,
@@ -864,6 +878,8 @@ LOG_CHECKS = {
     'oppo-hi-res-on': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2)],
     'oppo-codec-write': [('sink.log', HI_RES_CODEC, 1), ('sink.log', HI_RES_ON, 1),
                          ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2)],
+    'oppo-codec-write-not-picker': [('sink.log', 'OPPO control: 041A', False), ('sink.log', HI_RES_ON, 1),
+                                    ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2)],
     'oppo-drop': [('sink.log', HI_RES_ON, True), ('bluecaster.log', ENCODED_1000, True), ('bluecaster.log', ENCODED_400, False)],
     'oppo-once': [('sink.log', 'OPPO control: 0100', 1), ('bluecaster.log', ENCODED_1000, 3)],
     'oppo-no-change': [('sink.log', HI_RES_ON, 1), ('sink.log', HI_RES_OFF, 1), ('bluecaster.log', ENCODED_400, 2),
@@ -875,10 +891,24 @@ LOG_CHECKS = {
     'oppo-no-write': [('sink.log', 'OPPO control: 0403', False), ('bluecaster.log', ENCODED_400, True)],
     'oppo-spatial': [('sink.log', 'OPPO control: 0403', False), ('bluecaster.log', ENCODED_400, True)],
     'oppo-other-vendor': [('sink.log', 'OPPO control', False), ('bluecaster.log', ENCODED_400, True)],
+    'oppo-control': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, 2),
+                     ('sink.log', 'OPPO control: 010C 0101', True), ('sink.log', 'OPPO control: 0106', True),
+                     ('sink.log', 'OPPO control: 010F', True), ('sink.log', 'OPPO control: 010D 0111', True),
+                     ('sink.log', 'OPPO control: 0404', False), ('sink.log', 'OPPO control: 0406', False),
+                     ('sink.log', 'OPPO control: 0403 11', False),
+                     ('bluecaster.log', "OPPO: product 068C10 (OPPO's or OnePlus')", True),
+                     ('bluecaster.log', 'OPPO: noise mode Off', True), ('bluecaster.log', 'OPPO: equalizer preset Some(0)', True)],
     'oppo-auto': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, 1), ('bluecaster.log', ENCODED_400, False)],
     'vivo-game-mode': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('sink.log', 'vivo control: 000A/0300', 2),
                        ('bluecaster.log', 'vivo: game mode is 0', 1)],
     'vivo-game-mode-on': [('sink.log', 'vivo control: 001B/0151', False), ('bluecaster.log', 'vivo: game mode is 1', 1)],
+    'vivo-control': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('bluecaster.log', 'vivo: game mode is 0', 1),
+                     ('sink.log', 'vivo control: 001B/021B', True), ('sink.log', 'vivo control: 001B/0230', True),
+                     ('sink.log', 'vivo control: 001B/0207', True), ('sink.log', 'vivo control: 001B/0218', True),
+                     ('sink.log', 'vivo control: 001B/0130', False), ('sink.log', 'vivo control: 001B/0118', False),
+                     ('bluecaster.log', 'vivo: model DPD2327A, noise control', True),
+                     ('bluecaster.log', 'vivo: noise mode Some(NoiseCancellation)', True),
+                     ('bluecaster.log', 'vivo: equalizer preset Some(2)', True)],
     'vivo-drop': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('bluecaster.log', 'vivo: connecting again', 2)],
     'vivo-chip-device-id': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1),
                             ('bluecaster.log', "vivo: Device ID 1:02B0:0000 (another maker's, their own service listed)", 1)],

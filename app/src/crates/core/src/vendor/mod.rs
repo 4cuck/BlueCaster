@@ -112,6 +112,10 @@ pub struct Vendor {
     pub untested: bool,
 }
 
+/// Vendors whose other features were tried with real headphones but whose
+/// [`Vendor::control`] was not: that is used only while developer mode is on
+const CONTROL_UNTESTED: &[&str] = &[OPPO, VIVO];
+
 pub const OPPO: &str = "oppo";
 pub const APPLE: &str = "apple";
 pub const HUAWEI: &str = "huawei";
@@ -183,7 +187,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[OPPO_EVERY_CONNECTION],
         switch: None,
-        control: None,
+        control: Some(realme::OPPO_CONTROL),
         untested: false,
     },
     // vivo, and iQOO (the same protocol)
@@ -197,7 +201,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: true,
         options: &[VIVO_EVERY_CONNECTION],
         switch: None,
-        control: None,
+        control: Some(vivo::CONTROL),
         untested: false,
     },
     // Sony: LDAC with the connection mode that favours sound quality. Their
@@ -610,6 +614,12 @@ pub fn vendor(id: &str) -> Option<&'static Vendor> {
 }
 
 impl Vendor {
+    /// Whether its [`Vendor::control`] is used only while developer mode is
+    /// on: its protocol, or that control, was not tried with real headphones
+    pub fn control_untested(&self) -> bool {
+        self.untested || CONTROL_UNTESTED.contains(&self.id)
+    }
+
     /// Whether a Device ID is one of this vendor's
     pub fn made(&self, d: DeviceId) -> bool {
         self.ids.contains(&(d.source, d.vendor))
@@ -797,6 +807,20 @@ mod tests {
         set_overrides(Overrides::new());
         assert_eq!(mode(OPPO), Mode::Auto);
         assert!(!option(OPPO, OPPO_EVERY_CONNECTION));
+    }
+
+    #[test]
+    fn a_control_not_tried_with_real_headphones_is_for_developer_mode() {
+        // OPPO's Hi-Res and vivo's game mode were tried: for everyone; their
+        // noise control was not
+        for id in [OPPO, VIVO] {
+            let v = vendor(id).unwrap();
+            assert!(v.control.is_some() && !v.untested && v.control_untested(), "{id}");
+        }
+        // A vendor untested as a whole: its control too
+        assert!(vendor(SONY).unwrap().control_untested());
+        assert!(!vendor(APPLE).unwrap().control_untested());
+        assert!(!vendor(HUAWEI).unwrap().control_untested());
     }
 
     #[test]

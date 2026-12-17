@@ -1730,7 +1730,7 @@ fn probe_makers(
     let found_before = inner.kept_probed(&bt_host::addr_str(&req.device));
     let mut added = 0;
     for id in vendor::probe::candidates(req.device, records, kept) {
-        let Some(v) = vendor::vendor(id).filter(|v| inner.developer() || !v.untested) else { continue };
+        let Some(v) = vendor::vendor(id).filter(|v| inner.developer() || !v.control_untested()) else { continue };
         let Some(control) = v.control.as_ref() else { continue };
         let pick = if found_before.as_deref() == Some(id) {
             tracing::info!("{}: an earlier connection's probe found the earbuds theirs", v.name);
@@ -3148,7 +3148,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     } else {
         let mut list = Vec::new();
         let mut asked = 0;
-        for v in vendor::VENDORS.iter().filter(|v| inner.developer() || !v.untested) {
+        for v in vendor::VENDORS.iter().filter(|v| inner.developer() || !v.control_untested()) {
             let Some(control) = v.control.as_ref() else { continue };
             let theirs = match vendors_checked.iter().find(|(id, _)| *id == v.id) {
                 // Told already (its codec switch): not asked, nor logged, again
