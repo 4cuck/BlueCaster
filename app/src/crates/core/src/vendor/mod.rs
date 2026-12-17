@@ -362,8 +362,8 @@ pub const VENDORS: &[Vendor] = &[
         control: Some(bose::CONTROL),
         untested: true,
     },
-    // Sennheiser: noise control and the battery, over their own control
-    // service. Their Device ID record may name the chip's maker instead; the
+    // Sennheiser: noise control, the battery, the equalizer and multipoint,
+    // over their own control service. Their Device ID record may name the chip's maker instead; the
     // protocol takes only frames under Sennheiser's own vendor id.
     Vendor {
         id: SENNHEISER,
@@ -474,8 +474,8 @@ pub const VENDORS: &[Vendor] = &[
         control: Some(tozo::CONTROL),
         untested: true,
     },
-    // Jabra (GN): noise cancelling of the Evolve2 55 over the common serial
-    // port service; the headset must answer in Jabra's format
+    // Jabra (GN): noise control, the equalizer and the battery over the
+    // common serial port service; the headset must answer in Jabra's format
     Vendor {
         id: JABRA,
         name: "Jabra",
