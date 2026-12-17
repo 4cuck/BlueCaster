@@ -50,10 +50,6 @@ const LHDC_HI_RES: [u8; 3] = [8, 1, 0];
 const CAN_WRITE_FEATURES: usize = 7;
 const CAN_READ_CODEC: usize = 17;
 const CAN_WRITE_CODEC: usize = 37;
-/// The models whose app offers the codec write: OPPO Enco X2, the one of
-/// them that lists LHDC (the Enco Air3 Pro's and Free3's list LDAC). Other
-/// models list the write too (OnePlus Buds 4), and their app never sends it.
-const CODEC_PICKERS: [u32; 1] = [0x063C10];
 
 /// From opening the channel to the first read
 const OPEN_SETTLE: Duration = Duration::from_millis(300);
@@ -184,7 +180,6 @@ pub(super) fn feature(features: &[u8], id: u8) -> Option<u8> {
 /// The earbuds as they report themselves
 struct State {
     capabilities: Vec<u8>,
-    product: u32,
     hi_res: Option<u8>,
     spatial_audio: Option<u8>,
 }
@@ -263,7 +258,6 @@ impl<'a> Link<'a> {
             hi_res: feature(&features, HI_RES),
             spatial_audio: feature(&features, SPATIAL_AUDIO),
             capabilities,
-            product,
         })
     }
 
@@ -304,11 +298,10 @@ pub fn ask_for_hi_res(host: &BtHost, addr: [u8; 6]) -> Option<(u8, Taken)> {
         tracing::info!("OPPO: spatial audio is on, Hi-Res stays as it is");
         return None;
     }
-    // The codec write first, on the one model whose app sends it with LHDC
-    // ([`codec_write`]). The feature write follows in any case: OnePlus Buds
-    // 4 list the codec write too, yet take Hi-Res only from the feature
-    // write, as their own app sends it (#663).
-    let codec = if codec_write(&state.capabilities, state.product) {
+    // The codec write first, as for the earbuds of issue #237. The feature
+    // write follows in any case: OnePlus Buds 4 list the codec write too, yet
+    // take Hi-Res only from the feature write, as their own app sends it (#663).
+    let codec = if capability(&state.capabilities, CAN_WRITE_CODEC) {
         let taken = link.write(CODEC_WRITE, &LHDC_HI_RES);
         if taken == Some(Taken::LinkClosed) {
             return Some((before, Taken::LinkClosed));
@@ -320,11 +313,6 @@ pub fn ask_for_hi_res(host: &BtHost, addr: [u8; 6]) -> Option<(u8, Taken)> {
     };
     let feature = link.write(FEATURE_WRITE, &[HI_RES, 1]);
     either(codec, feature).map(|t| (before, t))
-}
-
-/// Whether the codec write goes out: listed, on a model whose app sends it
-fn codec_write(capabilities: &[u8], product: u32) -> bool {
-    capability(capabilities, CAN_WRITE_CODEC) && CODEC_PICKERS.contains(&product)
 }
 
 /// How the earbuds took two writes: taken when either was, a closed link wins
@@ -420,21 +408,6 @@ mod tests {
         assert_eq!(either(Some(Taken::Kept), None), Some(Taken::Kept));
         assert_eq!(either(None, Some(Taken::Kept)), Some(Taken::Kept));
         assert_eq!(either(Some(Taken::Kept), Some(Taken::LinkClosed)), Some(Taken::LinkClosed));
-    }
-
-    #[test]
-    fn the_codec_write_only_where_the_app_sends_it() {
-        // Bit 37 listed
-        let caps = [0, 0, 0, 0, 0, 0x20];
-        assert!(capability(&caps, CAN_WRITE_CODEC));
-        assert!(codec_write(&caps, 0x063C10), "Enco X2");
-        // OnePlus Buds 4, Enco Air3 Pro and Free3 (their list has LDAC, not
-        // LHDC), Enco Free4, a product not known
-        for product in [0x065414, 0x065C10, 0x066010, 0x068C10, 0x123456] {
-            assert!(!codec_write(&caps, product), "{product:06X}");
-        }
-        // Not listed: never
-        assert!(!codec_write(&[0, 0, 0, 0, 0, 0], 0x063C10));
     }
 
     #[test]

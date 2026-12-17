@@ -521,12 +521,7 @@ NEGOTIATION = {
     # issue #663), or ending the link for it
     'oppo-hi-res': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'], 'lhdcv5', OPPO_TWICE),
     'oppo-hi-res-on': ('lhdcv5', OPPO_SINK + ['--oppo', 'on'], 'lhdcv5', OPPO_TWICE),
-    # The codec write only on the model whose app sends it (Enco X2); other
-    # earbuds that list it get the feature write alone
-    'oppo-codec-write': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-codec-write', '--oppo-product', '063C10'],
-                         'lhdcv5', OPPO_TWICE),
-    'oppo-codec-write-not-picker': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-codec-write'], 'lhdcv5',
-                                    OPPO_TWICE),
+    'oppo-codec-write': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-codec-write'], 'lhdcv5', OPPO_TWICE),
     'oppo-drop': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-drop'], 'lhdcv5', OPPO_NAME),
     # Asked once: three streams, one read of the earbuds
     'oppo-once': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'], 'lhdcv5', OPPO_NAME + ['--sessions', '3']),
@@ -878,8 +873,6 @@ LOG_CHECKS = {
     'oppo-hi-res-on': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2)],
     'oppo-codec-write': [('sink.log', HI_RES_CODEC, 1), ('sink.log', HI_RES_ON, 1),
                          ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2)],
-    'oppo-codec-write-not-picker': [('sink.log', 'OPPO control: 041A', False), ('sink.log', HI_RES_ON, 1),
-                                    ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2)],
     'oppo-drop': [('sink.log', HI_RES_ON, True), ('bluecaster.log', ENCODED_1000, True), ('bluecaster.log', ENCODED_400, False)],
     'oppo-once': [('sink.log', 'OPPO control: 0100', 1), ('bluecaster.log', ENCODED_1000, 3)],
     'oppo-no-change': [('sink.log', HI_RES_ON, 1), ('sink.log', HI_RES_OFF, 1), ('bluecaster.log', ENCODED_400, 2),
