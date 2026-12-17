@@ -2027,6 +2027,12 @@ impl Inner {
                         }
                         None => tracing::info!("services: no Device ID record"),
                     }
+                    // Earbuds whose record names their chip's maker, or none,
+                    // tell their maker by its own service
+                    let makers = crate::vendor::makers_by_service(&records);
+                    if !makers.is_empty() {
+                        tracing::info!("services: a service of {}", makers.join(" or "));
+                    }
                     let _ = tx.send(Some(records));
                 }
                 Err(e) => {

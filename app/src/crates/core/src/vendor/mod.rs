@@ -590,19 +590,97 @@ pub fn app_hint_for(records: &[bt_host::SdpRecord], codec: CodecKind) -> Option<
         .find(|&app| APP_HINTS.iter().any(|h| h.app == app && h.codecs.contains(&codec)))
 }
 
+/// Services that tell a maker and that no vendor here lists as its own
+/// ([`Vendor::services`], [`HINT_SERVICES`]): only for the log
+/// ([`makers_by_service`]). 16-bit ones are the maker's member service
+/// (Bluetooth SIG).
+const MAKER_SERVICES: &[(&str, &str)] = &[
+    // Huawei's member service, on FreeBuds Pro 4
+    ("0000fd9a-0000-1000-8000-00805f9b34fb", "Huawei"),
+    // Bose's, on QC Earbuds II and QC Ultra Earbuds
+    ("346d5c4b-00c2-4e4c-a679-fd02f02aa148", "Bose"),
+    ("77265d41-a3ee-4391-8cb3-9c63521da246", "Bose"),
+    ("88b0ee3c-3c66-492c-bd06-835676f316fe", "Bose"),
+];
+
+/// The makers whose own services the SDP records list, for the log: by
+/// [`Vendor::services`], [`HINT_SERVICES`] and [`MAKER_SERVICES`]. More than
+/// one when makers share one (OPPO's service is realme's too).
+pub fn makers_by_service(records: &[bt_host::SdpRecord]) -> Vec<&'static str> {
+    let listed = |service: &str| records.iter().flat_map(|r| &r.classes).any(|c| service_matches(service, c));
+    let mut makers: Vec<&'static str> = Vec::new();
+    let by_vendor = VENDORS.iter().filter(|v| v.services.iter().any(|s| listed(s))).map(|v| v.name);
+    let by_hint = HINT_SERVICES.iter().chain(MAKER_SERVICES).filter(|(s, _)| listed(s)).map(|&(_, m)| m);
+    for m in by_vendor.chain(by_hint) {
+        if !makers.contains(&m) {
+            makers.push(m);
+        }
+    }
+    makers
+}
+
 /// A Device ID as a line of the log and of Diagnostics: "Sony (0x012D),
-/// product 0x0CD3" for a Bluetooth company id, "USB 0x054C, product 0x0CD3"
-/// for a USB vendor id
+/// product 0x0CD3" for a Bluetooth company id, "Sony (USB 0x054C), product
+/// 0x0CD3" for a USB vendor id. A chip maker's id ([`probe::CHIP_MAKERS`])
+/// says so: it tells nothing of the brand.
 pub fn device_id_text(d: DeviceId) -> String {
     let maker = match d.source {
         ID_SOURCE_BLUETOOTH => match bt_host::chips::company_name(d.vendor) {
             Some(name) => format!("{name} (0x{:04X})", d.vendor),
             None => format!("company 0x{:04X}", d.vendor),
         },
-        ID_SOURCE_USB => format!("USB 0x{:04X}", d.vendor),
+        ID_SOURCE_USB => match usb_vendor_name(d.vendor) {
+            Some(name) => format!("{name} (USB 0x{:04X})", d.vendor),
+            None => format!("USB 0x{:04X}", d.vendor),
+        },
         other => format!("source {other}, 0x{:04X}", d.vendor),
     };
-    format!("{maker}, product 0x{:04X}", d.product)
+    let chip = if probe::CHIP_MAKERS.contains(&(d.source, d.vendor)) { ", chip maker" } else { "" };
+    format!("{maker}, product 0x{:04X}{chip}", d.product)
+}
+
+/// Makers of headphones and headsets by the USB vendor id some give in their
+/// Device ID record (usb.ids), and the chip makers among those ids
+pub fn usb_vendor_name(vid: u16) -> Option<&'static str> {
+    Some(match vid {
+        0x03F0 => "HP",
+        0x041E => "Creative",
+        0x045E => "Microsoft",
+        0x046D => "Logitech",
+        0x0471 => "Philips",
+        0x047F => "Plantronics",
+        0x0499 => "Yamaha",
+        0x04DA => "Panasonic",
+        0x04E8 => "Samsung",
+        0x054C => "Sony",
+        0x05A6 => "Cisco",
+        0x05A7 => "Bose",
+        0x05AC => "Apple",
+        0x05FC => "Harman",
+        0x0909 => "Audio-Technica",
+        0x0A12 => "Qualcomm (CSR)",
+        0x0B0E => "GN Netcom (Jabra)",
+        0x0CD4 => "Bang & Olufsen",
+        0x1038 => "SteelSeries",
+        0x10F5 => "Turtle Beach",
+        0x12D1 => "Huawei",
+        0x1377 => "Sennheiser",
+        0x1395 => "DSEA (EPOS)",
+        0x14ED => "Shure",
+        0x1532 => "Razer",
+        0x154E => "D&M (Denon)",
+        0x18D1 => "Google",
+        0x1915 => "Nordic Semiconductor",
+        0x19B5 => "Bowers & Wilkins",
+        0x1B1C => "Corsair",
+        0x2166 => "JVC Kenwood",
+        0x22D9 => "OPPO",
+        0x22E8 => "Cambridge Audio",
+        0x2717 => "Xiaomi",
+        0x2972 => "FiiO",
+        0x2A70 => "OnePlus",
+        _ => return None,
+    })
 }
 
 pub fn vendor(id: &str) -> Option<&'static Vendor> {
@@ -1058,10 +1136,19 @@ mod tests {
     fn device_id_as_text() {
         let id = |source, vendor, product| DeviceId { source, vendor, product };
         assert_eq!(device_id_text(id(1, 0x012D, 0x0CD3)), "Sony (0x012D), product 0x0CD3");
-        assert_eq!(device_id_text(id(1, 0x0094, 1)), "Airoha (0x0094), product 0x0001");
+        assert_eq!(device_id_text(id(1, 0x0094, 1)), "Airoha (0x0094), product 0x0001, chip maker");
+        assert_eq!(device_id_text(id(1, 0x02B0, 0)), "Bestechnic (BES) (0x02B0), product 0x0000, chip maker");
         assert_eq!(device_id_text(id(1, 0xFFFE, 2)), "company 0xFFFE, product 0x0002");
-        assert_eq!(device_id_text(id(2, 0x054C, 0x0CD3)), "USB 0x054C, product 0x0CD3");
+        assert_eq!(device_id_text(id(2, 0x054C, 0x0CD3)), "Sony (USB 0x054C), product 0x0CD3");
+        assert_eq!(device_id_text(id(2, 0x1377, 0x7001)), "Sennheiser (USB 0x1377), product 0x7001");
+        assert_eq!(
+            device_id_text(id(2, 0x1915, 0xEEEE)),
+            "Nordic Semiconductor (USB 0x1915), product 0xEEEE, chip maker"
+        );
+        assert_eq!(device_id_text(id(2, 0xFFFE, 1)), "USB 0xFFFE, product 0x0001");
         assert_eq!(device_id_text(id(7, 0x0001, 0)), "source 7, 0x0001, product 0x0000");
+        // The source counts: Bluetooth 0x054C is no Sony id
+        assert!(!device_id_text(id(1, 0x054C, 0)).contains("Sony"));
     }
 
     #[test]
@@ -1104,6 +1191,76 @@ mod tests {
             assert!(v.services.is_empty() && v.untested, "{}", v.id);
             assert_eq!(v.claim(Some(id(1, 0x000A)), false, false), Claim::Neither, "{}", v.id);
             assert_eq!(v.claim(None, false, false), Claim::Neither, "{}", v.id);
+        }
+    }
+
+    #[test]
+    fn a_chip_makers_record_alone_tells_no_maker() {
+        // Bestechnic's, Jieli's and Qualcomm's SDK defaults, as many brands'
+        // earbuds give them, and every other chip maker's id
+        let defaults = [(0x02B0, 0x0000), (0x05D6, 0x000A), (0x000A, 0xFFFF), (0x0094, 0x0004)];
+        let chips = probe::CHIP_MAKERS.iter().map(|&(s, v)| (s, v, 0)).chain(defaults.map(|(v, p)| (1, v, p)));
+        for (source, vendor, product) in chips {
+            let d = DeviceId { source, vendor, product };
+            assert!(of(d).is_none(), "{d:?}");
+            assert!(device_id_text(d).ends_with(", chip maker"), "{d:?}");
+            for codec in [CodecKind::Ldac, CodecKind::LhdcV5, CodecKind::AptxAdaptive] {
+                assert_eq!(app_hint(d, codec), None, "{d:?}");
+            }
+            let r = [bt_host::SdpRecord { device_id: Some(d), ..Default::default() }];
+            assert!(makers_by_service(&r).is_empty());
+            for v in VENDORS {
+                assert_eq!(v.claim(Some(d), false, false), Claim::Neither, "{} {d:?}", v.id);
+            }
+        }
+        // No chip maker's id is a vendor's or a hint's
+        for &(source, vendor) in probe::CHIP_MAKERS {
+            assert!(!VENDORS.iter().any(|v| v.ids.contains(&(source, vendor))));
+            assert!(!APP_HINTS.iter().any(|h| h.ids.contains(&(source, vendor))));
+        }
+    }
+
+    #[test]
+    fn makers_by_their_own_services() {
+        let records = |classes: &[&str]| {
+            vec![bt_host::SdpRecord { classes: classes.iter().map(|c| c.to_string()).collect(), ..Default::default() }]
+        };
+        assert_eq!(makers_by_service(&records(&["0000FD9A-0000-1000-8000-00805F9B34FB"])), ["Huawei"]);
+        assert_eq!(makers_by_service(&records(&["346d5c4b-00c2-4e4c-a679-fd02f02aa148"])), ["Bose"]);
+        assert_eq!(makers_by_service(&records(&[nothing::SERVICE])), ["Nothing"]);
+        assert_eq!(makers_by_service(&records(&["0cf12d31-fac3-4553-bd80-d6832e7d1402"])), ["Soundcore"]);
+        assert_eq!(makers_by_service(&records(&["0000fd2d-0000-1000-8000-00805f9b34fb"])), ["Xiaomi"]);
+        // Once each, though both Sony's table entries list it
+        assert_eq!(makers_by_service(&records(&[sony::SERVICE_V2, sony::SERVICE_V1])), ["Sony"]);
+        // OPPO's service is realme's too: both named
+        assert_eq!(makers_by_service(&records(&[oppo::OWN_SERVICE])), ["OPPO", "realme"]);
+        // Services of chips, platforms and many makers tell none: Fast Pair,
+        // Apple's accessory service, Qualcomm's GAIA, Airoha's, Jieli's and
+        // Bestechnic's SDK services, the serial port
+        for shared in [
+            "df21fe2c-2515-4fdb-8886-f12c4d67927c",
+            "00000000-deca-fade-deca-deafdecacaff",
+            "00001107-d102-11e1-9b23-00025b00a5a5",
+            "00000000-0000-0000-0099-aabbccddeeff",
+            "fe010000-1234-5678-abcd-00805f9b34fb",
+            "66666666-6666-6666-6666-666666666666",
+            "00001101-0000-1000-8000-00805f9b34fb",
+        ] {
+            assert!(makers_by_service(&records(&[shared])).is_empty(), "{shared}");
+        }
+    }
+
+    #[test]
+    fn usb_vendor_names() {
+        assert_eq!(usb_vendor_name(0x054C), Some("Sony"));
+        assert_eq!(usb_vendor_name(0x05A7), Some("Bose"));
+        assert_eq!(usb_vendor_name(0x0B0E), Some("GN Netcom (Jabra)"));
+        assert_eq!(usb_vendor_name(0x1234), None);
+        // Every vendor's and hint's USB id has a name
+        for (source, vid) in VENDORS.iter().flat_map(|v| v.ids).chain(APP_HINTS.iter().flat_map(|h| h.ids)) {
+            if *source == ID_SOURCE_USB {
+                assert!(usb_vendor_name(*vid).is_some(), "{vid:04X}");
+            }
         }
     }
 
