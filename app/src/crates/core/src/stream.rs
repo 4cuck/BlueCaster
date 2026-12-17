@@ -3134,8 +3134,19 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         && inner.developer()
         && (maybe_airpods || vendor::mode(vendor::APPLE) == vendor::Mode::Always)
         && vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::APPLE);
+    // Apple's product id in the Device ID record: Beats models are told by
+    // it, as they report no model number of Apple's
+    let apple_product = if airpods {
+        records
+            .get(&host, req.device)
+            .and_then(bt_host::device_id)
+            .filter(|d| (d.source, d.vendor) == (bt_host::ID_SOURCE_BLUETOOTH, vendor::apple::COMPANY))
+            .map(|d| d.product)
+    } else {
+        None
+    };
     if airpods {
-        inner.start_apple(host.clone(), req.device);
+        inner.start_apple(host.clone(), req.device, apple_product);
     }
     // Other makers' earbuds: noise control over their own control service
     // ([`vendor::control`]), of every maker whose earbuds these may be: those
@@ -3902,7 +3913,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         beside_after = Instant::now() + BESIDE_STATUS_HOLD;
         // The control channel went with the connection
         if airpods {
-            inner.start_apple(host.clone(), req.device);
+            inner.start_apple(host.clone(), req.device, apple_product);
         } else if let Some(m) = &makers {
             // From the maker tried last: those before it were not the earbuds'
             inner.start_earbuds_control(m.clone(), host.clone(), req.device);

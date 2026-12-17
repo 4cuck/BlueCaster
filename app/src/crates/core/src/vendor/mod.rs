@@ -43,6 +43,7 @@ pub mod qcy;
 pub mod realme;
 pub mod samsung;
 pub mod sennheiser;
+pub mod shokz;
 pub mod sony;
 pub mod soundcore;
 pub mod soundpeats;
@@ -143,6 +144,7 @@ pub const JABRA: &str = "jabra";
 pub const JIELI: &str = "jieli";
 pub const BASEUS: &str = "baseus";
 pub const HAYLOU: &str = "haylou";
+pub const SHOKZ: &str = "shokz";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -533,6 +535,22 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: None,
         control: Some(haylou::CONTROL),
+        untested: true,
+    },
+    // Shokz: the battery, the equalizer and multipoint over their own
+    // control service. Their Device ID record names their chip's maker, and
+    // other makers' devices may list the same service: it only makes them
+    // a candidate for a probe ([`probe`]), and the headphones' answer in
+    // Shokz' format decides.
+    Vendor {
+        id: SHOKZ,
+        name: "Shokz",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0CAC)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(shokz::CONTROL),
         untested: true,
     },
 ];
@@ -1310,6 +1328,22 @@ mod tests {
                 assert!(usb_vendor_name(*vid).is_some(), "{vid:04X}");
             }
         }
+    }
+
+    #[test]
+    fn shokz_claimed_only_by_their_own_company_id() {
+        let shokz = vendor(SHOKZ).unwrap();
+        let id = |vendor| Some(DeviceId { source: ID_SOURCE_BLUETOOTH, vendor, product: 0 });
+        assert_eq!(shokz.claim(id(0x0CAC), false, false), Claim::DeviceId);
+        // Bestechnic's and Qualcomm's default records, as Shokz headphones
+        // give them, or none: not a claim, whatever services are listed
+        // (their service only makes them a candidate for a probe)
+        let fef0 = [bt_host::SdpRecord { classes: vec![shokz::SERVICE.into()], ..Default::default() }];
+        assert!(!shokz.lists_own_service(&fef0));
+        for d in [id(0x02B0), id(0x000A), None] {
+            assert_eq!(shokz.claim(d, shokz.lists_own_service(&fef0), false), Claim::Neither);
+        }
+        assert_eq!(of(id(0x02B0).unwrap()).map(|v| v.id), None);
     }
 
     #[test]

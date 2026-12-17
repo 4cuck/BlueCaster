@@ -2219,9 +2219,10 @@ impl Inner {
     }
 
     /// Opens the AirPods control channel of the stream to `device` (a
-    /// running one ends first)
-    pub fn start_apple(&self, host: Arc<BtHost>, device: [u8; 6]) {
-        let session = crate::vendor::apple::Session::start(host, device, self.event_sender());
+    /// running one ends first); `product`: Apple's product id in its Device
+    /// ID record, if any
+    pub fn start_apple(&self, host: Arc<BtHost>, device: [u8; 6], product: Option<u16>) {
+        let session = crate::vendor::apple::Session::start(host, device, product, self.event_sender());
         *self.earbuds.lock().unwrap_or_else(|e| e.into_inner()) =
             session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>);
     }

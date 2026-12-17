@@ -87,6 +87,10 @@ pub trait Protocol: Send {
     /// The channel opened at `place` (one of [`Control::places`]); called
     /// before [`Protocol::start`]
     fn opened(&mut self, _place: &Place) {}
+    /// The adapter's own address, as the earbuds know this computer (some
+    /// makers' multipoint setting names the host that stays); called before
+    /// [`Protocol::start`] when the adapter has reported it
+    fn local_address(&mut self, _addr: [u8; 6]) {}
     /// The channel is open: the first requests (identification, reads)
     fn start(&mut self, out: &mut Out);
     /// Bytes from the earbuds
@@ -637,7 +641,11 @@ fn run(
             let control = makers.control();
             tries.probing = probing;
             let places = places_now(&mut places, &mut tries, || {
-                if probing { super::probe::places(host, device) } else { (control.places)(host, device) }
+                if probing {
+                    super::probe::places_of(makers.name(), host, device)
+                } else {
+                    (control.places)(host, device)
+                }
             });
             let mut fresh = (control.protocol)(places);
             if probing {
@@ -666,6 +674,9 @@ fn run(
                     }
                     out = Out::default();
                     fresh.opened(&places[at]);
+                    if let Some(a) = host.local_address().as_deref().and_then(bt_host::parse_addr) {
+                        fresh.local_address(a);
+                    }
                     fresh.start(&mut out);
                     opened_at = Instant::now();
                     if flush(host, id, &mut out) {
