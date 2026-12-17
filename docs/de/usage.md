@@ -45,7 +45,7 @@ Start zeigt für jedes gespeicherte Audiogerät eine Karte mit Zustand und Akkus
   - Den eigenen Equalizer der Ohrhörer finden Sie im Dialog [Equalizer](#equalizer).
   - Unterstützte Hersteller: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, QCY sowie neuere Modelle von OnePlus und OPPO. Welche Angaben erscheinen, hängt davon ab, was das jeweilige Modell meldet.
   - Ohrhörer von SoundPEATS, EarFun, UGREEN, 1MORE und Moondrop kann BlueCaster an ihrem Antwortverhalten erkennen. Wenn die Geräuschkontrolle nicht erscheint, stellen Sie den Hersteller unter [Hersteller](advanced#developer-vendors) auf **Immer**, und verbinden Sie die Ohrhörer dann neu.
-  - Für QCY-Ohrhörer stellen Sie QCY unter [Hersteller](advanced#developer-vendors) auf **Immer** und schalten LE Audio oder die Hörgeräte-Funktion ein. BlueCaster verbindet sich über Bluetooth LE mit diesen Ohrhörern.
+  - BlueCaster findet QCY-Ohrhörer über Bluetooth LE. Dafür muss LE Audio oder die Hörgeräte-Funktion eingeschaltet sein.
   - Steuert eine andere App auf diesem PC die Ohrhörer über BlueCaster, zeigen diese Einstellungen die Werte, die in dieser App eingestellt sind. Ändern Sie die Werte in dieser App. Sobald diese App geschlossen wird, übernimmt BlueCaster wieder.
 - **Fehler** zeigen ihre Ursache und, falls vorhanden, eine Schaltfläche, die das Problem behebt (**Durch WinUSB-Treiber ersetzen**, **Bluetooth neu starten**, **Erneut versuchen**, ...).
 - **Hinweise** über den Karten, bis Sie sie schließen: In Windows ist ein anderer Bluetooth-Adapter aktiv, oder OPPO-Ohrhörer haben Hi-Res eingeschaltet (siehe [OPPO Hi-Res](#oppo-hi-res)).

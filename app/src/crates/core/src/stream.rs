@@ -1744,6 +1744,40 @@ fn probe_makers(
     added
 }
 
+/// Earbuds no maker's Device ID or own service claims: the maker found by
+/// its LE advertisement alone ([`vendor::probe::advertised`]) added last to
+/// `list`, while LE runs and unless its protocol is used only in developer
+/// mode and that is off. Its session scans once, briefly and quietly, and
+/// opens nothing without a match. Whether it was added.
+fn advertised_maker(
+    inner: &Inner,
+    host: &BtHost,
+    req: &StreamRequest,
+    records: &mut Records,
+    kept: Option<&str>,
+    list: &mut Vec<(vendor::control::Pick, &'static str, &'static vendor::control::Control)>,
+) -> bool {
+    use vendor::control::Pick;
+    if list.iter().any(|&(pick, ..)| pick == Pick::Claimed) {
+        return false;
+    }
+    let le = host.le_ready() || host.asha_ready();
+    let Some(records) = records.get(host, req.device) else { return false };
+    let Some(v) = vendor::probe::advertised(req.device, records, kept, le)
+        .and_then(vendor::vendor)
+        .filter(|v| inner.developer() || !v.untested)
+    else {
+        return false;
+    };
+    let Some(control) = v.control.as_ref() else { return false };
+    if list.iter().any(|&(_, name, _)| name == v.name) {
+        return false;
+    }
+    tracing::info!("{}: tried last, by its LE advertisement", v.name);
+    list.push((Pick::Advertised, v.name, control));
+    true
+}
+
 /// Whether the device lists a codec AirPods never offer (they list SBC and AAC)
 fn lists_codec_airpods_lack(remote: &RemoteCaps) -> bool {
     CodecKind::ALL.iter().any(|&k| !matches!(k, CodecKind::Sbc | CodecKind::SbcXq | CodecKind::Aac) && remote.has(k))
@@ -3163,6 +3197,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             }
         }
         let probed = probe_makers(inner, &host, &req, &mut records, kept.as_deref(), &mut list);
+        advertised_maker(inner, &host, &req, &mut records, kept.as_deref(), &mut list);
         let found_by = inner.clone();
         let device = addr.clone();
         let makers =

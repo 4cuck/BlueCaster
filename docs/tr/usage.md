@@ -45,7 +45,7 @@ Giriş ekranında kayıtlı her ses cihazı için durumunu ve pil düzeyini gös
   - Kulaklığın kendi ekolayzeri [Ekolayzer](#equalizer) iletişim kutusundadır.
   - Desteklenen üreticiler: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, QCY ve OnePlus ile OPPO'nun yeni modelleri. Gösterilen bilgiler, her modelin bildirdiklerine bağlıdır.
   - BlueCaster; SoundPEATS, EarFun, UGREEN, 1MORE ve Moondrop kulaklıklarını verdikleri yanıttan tanıyabilir. Gürültü denetimi görünmezse [Üreticiler](advanced#developer-vendors) altında üretici için **Her zaman**'ı seçin, ardından kulaklığı yeniden bağlayın.
-  - QCY kulak içi kulaklıklarda [Üreticiler](advanced#developer-vendors) altında QCY'yi **Her zaman** olarak ayarlayın ve LE Audio'yu veya işitme cihazlarını açın. BlueCaster bu kulaklıklarla Bluetooth LE üzerinden iletişim kurar.
+  - BlueCaster QCY kulak içi kulaklıklarını Bluetooth LE üzerinden bulur, bu yüzden LE Audio veya işitme cihazları açık olmalıdır.
   - Bu bilgisayardaki başka bir uygulama kulaklıkları BlueCaster üzerinden denetlerken bu ayarlar, o uygulamada ayarlanan değerleri gösterir. Değiştirmek için o uygulamayı kullanın. O uygulama kapandığında denetim yeniden BlueCaster'a geçer.
 - **Hatalar** nedenlerini ve varsa sorunu gideren bir düğmeyi gösterir (**WinUSB sürücüsüyle değiştir**, **Bluetooth'u yeniden başlat**, **Yeniden dene**, ...).
 - Kartların üstündeki **bildirimler** siz kapatana kadar görünür: Windows'ta başka bir Bluetooth bağdaştırıcısı etkin veya OPPO kulak içi kulaklıklar Hi-Res'i açtı (bkz. [OPPO Hi-Res](#oppo-hi-res)).

@@ -45,7 +45,7 @@ A tela Início mostra um cartão para cada dispositivo de áudio salvo, com o es
   - O equalizador dos próprios fones fica na caixa de diálogo [Equalizador](#equalizer).
   - Fabricantes compatíveis: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, QCY e modelos mais recentes da OnePlus e da OPPO. As informações exibidas dependem do que cada modelo informa.
   - O BlueCaster consegue reconhecer fones da SoundPEATS, EarFun, UGREEN, 1MORE e Moondrop pela forma como respondem. Se o controle de ruído não aparecer, escolha **Sempre** para o fabricante em [Fabricantes](advanced#developer-vendors) e reconecte os fones.
-  - Para fones QCY, escolha **Sempre** para a QCY em [Fabricantes](advanced#developer-vendors) e ative o LE Audio ou os aparelhos auditivos. O BlueCaster se comunica com esses fones pelo Bluetooth LE.
+  - O BlueCaster encontra os fones QCY pelo Bluetooth LE, por isso o LE Audio ou os aparelhos auditivos precisam estar ativados.
   - Quando outro aplicativo deste PC controla os fones por meio do BlueCaster, essas configurações mostram os valores definidos nesse aplicativo. Para alterá-los, use esse aplicativo. O BlueCaster volta a assumir o controle quando esse aplicativo é fechado.
 - **Erros** mostram a causa e, quando existe, um botão que resolve o problema (**Substituir pelo driver WinUSB**, **Reiniciar Bluetooth**, **Tentar novamente**, ...).
 - **Avisos** acima dos cartões, exibidos até você fechá-los: outro adaptador Bluetooth está ativo no Windows, ou fones OPPO ativaram o Hi-Res (consulte [OPPO Hi-Res](#oppo-hi-res)).

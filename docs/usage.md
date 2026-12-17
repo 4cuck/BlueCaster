@@ -44,7 +44,7 @@ Home shows a card for each saved audio device, with its state and battery. The c
   - The earbuds' own equalizer is in the [Equalizer](#equalizer) dialog.
   - Supported makers: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, QCY, and newer OnePlus and OPPO models. The details shown depend on what each model reports.
   - BlueCaster can recognize SoundPEATS, EarFun, UGREEN, 1MORE and Moondrop earbuds by how they respond. If noise control doesn't appear, set the maker to **Always** under [Vendors](advanced#developer-vendors), then reconnect the earbuds.
-  - For QCY earbuds, choose **Always** for QCY under [Vendors](advanced#developer-vendors) and turn on LE Audio or hearing aids. BlueCaster connects to these earbuds over Bluetooth LE.
+  - BlueCaster finds QCY earbuds over Bluetooth LE, so LE Audio or hearing aids must be turned on.
   - When another app on this PC controls the earbuds through BlueCaster, these settings show the values set in that app. To change them, use that app. BlueCaster takes over again when that app closes.
 - **Errors** show their cause and, where one exists, a button that fixes the problem (**Replace with WinUSB driver**, **Restart Bluetooth**, **Try again**, ...).
 - **Notices** above the cards, shown until you close them: another Bluetooth adapter is active in Windows, or OPPO earbuds turned Hi-Res on (see [OPPO Hi-Res](#oppo-hi-res)).

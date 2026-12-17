@@ -45,7 +45,7 @@ L'Accueil affiche une carte par appareil audio enregistré, avec son état et sa
   - L'égaliseur propre aux écouteurs se trouve dans la boîte de dialogue [Égaliseur](#equalizer).
   - Fabricants pris en charge : Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, QCY, ainsi que les modèles récents OnePlus et OPPO. Les informations affichées dépendent de ce que chaque modèle transmet.
   - BlueCaster peut reconnaître les écouteurs SoundPEATS, EarFun, UGREEN, 1MORE et Moondrop à leur façon de répondre. Si le contrôle du bruit n'apparaît pas, choisissez **Toujours** pour le fabricant dans [Fabricants](advanced#developer-vendors), puis reconnectez les écouteurs.
-  - Pour les écouteurs QCY, choisissez **Toujours** pour QCY dans [Fabricants](advanced#developer-vendors) et activez LE Audio ou les appareils auditifs. BlueCaster communique avec ces écouteurs en Bluetooth LE.
+  - BlueCaster trouve les écouteurs QCY en Bluetooth LE : LE Audio ou les appareils auditifs doivent donc être activés.
   - Quand une autre application de ce PC contrôle les écouteurs via BlueCaster, ces paramètres affichent les valeurs choisies dans cette application. Pour les modifier, utilisez cette application. BlueCaster reprend la main à la fermeture de cette application.
 - **Erreurs** : elles affichent leur cause et, s'il existe, un bouton qui corrige le problème (**Remplacer par le pilote WinUSB**, **Redémarrer le Bluetooth**, **Réessayer**, ...).
 - **Messages** au-dessus des cartes, affichés jusqu'à ce que vous les fermiez : un autre adaptateur Bluetooth est actif dans Windows, ou des écouteurs OPPO ont activé le Hi-Res (voir [OPPO Hi-Res](#oppo-hi-res)).

@@ -45,7 +45,7 @@ Inicio muestra una tarjeta por cada dispositivo de audio guardado, con su estado
   - El ecualizador propio de los auriculares está en el cuadro de diálogo [Ecualizador](#equalizer).
   - Fabricantes compatibles: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, QCY y los modelos más recientes de OnePlus y OPPO. Los datos que se muestran dependen de lo que informe cada modelo.
   - BlueCaster puede reconocer los auriculares de SoundPEATS, EarFun, UGREEN, 1MORE y Moondrop por su forma de responder. Si el control de ruido no aparece, elija **Siempre** para el fabricante en [Fabricantes](advanced#developer-vendors) y vuelva a conectar los auriculares.
-  - Para los auriculares QCY, elija **Siempre** para QCY en [Fabricantes](advanced#developer-vendors) y active LE Audio o los audífonos. BlueCaster se comunica con estos auriculares mediante Bluetooth LE.
+  - BlueCaster encuentra los auriculares QCY mediante Bluetooth LE, así que LE Audio o los audífonos deben estar activados.
   - Cuando otra aplicación de este PC controla los auriculares a través de BlueCaster, esta configuración muestra los valores elegidos en esa aplicación. Para cambiarlos, use esa aplicación. BlueCaster vuelve a tomar el control cuando se cierra esa aplicación.
 - **Errores**: muestran su causa y, cuando existe, un botón que soluciona el problema (**Reemplazar por el controlador WinUSB**, **Reiniciar Bluetooth**, **Reintentar**, ...).
 - **Avisos** encima de las tarjetas, visibles hasta que los cierre: hay otro adaptador Bluetooth activo en Windows, o unos auriculares OPPO han activado Hi-Res (consulte [OPPO Hi-Res](#oppo-hi-res)).

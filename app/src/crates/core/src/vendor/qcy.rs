@@ -77,9 +77,13 @@
 //! the earbuds cannot be reached and nothing is done.
 //!
 //! QCY has no known id in a Device ID record and no service of its own on
-//! the classic side: only developer mode's "Always" uses this, and the
-//! advertisement decides whether the earbuds are QCY's. Not tried with real
-//! earbuds yet: used only in developer mode ([`super::Vendor::untested`]).
+//! the classic side: the advertisement alone decides whether the earbuds
+//! are QCY's. In Auto, noise control tries QCY last, for earbuds no other
+//! maker claims or answered a probe of ([`super::probe::advertised`]): one
+//! quiet scan of a few seconds per stream, beside the stream, and no link
+//! without a match. The LDAC switch runs only with developer mode's
+//! "Always". Not tried with real earbuds yet: used only in developer mode
+//! ([`super::Vendor::untested`]).
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -142,6 +146,9 @@ const ADDRESS_BLOCKS: [[usize; 6]; 2] = [[12, 11, 13, 16, 15, 14], [19, 18, 20, 
 /// How long the earbuds' advertisement is looked for
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 const SCAN_POLL: Duration = Duration::from_millis(250);
+/// How long the noise control session looks for the advertisement while
+/// the stream runs, with a quiet scan, once per stream
+const CONTROL_SCAN: Duration = Duration::from_secs(6);
 /// How long the LE link and its service discovery may take
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 /// How long an answer to a read is waited for
@@ -646,7 +653,7 @@ impl<'a> LeLink<'a> {
             );
             return None;
         }
-        let (at, model) = find(host, addr)?;
+        let (at, model) = find(host, addr, false)?;
         let device = match host.le_connect_unsecured(at, "", CONNECT_TIMEOUT) {
             Ok(id) => LeDevice { host, id },
             Err(e) => {
@@ -711,30 +718,19 @@ impl Control for LeLink<'_> {
 }
 
 /// The LE address the earbuds advertise QCY's data from, and their model
-/// id. A connectable advertiser is waited for; the address of one that is
-/// not is tried when no other shows. None: not seen, or a model on another
-/// chip's service.
-fn find(host: &BtHost, addr: [u8; 6]) -> Option<(LeAddr, u16)> {
-    if !host.le_scan_start() {
+/// id. `quiet`: while a stream runs, with a scan that leaves the radio to
+/// it most of the time, and shorter ([`CONTROL_SCAN`]). None: not seen, or a
+/// model on another chip's service.
+fn find(host: &BtHost, addr: [u8; 6], quiet: bool) -> Option<(LeAddr, u16)> {
+    let started = if quiet { host.le_scan_start_quietly() } else { host.le_scan_start() };
+    if !started {
         return None;
     }
-    let deadline = Instant::now() + SCAN_TIMEOUT;
-    let mut seen: Option<LeScanResult> = None;
-    while Instant::now() < deadline {
-        std::thread::sleep(SCAN_POLL);
-        let (connectable, other): (Vec<_>, Vec<_>) =
-            host.le_scan_results().into_iter().filter(|r| is_theirs(r, addr)).partition(|r| r.connectable);
-        if let Some(r) = connectable.into_iter().next() {
-            seen = Some(r);
-            break;
-        }
-        if seen.is_none() {
-            seen = other.into_iter().next();
-        }
-    }
+    let timeout = if quiet { CONTROL_SCAN } else { SCAN_TIMEOUT };
+    let seen = watch(addr, timeout, || host.le_scan_results(), std::thread::sleep);
     host.le_scan_stop();
     let Some(r) = seen else {
-        tracing::info!("QCY: the earbuds were not seen over LE in {} s", SCAN_TIMEOUT.as_secs());
+        tracing::info!("QCY: the earbuds were not seen over LE in {} s", timeout.as_secs());
         return None;
     };
     // Matched by the address blocks: the data has the model id
@@ -750,6 +746,34 @@ fn find(host: &BtHost, addr: [u8; 6]) -> Option<(LeAddr, u16)> {
     Some((r.addr, model))
 }
 
+/// The earbuds with this classic address among a scan's advertisers, looked
+/// at (`look`) after each [`SCAN_POLL`] (`pause`) until `timeout`: a
+/// connectable advertiser at once, else the first one not connectable seen
+/// meanwhile. Advertisers whose data names another address are passed over.
+fn watch(
+    addr: [u8; 6],
+    timeout: Duration,
+    mut look: impl FnMut() -> Vec<LeScanResult>,
+    mut pause: impl FnMut(Duration),
+) -> Option<LeScanResult> {
+    let start = Instant::now();
+    let mut waited = Duration::ZERO;
+    let mut seen: Option<LeScanResult> = None;
+    while waited < timeout && start.elapsed() < timeout {
+        pause(SCAN_POLL);
+        waited += SCAN_POLL;
+        let (connectable, other): (Vec<_>, Vec<_>) =
+            look().into_iter().filter(|r| is_theirs(r, addr)).partition(|r| r.connectable);
+        if let Some(r) = connectable.into_iter().next() {
+            return Some(r);
+        }
+        if seen.is_none() {
+            seen = other.into_iter().next();
+        }
+    }
+    seen
+}
+
 thread_local! {
     /// The model id [`find_control`] found last on this thread. The noise
     /// control session finds the address and tells the protocol where the
@@ -759,7 +783,7 @@ thread_local! {
 
 /// [`Advertised::find`] for the noise control session
 fn find_control(host: &BtHost, addr: [u8; 6]) -> Option<LeAddr> {
-    let (at, model) = find(host, addr)?;
+    let (at, model) = find(host, addr, true)?;
     FOUND_MODEL.with(|m| m.set(Some(model)));
     Some(at)
 }
@@ -1382,6 +1406,57 @@ mod tests {
         assert!(!names_classic(&advert_data(0, addr), [0; 6]));
         // A truncated field is not read past
         assert_eq!(manufacturer_data(&hex("02 01 06 1A FF 1C 52 00"), COMPANY), None);
+    }
+
+    /// A scan's advertiser with QCY's data naming `addr`
+    fn advertiser(addr: [u8; 6], connectable: bool, le: u8) -> LeScanResult {
+        LeScanResult {
+            addr: LeAddr { addr: [0xC0, 0, 0, 0, 0, le], addr_type: LeAddr::RANDOM },
+            adv: ad_with(COMPANY, &advert_data(0, addr)),
+            connectable,
+            ..LeScanResult::default()
+        }
+    }
+
+    /// `watch` over scripted looks: what it found, how many looks
+    fn watched(addr: [u8; 6], timeout: Duration, looks: Vec<Vec<LeScanResult>>) -> (Option<u8>, usize) {
+        let mut looks = VecDeque::from(looks);
+        let mut n = 0;
+        let found = watch(
+            addr,
+            timeout,
+            || {
+                n += 1;
+                looks.pop_front().unwrap_or_default()
+            },
+            |_| {},
+        );
+        (found.map(|r| r.addr.addr[5]), n)
+    }
+
+    #[test]
+    fn the_scan_finds_only_these_earbuds_and_ends_in_time() {
+        let ours = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        let other_qcy = [0x11, 0x22, 0x33, 0x44, 0x55, 0x67];
+        // A match: at once once it shows, among other QCY earbuds nearby
+        let looks =
+            vec![vec![advertiser(other_qcy, true, 1)], vec![advertiser(other_qcy, true, 1), advertiser(ours, true, 2)]];
+        assert_eq!(watched(ours, CONTROL_SCAN, looks), (Some(2), 2));
+        // Not connectable yet: kept, a connectable one preferred
+        let looks = vec![vec![advertiser(ours, false, 3)], vec![advertiser(ours, true, 4)]];
+        assert_eq!(watched(ours, CONTROL_SCAN, looks), (Some(4), 2));
+        let looks = vec![vec![advertiser(ours, false, 3)]];
+        let polls = (CONTROL_SCAN.as_millis() / SCAN_POLL.as_millis()) as usize;
+        assert_eq!(watched(ours, CONTROL_SCAN, looks), (Some(3), polls));
+        // No match: only other QCY earbuds, and an advertiser at the classic
+        // address itself without QCY's data; the scan ends at its time
+        let mut plain = advertiser(ours, true, 5);
+        plain.adv = hex("02 01 06");
+        plain.addr.addr = ours;
+        let looks = vec![vec![advertiser(other_qcy, true, 1), plain]; 100];
+        assert_eq!(watched(ours, CONTROL_SCAN, looks), (None, polls));
+        // A quiet scan of a few seconds while the stream runs
+        assert!(CONTROL_SCAN <= Duration::from_secs(6) && polls == 24);
     }
 
     #[test]

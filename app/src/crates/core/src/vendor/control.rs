@@ -266,6 +266,9 @@ pub enum Pick {
     Probed,
     /// Only developer mode's Always says so
     Always,
+    /// Nothing else tells: tried last, by the maker's LE advertisement only
+    /// ([`super::probe::advertised`]); nothing opens without a match
+    Advertised,
 }
 
 impl Makers {
@@ -919,6 +922,14 @@ mod tests {
         assert_eq!(m.pick(), Pick::Claimed);
         assert!(m.next());
         assert_eq!(m.pick(), Pick::Probed);
+        // A maker found by its advertisement only: after every other
+        let m =
+            Makers::new(vec![(Pick::Advertised, "Q", &A), (Pick::Always, "A", &A), (Pick::Probed, "P", &B)]).unwrap();
+        assert_eq!(m.names(), ["P", "A", "Q"]);
+        // A probe that identified the earbuds keeps them: the last one is
+        // not reached
+        m.found();
+        assert_eq!((m.name(), m.pick()), ("P", Pick::Claimed));
     }
 
     #[test]
