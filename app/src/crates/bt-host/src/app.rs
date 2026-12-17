@@ -3019,6 +3019,7 @@ impl HostApp {
     }
 
     fn set_playback_status(&mut self, stack: &Stack, status: u8, why: &str) {
+        self.outputs.set_playback_status(stack, status);
         if self.avrcp_cid == 0 || status == self.playback_status {
             return;
         }

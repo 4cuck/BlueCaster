@@ -188,6 +188,9 @@ pub(crate) struct Outputs {
     /// Each slot's endpoints by codec (local SEID, endpoint slot), once
     /// created in this stack
     endpoints: [HashMap<CodecKind, (u8, usize)>; MAX_OUTPUTS],
+    /// The stream's AVRCP playback status, which a TWS pair's second
+    /// reports too: some headphones stay silent while it says stopped
+    playback: u8,
 }
 
 impl Outputs {
@@ -197,6 +200,18 @@ impl Outputs {
 
     fn index_of_cid(&self, cid: u16) -> Option<usize> {
         (cid != 0).then(|| self.slots.iter().position(|o| o.as_ref().is_some_and(|o| o.a2dp_cid == cid))).flatten()
+    }
+
+    /// The stream's playback status, for the further headphones that keep
+    /// their AVRCP (a TWS pair's second)
+    pub fn set_playback_status(&mut self, stack: &Stack, status: u8) {
+        if status == self.playback {
+            return;
+        }
+        self.playback = status;
+        for o in self.slots.iter().flatten().filter(|o| o.avrcp_cid != 0) {
+            stack.avrcp_target_set_playback_status(o.avrcp_cid, status);
+        }
     }
 
     /// The A2DP / AVDTP connection `cid` is a further headphone's
@@ -569,6 +584,7 @@ impl Outputs {
             o.volume_in_flight = None;
             stack.avrcp_enable_notification(cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
             stack.avrcp_target_support_event(cid, AVRCP_NOTIFICATION_EVENT_PLAYBACK_STATUS_CHANGED);
+            stack.avrcp_target_set_playback_status(cid, self.playback);
             self.shared.update(i, |s| s.avrcp = true);
             self.send_volume(stack, i);
             return AvrcpTaken::Yes;
