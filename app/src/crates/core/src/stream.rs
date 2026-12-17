@@ -502,8 +502,9 @@ pub struct KnownCodecs {
     /// that, issue #86); empty when last recorded by an older version
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caps: Vec<CodecDeviceCaps>,
-    /// OPPO earbuds took the Hi-Res request once: not asked again until this
-    /// record is cleared (issue #237)
+    /// OPPO earbuds took the Hi-Res request once, or earbuds checked for the
+    /// Enco X3 reported another product: not asked again until this record
+    /// is cleared (issue #237)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hi_res_asked: bool,
     /// Looked at once whether vivo's game mode brings LE Audio, or found not
@@ -2515,11 +2516,25 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         None
     };
     if let Some(target) = oppo_target {
-        other_vendor |= target == vendor::oppo::HiResTarget::Known;
-        inner.notify(StreamState::Connecting, Msg::new("status.oppo_hi_res"));
+        // Earbuds that may be the Enco X3 get the Hi-Res status only once
+        // their product read says so: other earbuds with the same Device ID
+        // and service are not told OPPO's Hi-Res is asked for
+        let known = target == vendor::oppo::HiResTarget::Known;
+        other_vendor |= known;
+        if known {
+            inner.notify(StreamState::Connecting, Msg::new("status.oppo_hi_res"));
+        }
+        let asked = vendor::oppo::ask_for_hi_res(&host, req.device, target);
+        if asked == Err(vendor::oppo::NotAsked::OtherProduct) {
+            // Not the Enco X3: no product read on the next connections
+            inner.set_hi_res_asked(&addr);
+        }
         // Whether they kept the link or not, a new connection follows
-        if let Some((before, _)) = vendor::oppo::ask_for_hi_res(&host, req.device, target) {
+        if let Ok((before, _)) = asked {
             other_vendor = true;
+            if !known {
+                inner.notify(StreamState::Connecting, Msg::new("status.oppo_hi_res"));
+            }
             inner.set_hi_res_asked(&addr);
             let listed = remote.listed_max_bitrate(CodecKind::LhdcV5);
             tracing::info!("OPPO: connecting again for Hi-Res");
