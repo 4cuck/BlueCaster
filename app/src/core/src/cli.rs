@@ -1668,6 +1668,20 @@ fn device_back(rx: &mpsc::Receiver<ServiceEvent>, device: [u8; 6], running: &Ato
     false
 }
 
+/// --listen-idle with LE Audio: [`Service::watch_le_returning`] saw one of
+/// `devices` ask to connect; false after [`LISTEN_IDLE_WAIT`] or Ctrl+C
+fn le_device_asks(service: &Service, devices: &[[u8; 6]], running: &AtomicBool) -> bool {
+    let until = Instant::now() + LISTEN_IDLE_WAIT;
+    while Instant::now() < until && running.load(Ordering::Acquire) {
+        let left = until.saturating_duration_since(Instant::now()).min(Duration::from_secs(5));
+        if service.watch_le_returning(devices, left).is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
 /// --sessions: the pause between Disconnect and the next Connect
 const SESSION_PAUSE: Duration = Duration::from_secs(3);
 
@@ -3041,6 +3055,17 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
     if devices.is_empty() {
         eoutln!("No LE Audio device given (-d <address>; --le-scan lists them)");
         return 1;
+    }
+    // --listen-idle: the idle watch, until one of the devices asks to
+    // connect (Discussion #834)
+    if a.listen_idle {
+        let addrs: Vec<[u8; 6]> = devices.iter().filter_map(|d| parse_device_address(d)).collect();
+        outln!("Listening while idle: {:?}", service.listen_while_idle());
+        if !le_device_asks(service, &addrs, running) {
+            outln!("The device did not ask to connect");
+            return 1;
+        }
+        outln!("The device asked to connect, connecting");
     }
 
     // The headset microphone (--headset-mic): its output resolved and

@@ -205,6 +205,7 @@
   "settings.include_prereleases": "Включать предварительные версии",
   "settings.media_keys": "Управлять воспроизведением кнопками аудиоустройства",
   "settings.auto_reconnect": "Переподключаться автоматически",
+  "settings.connect_at_startup": "Подключаться к последнему устройству при запуске",
   "advanced.max_packet": "Макс. размер медиапакета (байт)",
   "advanced.max_packet_recommended": "Рекомендуется (%d)",
   "advanced.max_packet_help": "Наибольший размер аудиопакета (%d-%d). %d помещается в один пакет Bluetooth. Вступит в силу при следующем подключении.",

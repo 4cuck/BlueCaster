@@ -205,6 +205,7 @@
   "settings.include_prereleases": "檢查更新時包含搶先版",
   "settings.media_keys": "用音訊裝置的按鈕控制播放",
   "settings.auto_reconnect": "自動重新連線",
+  "settings.connect_at_startup": "啟動時連線到上次使用的裝置",
   "advanced.max_packet": "媒體封包大小上限 (位元組)",
   "advanced.max_packet_recommended": "建議值 (%d)",
   "advanced.max_packet_help": "音訊封包的大小上限（%d-%d）。%d 剛好可放入一個藍牙封包。下次連線時生效。",

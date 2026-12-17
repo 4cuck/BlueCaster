@@ -267,6 +267,7 @@ O **Equalizador dos fones**, na parte de baixo da caixa de diálogo, controla o 
 - **Sincronização de volume do Windows** (consulte [Volume](#volume))
 - **Controlar a reprodução pelos botões do dispositivo de áudio** (consulte [Botões dos fones de ouvido](#headphone-buttons))
 - **Reconectar automaticamente** (consulte [Tempo limite de conexão](#connection-timeouts))
+- **Conectar ao último dispositivo usado ao iniciar** (consulte [Reconexão](#reconnecting))
 
 ### Diagnóstico
 
@@ -932,4 +933,6 @@ No registro, `signaling connection failed (0x66)` significa que os fones mantive
 
 - O BlueCaster reconecta automaticamente uma conexão perdida, com até 10 tentativas, e também depois que o PC sai do modo de suspensão.
 - Ao entrar no Windows, o BlueCaster reconecta os fones que ainda estavam conectados quando o PC foi desligado ou reiniciado. Isso não acontece depois de **Desconectar** ou **Sair**.
+- Para que o BlueCaster conecte os últimos fones usados sempre que for iniciado, inclusive depois de **Desconectar** ou **Sair**, ative **Dispositivos de áudio > Conectar ao último dispositivo usado ao iniciar**.
+- Fones salvos que você liga enquanto nada está tocando se conectam automaticamente. Fones LE Audio também se conectam assim que pedem para se conectar ao PC. Fones que estão em uso com um celular continuam no celular.
 - Desative **Dispositivos de áudio > Reconectar automaticamente** se você alterna os fones entre o PC e o celular desligando e ligando os fones. Com isso, o BlueCaster libera o adaptador depois de uma conexão perdida. Para reconectar, use **Conectar** na tela Início.

@@ -267,6 +267,7 @@ Avertissements sous **Source d'entrée** :
 - **Synchro du volume Windows** (voir [Volume](#volume))
 - **Contrôler la lecture avec les boutons de l'appareil audio** (voir [Boutons du casque](#headphone-buttons))
 - **Reconnecter automatiquement** (voir [Délais de connexion dépassés](#connection-timeouts))
+- **Se connecter au dernier appareil utilisé au démarrage** (voir [Reconnexion](#reconnecting))
 
 ### Diagnostic
 
@@ -932,4 +933,6 @@ Dans le journal, `signaling connection failed (0x66)` signifie que le casque a g
 
 - BlueCaster rétablit automatiquement une connexion perdue, jusqu'à 10 tentatives, ainsi qu'à la sortie de veille du PC.
 - BlueCaster reconnecte le casque à l'ouverture de session Windows s'il était encore connecté lors de l'arrêt ou du redémarrage du PC. Ce n'est pas le cas après **Déconnecter** ou **Quitter**.
+- Pour que BlueCaster connecte le dernier casque utilisé à chaque démarrage, y compris après **Déconnecter** ou **Quitter**, activez **Périphériques audio > Se connecter au dernier appareil utilisé au démarrage**.
+- Un casque enregistré que vous allumez pendant que rien n'est en lecture se connecte automatiquement. Un casque LE Audio se connecte aussi dès qu'il demande à se connecter au PC. Un casque en cours d'utilisation avec un téléphone reste sur le téléphone.
 - Désactivez **Périphériques audio > Reconnecter automatiquement** si vous faites passer le casque du PC à un téléphone en l'éteignant puis en le rallumant. BlueCaster libère alors l'adaptateur après une connexion perdue. Reconnectez le casque avec **Connecter** dans l'Accueil.

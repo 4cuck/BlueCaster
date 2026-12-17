@@ -266,6 +266,7 @@ Warnings under **Input Source**:
 - **Windows Volume Sync** (see [Volume](#volume))
 - **Control playback with the audio device's buttons** (see [Headphone buttons](#headphone-buttons))
 - **Reconnect automatically** (see [Connection Timeouts](#connection-timeouts))
+- **Connect to the last used device at startup** (see [Reconnecting](#reconnecting))
 
 ### Diagnostics
 
@@ -931,4 +932,6 @@ In the log, `signaling connection failed (0x66)` means the headphones kept the k
 
 - BlueCaster reconnects a lost connection automatically, up to 10 attempts, and after the PC wakes from sleep.
 - BlueCaster reconnects the headphones when you sign in to Windows if they were still connected at shutdown or restart. This doesn't happen after **Disconnect** or **Exit**.
+- To connect the last used headphones every time BlueCaster starts, also after **Disconnect** or **Exit**, turn on **Audio Devices > Connect to the last used device at startup**.
+- Saved headphones that you turn on while nothing is playing connect automatically. LE Audio headphones connect too, as soon as they ask the PC to connect. Headphones that are in use with a phone stay with the phone.
 - Turn off **Audio Devices > Reconnect automatically** if you switch the headphones between the PC and a phone by turning them off and on. BlueCaster then releases the adapter after a lost connection. Reconnect with **Connect** on Home.

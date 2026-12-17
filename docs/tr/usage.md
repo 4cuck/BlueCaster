@@ -267,6 +267,7 @@ Listenin üstündeki **Tüm ses cihazları**, tüm cihazlar için geçerli olan 
 - **Windows ses düzeyi eşitleme** (bkz. [Ses düzeyi](#volume))
 - **Çalmayı ses cihazının düğmeleriyle denetle** (bkz. [Kulaklık düğmeleri](#headphone-buttons))
 - **Otomatik olarak yeniden bağlan** (bkz. [Bağlantı zaman aşımları](#connection-timeouts))
+- **Başlangıçta son kullanılan cihaza bağlan** (bkz. [Yeniden bağlanma](#reconnecting))
 
 ### Tanılama
 
@@ -932,4 +933,6 @@ Günlükte `signaling connection failed (0x66)`, kulaklığın önceki bir eşle
 
 - BlueCaster kopan bir bağlantıyı en fazla 10 denemeyle ve bilgisayar uykudan uyandıktan sonra otomatik olarak yeniden kurar.
 - Windows'ta oturum açtığınızda BlueCaster, bilgisayar kapatılırken veya yeniden başlatılırken bağlı olan kulaklığa yeniden bağlanır. **Bağlantıyı kes** veya **Çıkış** seçtiyseniz yeniden bağlanmaz.
+- BlueCaster'ın her açılışta son kullanılan kulaklığa bağlanmasını istiyorsanız **Ses cihazları > Başlangıçta son kullanılan cihaza bağlan** ayarını açın. Bu ayar **Bağlantıyı kes** veya **Çıkış** sonrasında da geçerlidir.
+- Hiçbir şey çalmıyorken açtığınız kayıtlı kulaklıklar otomatik olarak bağlanır. LE Audio kulaklıklar da bilgisayara bağlanmak istedikleri anda bağlanır. Telefonla kullanılmakta olan kulaklıklar telefonda kalır.
 - Kulaklığı kapatıp açarak bilgisayar ile telefon arasında geçiş yapıyorsanız **Ses cihazları > Otomatik olarak yeniden bağlan** ayarını kapatın. BlueCaster bu durumda kopan bir bağlantıdan sonra bağdaştırıcıyı serbest bırakır. Giriş ekranındaki **Bağlan** ile yeniden bağlanın.

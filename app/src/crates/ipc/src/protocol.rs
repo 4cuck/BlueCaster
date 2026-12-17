@@ -2334,6 +2334,10 @@ pub struct Settings {
     /// Off: the session ends and the adapter is released.
     #[serde(default = "yes")]
     pub auto_reconnect: bool,
+    /// Every start connects the last device, also after Disconnect or Exit
+    /// (off by default)
+    #[serde(default)]
+    pub connect_at_startup: bool,
     /// The suggestion to install VB-CABLE was closed: Settings still offers it
     #[serde(default)]
     pub vb_cable_note_hidden: bool,

@@ -68,6 +68,8 @@ def add_arguments(parser):
                         help='reject an Enable with the Game context with Unspecified Error (0x0E)')
     parser.add_argument('--reject-7500-enable', action='store_true',
                         help='reject an Enable of an ASE with 7.5 ms frames with Unspecified Error (0x0E)')
+    parser.add_argument('--targeted-announcement', action='store_true',
+                        help='advertise ASCS / CAS targeted announcements (asks a known central to connect)')
     parser.add_argument('--game-codec', action='store_true',
                         help="also list Game Mode's vendor codec (FF 0A00 0200) in the sink PACs")
 
@@ -230,12 +232,13 @@ def configure_sink(sink, args):
             ase.on_enable = lambda metadata, ase=ase, enable=ase.on_enable: reject_7500_enable(
                 sink, ase, enable, metadata)
 
-    # ASCS: general announcement, available sink contexts, no metadata;
-    # CAS: general announcement
+    # ASCS: general announcement (targeted with --targeted-announcement),
+    # available sink contexts, no metadata; CAS: the same announcement
+    announcement = 0x01 if getattr(args, 'targeted_announcement', False) else 0x00
     sink.adv_structures.append((AdvertisingData.SERVICE_DATA_16_BIT_UUID, struct.pack(
-        '<HBHHB', 0x184E, 0x00, CONTEXTS, 0, 0)))
+        '<HBHHB', 0x184E, announcement, CONTEXTS, 0, 0)))
     sink.adv_structures.append((AdvertisingData.SERVICE_DATA_16_BIT_UUID, struct.pack(
-        '<HB', 0x1853, 0x00)))
+        '<HB', 0x1853, announcement)))
 
 
 async def start(sink, args):
