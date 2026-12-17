@@ -9270,7 +9270,7 @@ mod tests {
         // The maker its Device ID record gives, once read
         assert_eq!(remote_chip(&d).unwrap().device_id, None);
         d.device_id = Some(bt_host::DeviceId { source: 1, vendor: 0x0094, product: 0x0107 });
-        assert_eq!(remote_chip(&d).unwrap().device_id.as_deref(), Some("Airoha (0x0094), product 0x0107"));
+        assert_eq!(remote_chip(&d).unwrap().device_id.as_deref(), Some("Airoha (0x0094), product 0x0107, chip maker"));
         let only_id = bt_host::LinkDetails { device_id: d.device_id, ..Default::default() };
         assert!(remote_chip(&only_id).is_some_and(|c| c.company.is_none() && c.device_id.is_some()));
         d.central = Some(true);
