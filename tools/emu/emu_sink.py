@@ -764,7 +764,7 @@ class HuaweiEarbuds:
         if command == 0x2BA3:
             dlc.write(huawei_packet(command, [(2, bytes([self.mode]))]))
         elif command == 0x2B2F:
-            dlc.write(huawei_packet(command, [(1, bytes([self.dual])]))
+            dlc.write(huawei_packet(command, [(1, bytes([self.dual]))]))
         elif command == 0x2B6C and params[:1] == b'\x01':
             self.low_latency = params[2]
             dlc.write(huawei_packet(command, [(2, bytes([self.low_latency]))]))
