@@ -12,7 +12,8 @@
 //! too. A maker whose headphones advertise their control service at an LE
 //! address of their own finds that address first ([`GattPlace::at`]); its
 //! protocol then checks that the headphones it reached are the ones streamed
-//! to ([`GattPlace::classic`]) before it sends anything else. It is a link of its own, without pairing, set up by the LE core
+//! to ([`GattPlace::classic`]) before it sends anything else. It is a link of
+//! its own, without pairing, set up by the LE core
 //! that LE Audio and hearing aids use, which serialises it with their
 //! connections (one LE connection is set up at a time). It is not opened
 //! while LE Audio holds a link to the same device, while an LE Audio device
@@ -185,8 +186,6 @@ pub fn holds(addr: [u8; 6]) -> bool {
     links().iter().any(|l| l.addr == addr || l.le_addr == addr) || opening().contains(&addr)
 }
 
-/// One look at the link while no notification came: whether it is gone,
-/// once [`LINK_MISSES`] looks in a row found it down (`connected` false)
 /// One receiver for the values of several: each comes on it as it arrives,
 /// and it ends once all of them ended (the link went)
 fn merged<const N: usize>(receivers: [Receiver<Vec<u8>>; N]) -> Receiver<Vec<u8>> {
@@ -207,6 +206,8 @@ fn merged<const N: usize>(receivers: [Receiver<Vec<u8>>; N]) -> Receiver<Vec<u8>
     rx
 }
 
+/// One look at the link while no notification came: whether it is gone,
+/// once [`LINK_MISSES`] looks in a row found it down (`connected` false)
 fn link_gone(misses: &mut u32, connected: bool) -> bool {
     if connected {
         *misses = 0;
