@@ -21,6 +21,7 @@
 pub mod apple;
 pub mod audio_technica;
 pub mod bose;
+pub mod bowers_wilkins;
 pub mod cambridge;
 mod channel;
 pub mod control;
@@ -30,6 +31,7 @@ pub mod fiio;
 pub mod gatt;
 pub mod huawei;
 pub mod jabra;
+pub mod jbl;
 pub mod moondrop;
 pub mod nothing;
 pub mod onemore;
@@ -137,6 +139,8 @@ pub const SENNHEISER: &str = "sennheiser";
 pub const GOOGLE: &str = "google";
 pub const TOZO: &str = "tozo";
 pub const JABRA: &str = "jabra";
+pub const JBL: &str = "jbl";
+pub const BOWERS_WILKINS: &str = "bowers_wilkins";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -485,6 +489,34 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: None,
         control: Some(jabra::CONTROL),
+        untested: true,
+    },
+    // JBL (Harman): the battery, noise control and the equalizer of the
+    // models their app reaches over Bluetooth LE; the model the headphones
+    // report decides
+    Vendor {
+        id: JBL,
+        name: "JBL",
+        ids: &[(ID_SOURCE_BLUETOOTH, jbl::COMPANY)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(jbl::CONTROL),
+        untested: true,
+    },
+    // Bowers & Wilkins: the battery, noise control and the equalizer over
+    // Bluetooth LE, at an address of the headphones' own; found by their
+    // advert, and checked against the classic address they report
+    Vendor {
+        id: BOWERS_WILKINS,
+        name: "Bowers & Wilkins",
+        ids: &[],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(bowers_wilkins::CONTROL),
         untested: true,
     },
 ];
@@ -1091,6 +1123,12 @@ mod tests {
         assert_eq!(of(id(1, 0x0FA6)).map(|v| v.id), Some(UGREEN));
         assert_eq!(of(id(1, 0x04A5)).map(|v| v.id), Some(FIIO));
         assert_eq!(of(id(1, 0x0B9E)).map(|v| v.id), Some(CAMBRIDGE_AUDIO));
+        assert_eq!(of(id(1, 0x0ECB)).map(|v| v.id), Some(JBL));
+        // The same number as a USB vendor id is not JBL's Device ID
+        assert_eq!(of(id(2, 0x0ECB)).map(|v| v.id), None);
+        // Bowers & Wilkins: no Device ID known, developer mode's Always only
+        assert!(vendor(BOWERS_WILKINS).is_some_and(|v| v.ids.is_empty() && v.untested));
+        assert!(vendor(JBL).is_some_and(|v| v.untested));
         // Airoha, Realtek: the chip makers these build on tell no maker
         assert_eq!(of(id(1, 0x0094)).map(|v| v.id), None);
         assert_eq!(of(id(1, 0x005D)).map(|v| v.id), None);
