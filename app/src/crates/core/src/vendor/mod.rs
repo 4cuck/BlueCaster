@@ -270,9 +270,10 @@ pub const VENDORS: &[Vendor] = &[
         control: Some(earfun::CONTROL),
         untested: true,
     },
-    // Panasonic's Technics: LDAC with the connection mode that includes it.
-    // Their control service is their chip maker's, shared with other makers;
-    // the model the earbuds report decides whether it is written.
+    // Panasonic's Technics: LDAC with the connection mode that includes it,
+    // and noise control. Their control service is their chip maker's, shared
+    // with other makers; the model the earbuds report decides whether
+    // anything more is sent.
     Vendor {
         id: TECHNICS,
         name: "Technics",
@@ -281,7 +282,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(technics::SWITCH),
-        control: None,
+        control: Some(technics::CONTROL),
         untested: true,
     },
     // Edifier: LDAC turned on as in their app. Their control service is their

@@ -60,7 +60,7 @@ pub const CONTROL: Control = Control { places, protocol };
 /// The serial ports a probe may open ([`super::probe::serial_places`]),
 /// channel 1 first: Baseus' control channel on every model seen
 fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
-    channel_one_first(super::probe::places(host, addr))
+    channel_one_first(super::probe::places(host, addr, "Baseus"))
 }
 
 fn channel_one_first(mut places: Vec<Place>) -> Vec<Place> {

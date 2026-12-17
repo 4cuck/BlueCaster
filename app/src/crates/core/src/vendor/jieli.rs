@@ -60,8 +60,10 @@ pub const NAME: &str = "Jieli chip";
 
 /// Noise control, equalizer and batteries over the serial port service
 /// ([`super::Vendor::control`])
-pub const CONTROL: Control =
-    Control { places: |host, addr| super::probe::places(host, addr), protocol: |_| Box::new(ChipProtocol::default()) };
+pub const CONTROL: Control = Control {
+    places: |host, addr| super::probe::places(host, addr, NAME),
+    protocol: |_| Box::new(ChipProtocol::default()),
+};
 
 const START: [u8; 3] = [0xFE, 0xDC, 0xBA];
 const END: u8 = 0xEF;

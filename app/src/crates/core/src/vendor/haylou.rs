@@ -54,7 +54,7 @@ const CONTROL_SERVICE: &str = "0000fd3d-0000-1000-8000-00805f9b34fb";
 
 fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
     let mut places = vec![Place::Service(CONTROL_SERVICE)];
-    places.extend(super::probe::places(host, addr));
+    places.extend(super::probe::places(host, addr, "Haylou"));
     places
 }
 
