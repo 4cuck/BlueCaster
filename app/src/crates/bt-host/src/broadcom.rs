@@ -543,6 +543,8 @@ pub const ADAPTERS: &[(u16, u16, &[&str])] = &[
     (0x413C, 0x8156, &[]),
     (0x413C, 0x8160, &[]),
     (0x413C, 0x8187, &[]),
+    // Dell Wireless 375: in bcbtumsLD.inf of driver 12.0.0.8049 only, no patch
+    (0x413C, 0x8188, &[]),
     (0x413C, 0x8197, &["BCM20702A1_001.002.014.1443.1447.hex", "BCM20702A1_001.002.014.1315.1411.hex"]),
 ];
 

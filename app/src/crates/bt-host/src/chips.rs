@@ -283,6 +283,13 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     // 13D3:3550 and 13D3:3560 (also in its MT7921 driver 1.3.12).
     // 0489:E116, 13D3:3613 and 13D3:3631: in MediaTek's MT79xx drivers
     // 1.1146.0.576 to 1.1147.0.629 (mtkbt_v2.dat), missing before.
+    // 0489:E193: in 26.40.3.71, under the same install section as MT7925
+    // IDs. 0E8D:E028 there has a section of its own and nothing says which
+    // chip it is, so it is left out. 13D3:3598 and 35F5:7922: in 25.40.2.227 to
+    // 26.40.2.229 (mtkbt.dat), which ship MT7902 / MT7922 / MT7961 firmware
+    // only. 26.40.3.71 also lists 0E8D:7928 and 0E8D:7935, left out: it
+    // ships firmware for a new chip (MT7935) whose start the loader does not
+    // know, so they stay unsupported.
     (ChipVendor::MediaTek, 0x0489, 0xE0C8),
     (ChipVendor::MediaTek, 0x0489, 0xE0CD),
     (ChipVendor::MediaTek, 0x0489, 0xE0D7),
@@ -328,6 +335,7 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::MediaTek, 0x0489, 0xE15E),
     (ChipVendor::MediaTek, 0x0489, 0xE174),
     (ChipVendor::MediaTek, 0x0489, 0xE18E),
+    (ChipVendor::MediaTek, 0x0489, 0xE193),
     (ChipVendor::MediaTek, 0x04CA, 0x3801),
     (ChipVendor::MediaTek, 0x04CA, 0x3802),
     (ChipVendor::MediaTek, 0x04CA, 0x3804),
@@ -386,6 +394,7 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::MediaTek, 0x13D3, 0x3594),
     (ChipVendor::MediaTek, 0x13D3, 0x3596),
     (ChipVendor::MediaTek, 0x13D3, 0x3597),
+    (ChipVendor::MediaTek, 0x13D3, 0x3598),
     (ChipVendor::MediaTek, 0x13D3, 0x3602),
     (ChipVendor::MediaTek, 0x13D3, 0x3603),
     (ChipVendor::MediaTek, 0x13D3, 0x3604),
@@ -416,12 +425,17 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::MediaTek, 0x15A9, 0x0047),
     (ChipVendor::MediaTek, 0x2C7C, 0x7009),
     (ChipVendor::MediaTek, 0x2C7C, 0x700A),
+    (ChipVendor::MediaTek, 0x35F5, 0x7922),
     // Qualcomm ROME, WCN6855 and WCN785x (crate::qualcomm): the USB IDs
     // of Qualcomm's Windows drivers 10.0.0.1272 (QCA61x4, QCA9377; not its
     // QCA6290, 0CF3:E400), 2.0.0.1400 and 1.0.0.1858 (WCN6855, FastConnect
     // 6900) and 3.1.0.1794 (WCN785x, FastConnect 7800). The loader reads
     // the ROM version itself and refuses another chip before sending
     // anything. None has been tried yet.
+    // 0CF3:535B, 0CF3:E007, 0CF3:E009 and 0CF3:E010 (QCA6174A, QCA61x4A,
+    // QCA9377): in other packages of the ROME driver (atheros_bth.inf), some
+    // of 10.0.0.1272 too, but not in the one above. 0489:E0DE: in
+    // other WCN6855 packages (BtFilter.inf), 1.0.0.1076 among them.
     (ChipVendor::Qualcomm, 0x045E, 0x00EB),
     (ChipVendor::Qualcomm, 0x045E, 0x0C9E),
     (ChipVendor::Qualcomm, 0x0489, 0xE092),
@@ -440,6 +454,7 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::Qualcomm, 0x0489, 0xE0CE),
     (ChipVendor::Qualcomm, 0x0489, 0xE0D0),
     (ChipVendor::Qualcomm, 0x0489, 0xE0D6),
+    (ChipVendor::Qualcomm, 0x0489, 0xE0DE),
     (ChipVendor::Qualcomm, 0x0489, 0xE0DF),
     (ChipVendor::Qualcomm, 0x0489, 0xE0E1),
     (ChipVendor::Qualcomm, 0x0489, 0xE0E3),
@@ -485,6 +500,10 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::Qualcomm, 0x0B05, 0x182B),
     (ChipVendor::Qualcomm, 0x0B05, 0x1868),
     (ChipVendor::Qualcomm, 0x0CF3, 0x3200),
+    (ChipVendor::Qualcomm, 0x0CF3, 0x535B),
+    (ChipVendor::Qualcomm, 0x0CF3, 0xE007),
+    (ChipVendor::Qualcomm, 0x0CF3, 0xE009),
+    (ChipVendor::Qualcomm, 0x0CF3, 0xE010),
     (ChipVendor::Qualcomm, 0x0CF3, 0xE300),
     (ChipVendor::Qualcomm, 0x0CF3, 0xE301),
     (ChipVendor::Qualcomm, 0x0CF3, 0xE302),
@@ -796,9 +815,11 @@ pub fn vendor_for_usb(vid: u16, pid: u16, realtek_pid: Option<u16>) -> ChipVendo
         // BT400, laptop modules): the IDs of Broadcom's Windows driver
         _ if crate::broadcom::is_broadcom_usb(vid, pid) => ChipVendor::Broadcom,
         // Barrot ROM dongles (Linux btusb's Barrot entries, and 0x0001,
-        // whose probe report gave Barrot's company ID, #616); not the whole
-        // VID: no list says which other devices use it
-        0x33FA if matches!(pid, 0x0001 | 0x0010 | 0x0012) => ChipVendor::Barrot,
+        // whose probe report gave Barrot's company ID, #616; 0x0013 and
+        // 0x0014: "Bluetooth 6.0 Adapter" in Barrot's Windows drivers
+        // 11.8.41.844 and 11.12.42.966); not the whole VID: no list says which
+        // other devices use it
+        0x33FA if matches!(pid, 0x0001 | 0x0010 | 0x0012 | 0x0013 | 0x0014) => ChipVendor::Barrot,
         // Marvell AVASTAR Bluetooth of Wi-Fi combos (Linux btusb's Marvell
         // IDs, 0x204B/0x204C from Windows driver lists); the VID is also on
         // Marvell's Wi-Fi and other devices
