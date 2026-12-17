@@ -405,8 +405,9 @@ pub const VENDORS: &[Vendor] = &[
         control: Some(soundpeats::CONTROL),
         untested: true,
     },
-    // QCY: LDAC with the app's LDAC setting, over Bluetooth LE; found by
-    // their advert, which carries the classic address
+    // QCY: LDAC with the app's LDAC setting, noise control, batteries and
+    // the custom equalizer, over Bluetooth LE; found by their advert, which
+    // carries the classic address
     Vendor {
         id: QCY,
         name: "QCY",
@@ -415,7 +416,7 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(qcy::SWITCH),
-        control: None,
+        control: Some(qcy::CONTROL),
         untested: true,
     },
     // Moondrop: LDAC with the app's codec setting; their feature list must

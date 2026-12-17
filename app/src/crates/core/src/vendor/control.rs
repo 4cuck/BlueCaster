@@ -654,6 +654,7 @@ fn run(
                 true,
                 |p| match p {
                     Place::Gatt(g) => super::gatt::open(host, device, g, sink()),
+                    Place::GattAdvertised(a) => super::gatt::open_advertised(host, device, a, sink()),
                     _ => open_place(host, device, p, sink()),
                 },
             );

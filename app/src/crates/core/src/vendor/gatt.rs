@@ -17,6 +17,10 @@
 //! session ends: the stream ended, the app exits or another app takes the
 //! earbuds over. While the link is ours, the IPC GATT passthrough does not
 //! offer the device ([`holds`]).
+//!
+//! Some earbuds answer their maker's app at an LE address of their own,
+//! which their advertisement ties to the classic one ([`Advertised`]): the
+//! maker's module finds that address, and the link goes there instead.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -38,6 +42,25 @@ pub struct GattPlace {
 impl std::fmt::Debug for GattPlace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "LE service {:04X}", self.service)
+    }
+}
+
+/// A maker's GATT control service at the LE address the earbuds advertise
+/// it from ([`super::Place::GattAdvertised`]). `find` looks for the
+/// advertisement that names the classic address and returns the address it
+/// came from; None: not seen, nothing is opened. The command
+/// characteristic may also take writes with response: those are used when
+/// it does not take writes without.
+#[derive(Clone, Copy)]
+pub struct Advertised {
+    pub place: GattPlace,
+    pub find: fn(&BtHost, [u8; 6]) -> Option<LeAddr>,
+}
+
+impl std::fmt::Debug for Advertised {
+    // No address: it goes to the log
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} at its advertised address", self.place)
     }
 }
 
@@ -70,7 +93,11 @@ struct Link {
     device: LeDeviceId,
     /// The classic address the link went to
     addr: [u8; 6],
+    /// The LE address it went to: the classic one, or the advertised one
+    le: [u8; 6],
     command: u16,
+    /// Commands go as writes with response
+    with_response: bool,
     /// Set when the link is closed by us: its thread then ends quietly
     closed: Arc<AtomicBool>,
 }
@@ -107,7 +134,7 @@ impl Drop for Opening {
 /// earbuds' control service takes one client, and the link closes when
 /// noise control ends.
 pub fn holds(addr: [u8; 6]) -> bool {
-    links().iter().any(|l| l.addr == addr) || opening().contains(&addr)
+    links().iter().any(|l| l.addr == addr || l.le == addr) || opening().contains(&addr)
 }
 
 /// One look at the link while no notification came: whether it is gone,
@@ -134,14 +161,27 @@ fn short(uuid16: u16, uuid128: &[u8; 16]) -> u16 {
 
 /// The value handles of the command and answer characteristics: in the
 /// maker's service, or else in a service that has both
+#[cfg(test)]
 fn find(services: &[LeGattService], place: &GattPlace) -> Option<(u16, u16)> {
+    find_with(services, place, false).map(|(command, answers, _)| (command, answers))
+}
+
+/// As [`find`]; with `writes`, the command characteristic is written with
+/// response when it takes that, as the maker's app does, else without. The
+/// last value: whether commands go with response.
+fn find_with(services: &[LeGattService], place: &GattPlace, writes: bool) -> Option<(u16, u16, bool)> {
     const WRITE_WITHOUT_RESPONSE: u16 = 0x04;
+    const WRITE: u16 = 0x08;
     const NOTIFY: u16 = 0x10;
     let in_service = |s: &LeGattService| {
         let chr = |uuid, property| {
             s.chars.iter().find(|c| short(c.uuid16, &c.uuid128) == uuid && c.properties & property != 0)
         };
-        Some((chr(place.command, WRITE_WITHOUT_RESPONSE)?.value_handle, chr(place.answers, NOTIFY)?.value_handle))
+        let answers = chr(place.answers, NOTIFY)?.value_handle;
+        if writes && let Some(c) = chr(place.command, WRITE) {
+            return Some((c.value_handle, answers, true));
+        }
+        Some((chr(place.command, WRITE_WITHOUT_RESPONSE)?.value_handle, answers, false))
     };
     let (own, other): (Vec<_>, Vec<_>) = services.iter().partition(|s| short(s.uuid16, &s.uuid128) == place.service);
     own.into_iter().chain(other).find_map(in_service)
@@ -183,9 +223,47 @@ pub(super) fn open(
         tracing::info!("earbuds control: no LE link to the earbuds now ({why})");
         return Some(Err(RfcommError::Busy));
     }
+    open_at(host, addr, LeAddr { addr, addr_type: LeAddr::PUBLIC }, place, false, sink)
+}
+
+/// As [`open`], at the LE address the earbuds advertise `place` from: not
+/// opened (`ServiceNotFound`) when their advertisement is not seen
+pub(super) fn open_advertised(
+    host: &Arc<BtHost>,
+    addr: [u8; 6],
+    place: &Advertised,
+    sink: RfcommSink,
+) -> Option<Result<u32, RfcommError>> {
+    if !host.le_ready() && !host.asha_ready() {
+        tracing::info!("earbuds control: Bluetooth LE is not running, the earbuds' LE control is not reached");
+        return Some(Err(RfcommError::ServiceNotFound));
+    }
+    if let Some(why) = busy(host, addr) {
+        tracing::info!("earbuds control: no LE link to the earbuds now ({why})");
+        return Some(Err(RfcommError::Busy));
+    }
+    let Some(at) = (place.find)(host, addr) else { return Some(Err(RfcommError::ServiceNotFound)) };
+    if let Some(why) = busy(host, at.addr) {
+        tracing::info!("earbuds control: no LE link to the earbuds now ({why})");
+        return Some(Err(RfcommError::Busy));
+    }
+    open_at(host, addr, at, &place.place, true, sink)
+}
+
+/// Opens the LE link at `at` for the device whose classic address is `addr`
+/// ([`open`]); `writes`: commands may go with response ([`find_with`])
+fn open_at(
+    host: &Arc<BtHost>,
+    addr: [u8; 6],
+    at: LeAddr,
+    place: &GattPlace,
+    writes: bool,
+    sink: RfcommSink,
+) -> Option<Result<u32, RfcommError>> {
     // Out of the IPC GATT passthrough from the start (holds)
     let _opening = Opening::new(addr);
-    let device = match host.le_connect_unsecured(LeAddr { addr, addr_type: LeAddr::PUBLIC }, "", CONNECT_TIMEOUT) {
+    let _opening_le = (at.addr != addr).then(|| Opening::new(at.addr));
+    let device = match host.le_connect_unsecured(at, "", CONNECT_TIMEOUT) {
         Ok(d) => d,
         Err(e) if e == ANOTHER_CONNECT => {
             tracing::info!("earbuds control: no LE link to the earbuds now ({e})");
@@ -196,7 +274,7 @@ pub(super) fn open(
             return Some(Err(RfcommError::ServiceNotFound));
         }
     };
-    let Some((command, answers)) = find(&host.le_services(device), place) else {
+    let Some((command, answers, with_response)) = find_with(&host.le_services(device), place, writes) else {
         tracing::info!("earbuds control: no {place:?} over LE");
         host.le_disconnect(device);
         return Some(Err(RfcommError::ServiceNotFound));
@@ -211,7 +289,7 @@ pub(super) fn open(
     };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed).max(FIRST_ID);
     let closed = Arc::new(AtomicBool::new(false));
-    links().push(Link { id, device, addr, command, closed: closed.clone() });
+    links().push(Link { id, device, addr, le: at.addr, command, with_response, closed: closed.clone() });
     let thread_host = host.clone();
     let mut sink = sink;
     let spawned = std::thread::Builder::new().name("earbuds-gatt".into()).spawn(move || {
@@ -264,13 +342,20 @@ pub(super) fn open(
 /// gone. A frame the link cannot take (longer than its MTU allows) is
 /// dropped, and the link stays.
 pub(super) fn send(host: &BtHost, id: u32, frame: Vec<u8>) -> bool {
-    let Some((device, command)) = links().iter().find(|l| l.id == id).map(|l| (l.device, l.command)) else {
+    let Some((device, command, with_response)) =
+        links().iter().find(|l| l.id == id).map(|l| (l.device, l.command, l.with_response))
+    else {
         return false;
     };
     let len = frame.len();
     let mut tries = 0;
     loop {
-        match host.le_write_command(device, command, frame.clone()) {
+        let sent = if with_response {
+            host.le_write(device, command, frame.clone())
+        } else {
+            host.le_write_command(device, command, frame.clone())
+        };
+        match sent {
             Ok(()) => return true,
             Err(bt_host::LE_NO_ANSWER) => return false,
             // The ATT bearer cannot send now: a moment later
@@ -389,11 +474,56 @@ mod tests {
         assert!(holds(addr) && !holds(other));
         // Open: held by its link once it is listed
         let id = u32::MAX - 7;
-        links().push(Link { id, device: LeDeviceId(0xEE01), addr, command: 3, closed: Arc::default() });
+        links().push(Link {
+            id,
+            device: LeDeviceId(0xEE01),
+            addr,
+            le: addr,
+            command: 3,
+            with_response: false,
+            closed: Arc::default(),
+        });
         drop(opening);
         assert!(holds(addr) && !holds(other));
         links().retain(|l| l.id != id);
         assert!(!holds(addr));
+        // A link at an advertised LE address: held by either address
+        let classic = [0x94, 0x4B, 0xF8, 0xEE, 0xEE, 0x03];
+        let le = [0x94, 0x4B, 0xF8, 0xEE, 0xEE, 0x04];
+        let id = u32::MAX - 8;
+        links().push(Link {
+            id,
+            device: LeDeviceId(0xEE02),
+            addr: classic,
+            le,
+            command: 3,
+            with_response: true,
+            closed: Arc::default(),
+        });
+        assert!(holds(classic) && holds(le) && !holds(other));
+        links().retain(|l| l.id != id);
+        assert!(!holds(classic) && !holds(le));
+    }
+
+    #[test]
+    fn an_advertised_place_may_take_writes_with_response() {
+        const QCY: GattPlace = GattPlace { service: 0xA001, command: 0x1001, answers: 0x1002 };
+        // Write with response where the command takes it, as the maker's
+        // app does; without, where it takes only that
+        let s = [service(0xA001, [0; 16], vec![chr(0x1001, [0; 16], 3, 0x0C), chr(0x1002, [0; 16], 5, 0x12)])];
+        assert_eq!(find_with(&s, &QCY, true), Some((3, 5, true)));
+        assert_eq!(find_with(&s, &QCY, false), Some((3, 5, false)));
+        let s = [service(0xA001, [0; 16], vec![chr(0x1001, [0; 16], 3, 0x04), chr(0x1002, [0; 16], 5, 0x12)])];
+        assert_eq!(find_with(&s, &QCY, true), Some((3, 5, false)));
+        // Write with response only: not for a place that does not ask for it
+        let s = [service(0xA001, [0; 16], vec![chr(0x1001, [0; 16], 3, 0x08), chr(0x1002, [0; 16], 5, 0x12)])];
+        assert_eq!(find_with(&s, &QCY, true), Some((3, 5, true)));
+        assert_eq!(find(&s, &QCY), None);
+        // Not writable at all, answers that do not notify
+        let s = [service(0xA001, [0; 16], vec![chr(0x1001, [0; 16], 3, 0x02), chr(0x1002, [0; 16], 5, 0x12)])];
+        assert_eq!(find_with(&s, &QCY, true), None);
+        let s = [service(0xA001, [0; 16], vec![chr(0x1001, [0; 16], 3, 0x08), chr(0x1002, [0; 16], 5, 0x02)])];
+        assert_eq!(find_with(&s, &QCY, true), None);
     }
 
     #[test]
