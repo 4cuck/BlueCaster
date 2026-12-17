@@ -74,7 +74,8 @@ pub struct Probe {
 /// UGREEN's and 1MORE's frames are their own: no other protocol known
 /// takes them for a request, but nothing is known either of what other
 /// firmware does with them, so they come last, 1MORE's (the least known)
-/// after UGREEN's.
+/// after UGREEN's. Jieli's own protocol, which earbuds of many brands on
+/// its chips keep, comes after every maker's.
 pub const PROBES: &[Probe] = &[
     Probe { vendor: super::SOUNDPEATS, fits: any_serial_port },
     Probe { vendor: super::EARFUN, fits: any_serial_port },
@@ -85,6 +86,8 @@ pub const PROBES: &[Probe] = &[
     // A firmware update service beside the serial port: the earbuds seen are
     // on Bestechnic's chips
     Probe { vendor: super::ONEMORE, fits: update_service_beside },
+    // The chip maker's own protocol, on the same signs as UGREEN's
+    Probe { vendor: super::JIELI, fits: jieli },
 ];
 
 /// The probe of a maker, if it has one
@@ -232,9 +235,10 @@ mod tests {
         );
         // No Device ID at all: the same
         assert_eq!(candidates(A, &[serial(1, None)], None).len(), 3);
-        // Jieli's default record and its serial port's name: UGREEN too
+        // Jieli's default record and its serial port's name: UGREEN too,
+        // then the chip maker's own protocol
         let jieli = [device_id(1, 0x05D6, 0x000A), serial(1, Some("JL_SPP"))];
-        assert_eq!(candidates(A, &jieli, None).last(), Some(&super::super::UGREEN));
+        assert_eq!(candidates(A, &jieli, None).last_chunk(), Some(&[super::super::UGREEN, super::super::JIELI]));
         assert!(candidates(A, &[serial(1, Some("JL_SPP"))], None).contains(&super::super::UGREEN));
         // Bestechnic's update service beside the serial port: 1MORE too
         let bes = [device_id(1, 0x02B0, 0x0000), ota(13), serial(18, Some("Spp1"))];

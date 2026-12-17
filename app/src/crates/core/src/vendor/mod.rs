@@ -30,6 +30,7 @@ pub mod fiio;
 pub mod gatt;
 pub mod huawei;
 pub mod jabra;
+pub mod jieli;
 pub mod moondrop;
 pub mod nothing;
 pub mod onemore;
@@ -137,6 +138,7 @@ pub const SENNHEISER: &str = "sennheiser";
 pub const GOOGLE: &str = "google";
 pub const TOZO: &str = "tozo";
 pub const JABRA: &str = "jabra";
+pub const JIELI: &str = "jieli";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -485,6 +487,20 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: None,
         control: Some(jabra::CONTROL),
+        untested: true,
+    },
+    // Earbuds on Jieli's chips with the chip maker's own control protocol,
+    // whatever their brand: probed after the makers above ([`probe`]); only
+    // a valid answer in that protocol decides
+    Vendor {
+        id: JIELI,
+        name: jieli::NAME,
+        ids: &[],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: None,
+        control: Some(jieli::CONTROL),
         untested: true,
     },
 ];
