@@ -2327,7 +2327,7 @@ LINK_CASES = {
     # and its noise control works. Nothing of SoundPEATS' but that read.
     'earfun-probe': (EARFUN_SINK + ['--earfun', 'aptx', '--earfun-nc', '--device-id', '1:000A:FFFF'],
                      ['--duration', '20', '--ipc'], [
-        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop \(3 by a probe\)', True),
+        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop, Baseus, QCY \(4 by a probe\)', True),
         ('bluecaster.log', r'SoundPEATS: model code TW600-3091 is EarFun.s, nothing written.*'
                            r'SoundPEATS: no answer of theirs to the probe, trying EarFun instead', True),
         ('bluecaster.log', r'EarFun: the earbuds answered its probe as theirs', True),

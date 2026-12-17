@@ -1758,7 +1758,8 @@ fn advertised_maker(
     list: &mut Vec<(vendor::control::Pick, &'static str, &'static vendor::control::Control)>,
 ) -> bool {
     use vendor::control::Pick;
-    if list.iter().any(|&(pick, ..)| pick == Pick::Claimed) {
+    // A maker claims them, or developer mode's Always names one: no scan
+    if list.iter().any(|&(pick, ..)| matches!(pick, Pick::Claimed | Pick::Always)) {
         return false;
     }
     let le = host.le_ready() || host.asha_ready();
