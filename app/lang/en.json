@@ -644,6 +644,8 @@
   "ui.dev.controller_media_max_hint": "1 to 32 (no limit if empty). Packets over the limit wait in the send queue.",
   "ui.dev.silence_behind": "Delay silence fill by half a period",
   "ui.dev.silence_behind_hint": "Keeps delay from growing each time audio resumes. Takes effect on the next stream.",
+  "ui.dev.media_flush_off": "Send late audio instead of dropping it",
+  "ui.dev.media_flush_off_hint": "Late audio adds delay that lasts until the stream restarts. Takes effect the next time the headphones connect.",
   "ui.dev.encode_at_send": "Encode at send time",
   "ui.dev.encode_at_send_hint": "With ABR on, audio delayed by a stall is sent at the lower bit rate.\nFor SBC, SBC XQ, LDAC, LHDC V5 and aptX Adaptive.",
   "ui.dev.keep_bitrate_on_slow_link": "Keep the bit rate when the link slows after a call",

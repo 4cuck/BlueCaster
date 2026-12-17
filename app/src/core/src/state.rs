@@ -670,6 +670,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             lhdcv5_bitrate_kbps: s.dev_overrides.lhdcv5_bitrate_kbps,
             opus_bitrate_kbps: s.dev_overrides.opus_bitrate_kbps,
             opus05_bitrate_kbps: s.dev_overrides.opus05_bitrate_kbps,
+            media_flush_off: s.dev_overrides.media_flush_off,
         },
         dev_vendors: s
             .dev_vendors
@@ -963,6 +964,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         lhdcv5_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.lhdcv5_bitrate_kbps, codec::dev::LHDCV5_KBPS),
         opus_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus_bitrate_kbps, codec::dev::OPUS_KBPS),
         opus05_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus05_bitrate_kbps, codec::dev::OPUS_KBPS),
+        media_flush_off: s.dev_overrides.media_flush_off,
     };
     // Known vendors and options only, defaults left out
     c.dev_vendors = s
