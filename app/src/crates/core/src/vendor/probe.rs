@@ -197,6 +197,37 @@ fn update_service_beside(records: &[SdpRecord]) -> bool {
     any_serial_port(records) && records.iter().any(is_update)
 }
 
+/// The maker whose earbuds only their LE advertisement tells: it carries
+/// their classic address ([`super::qcy`])
+pub const ADVERTISED: &str = super::QCY;
+
+/// Whether [`ADVERTISED`] is tried last for a device with these records,
+/// after the makers claimed and probed ([`super::control::Pick::Advertised`]):
+/// only while LE runs (`le`), when no Device ID names a maker (nor Jieli's:
+/// that maker's models on Jieli's chips speak another protocol), no vendor
+/// claims the device ([`candidates`]) and its mode is Auto
+pub fn advertised(addr: [u8; 6], records: &[SdpRecord], kept: Option<&str>, le: bool) -> Option<&'static str> {
+    advertised_in(addr, records, kept, le, super::mode)
+}
+
+/// [`advertised`], the maker's mode as `mode` gives it
+fn advertised_in(
+    addr: [u8; 6],
+    records: &[SdpRecord],
+    kept: Option<&str>,
+    le: bool,
+    mode: impl Fn(&str) -> super::Mode,
+) -> Option<&'static str> {
+    let d = bt_host::device_id(records);
+    let jieli = d.is_some_and(|d| (d.source, d.vendor) == (ID_SOURCE_BLUETOOTH, JIELI));
+    if !le || jieli || !no_maker(d) || mode(ADVERTISED) != super::Mode::Auto {
+        return None;
+    }
+    let claimed =
+        super::VENDORS.iter().any(|v| v.claim_at(addr, d, v.lists_own_service(records), kept == Some(v.id)).theirs());
+    (!claimed).then_some(ADVERTISED)
+}
+
 /// The pauses before the SDP records are asked for again while another
 /// query runs
 const RECORDS_RETRY: [Duration; 4] =
@@ -295,7 +326,7 @@ mod tests {
         // Jieli's record on channel 1, and Bestechnic's update service beside
         // channel 10: after UGREEN and 1MORE
         let jieli = [device_id(1, 0x05D6, 0x000A), serial(1, Some("JL_SPP"))];
-        assert_eq!(candidates(A, &jieli, None)[3..], [UGREEN, BASEUS, JIELI]);
+        assert_eq!(candidates(A, &jieli, None)[3..], [UGREEN, BASEUS, super::super::JIELI]);
         let bes = [device_id(1, 0x02B0, 0x0000), ota(13), serial(10, Some("Spp1"))];
         assert_eq!(candidates(A, &bes, None)[3..], [ONEMORE, HAYLOU]);
         // Neither on other channels, nor on the update service's
@@ -461,5 +492,35 @@ mod tests {
             let v = super::super::vendor(p.vendor).unwrap();
             assert!(v.control.is_some() && v.untested && v.services.is_empty(), "{}", p.vendor);
         }
+    }
+
+    #[test]
+    fn the_maker_found_by_its_advert_only_where_nothing_else_tells() {
+        use super::super::{Mode, QCY};
+        let auto = |_: &str| Mode::Auto;
+        // A chip maker's Device ID or none, LE running: tried last
+        for records in [vec![device_id(1, 0x000A, 0xFFFF)], vec![], vec![device_id(1, 0x02B0, 0), ota(13)]] {
+            assert_eq!(advertised_in(A, &records, None, true, auto), Some(QCY));
+            // No LE: no scan
+            assert_eq!(advertised_in(A, &records, None, false, auto), None);
+        }
+        // A maker's Device ID, its own service, its address block, the
+        // Device ID an earlier connection gave: never
+        assert_eq!(advertised_in(A, &[device_id(1, 0x0D72, 1)], None, true, auto), None);
+        assert_eq!(advertised_in(A, &[device_id(1, 0x0ECB, 1)], None, true, auto), None);
+        let sony = SdpRecord { classes: vec![super::super::sony::SERVICE_V2.into()], ..Default::default() };
+        assert_eq!(advertised_in(A, &[device_id(1, 0x0094, 1), sony], None, true, auto), None);
+        assert_eq!(advertised_in([0x94, 0x4B, 0xF8, 1, 2, 3], &[], None, true, auto), None);
+        assert_eq!(advertised_in(A, &[], Some(super::super::HUAWEI), true, auto), None);
+        // Jieli's Device ID: that maker's models there speak another protocol
+        assert_eq!(
+            advertised_in(A, &[device_id(1, 0x05D6, 0x000A), serial(1, Some("JL_SPP"))], None, true, auto),
+            None
+        );
+        // Never, or Always (tried as developer mode says): not as a last resort
+        for mode in [Mode::Never, Mode::Always] {
+            assert_eq!(advertised_in(A, &[], None, true, |id: &str| if id == QCY { mode } else { Mode::Auto }), None);
+        }
+        assert!(super::super::vendor(ADVERTISED).unwrap().control.is_some());
     }
 }

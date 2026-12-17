@@ -150,6 +150,20 @@ impl BtHost {
         self.le_run(RUN_TIMEOUT, |ctx| ctx.start_scan_with(SHARED_SCAN_INTERVAL, SHARED_SCAN_WINDOW)).is_some()
     }
 
+    /// [`BtHost::le_scan_start`] with the quiet scan of
+    /// [`BtHost::le_find_any_quietly`]: a short window every 200 ms, the
+    /// rest of the radio time left to a running stream
+    pub fn le_scan_start_quietly(&self) -> bool {
+        if !self.le_core_ready() {
+            return false;
+        }
+        tracing::info!("{}: quiet scan beside the stream", if self.le_on { "LE Audio" } else { "LE" });
+        self.le_run(RUN_TIMEOUT, |ctx| {
+            ctx.start_scan_with(super::core::QUIET_SCAN_INTERVAL, super::core::QUIET_SCAN_WINDOW)
+        })
+        .is_some()
+    }
+
     /// The advertisers of the running [`BtHost::le_scan_start`] so far
     pub fn le_scan_results(&self) -> Vec<LeScanResult> {
         self.le_run(RUN_TIMEOUT, |ctx| ctx.scan_results()).unwrap_or_default()

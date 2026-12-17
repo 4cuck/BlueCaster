@@ -112,6 +112,24 @@ fn uuid_text(u: &[u8; 16]) -> String {
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
 }
 
+/// A maker's GATT control service at the LE address the earbuds advertise it
+/// from ([`super::Place::GattAdvertised`]), looked for only when the place is
+/// opened: a scan beside the stream that must not run again for every retry.
+/// `find` looks for the advertisement that names the classic address and
+/// returns the address it came from; None: not seen, nothing is opened.
+#[derive(Clone, Copy)]
+pub struct Advertised {
+    pub place: GattPlace,
+    pub find: fn(&BtHost, [u8; 6]) -> Option<LeAddr>,
+}
+
+impl std::fmt::Debug for Advertised {
+    // No address: it goes to the log
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} at its advertised address", self.place)
+    }
+}
+
 /// How long the LE link and its service discovery may take before the place
 /// is given up
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -463,6 +481,26 @@ pub(super) fn disconnect(host: &BtHost, id: u32) {
         host.le_disconnect(l.device);
         tracing::info!("earbuds control: LE link closed");
     }
+}
+
+/// As [`open`], at the LE address the earbuds advertise the place from: not
+/// opened (`ServiceNotFound`) when their advertisement is not seen
+pub(super) fn open_advertised(
+    host: &Arc<BtHost>,
+    addr: [u8; 6],
+    place: &Advertised,
+    sink: RfcommSink,
+) -> Option<Result<u32, RfcommError>> {
+    if !host.le_ready() && !host.asha_ready() {
+        tracing::info!("earbuds control: Bluetooth LE is not running, the earbuds' LE control is not reached");
+        return Some(Err(RfcommError::ServiceNotFound));
+    }
+    if let Some(why) = busy(host, addr) {
+        tracing::info!("earbuds control: no LE link to the earbuds now ({why})");
+        return Some(Err(RfcommError::Busy));
+    }
+    let Some(at) = (place.find)(host, addr) else { return Some(Err(RfcommError::ServiceNotFound)) };
+    open(host, addr, &GattPlace { at: Some(at), ..place.place }, sink)
 }
 
 #[cfg(test)]

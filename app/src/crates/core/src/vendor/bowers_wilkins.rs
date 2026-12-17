@@ -160,8 +160,9 @@ fn advertised_model(r: &LeScanResult) -> Option<usize> {
     product_code(&r.adv).or_else(|| product_code(&r.scan_rsp)).and_then(model_of)
 }
 
-/// How long the headphones' advert is looked for
-const SCAN_TIME: Duration = Duration::from_secs(4);
+/// How long the headphones' advert is looked for, with a quiet scan: a
+/// stream runs beside it
+const SCAN_TIME: Duration = Duration::from_secs(6);
 /// Advertisers tried at most
 const MAX_PLACES: usize = 3;
 
@@ -177,7 +178,13 @@ fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
         tracing::info!("{NAME}: no LE scan for the headphones now ({why})");
         return Vec::new();
     }
-    let places = places_in(&host.le_scan(SCAN_TIME), addr);
+    if !host.le_scan_start_quietly() {
+        return Vec::new();
+    }
+    std::thread::sleep(SCAN_TIME);
+    let found = host.le_scan_results();
+    host.le_scan_stop();
+    let places = places_in(&found, addr);
     tracing::info!("{NAME}: {} advertiser(s) with a known product code", places.len());
     places
 }
