@@ -1192,16 +1192,17 @@ class SoundcoreEarbuds:
     """The control service of Soundcore earbuds: LDAC is listed while its
     setting is on. The service UUID ends in the model's digits. model b3947
     answers the setting's own read and sends the change after a write;
-    b3035 reports the setting only in its state (byte 81); b3999 in neither.
-    silent: nothing answered. no_ldac: the setting changes, LDAC is never
+    b3035 reports the setting only in its state (byte 81); b3959 is a model
+    without LDAC; b3999 reports it in neither. refuse: the setting's own
+    read is refused. silent: nothing answered. no_ldac: the setting changes, LDAC is never
     listed. restart: the earbuds drop the link at a write, without an
     answer, and answer no page for RESTART_SECONDS."""
 
     PREFIX = '0CF12D31-FAC3-4553-BD80-D6832E7'
 
-    def __init__(self, device, ldac_on, model, silent, no_ldac, restart):
+    def __init__(self, device, ldac_on, model, silent, no_ldac, restart, refuse=False):
         self.device, self.setting, self.model = device, int(ldac_on), model
-        self.silent, self.no_ldac, self.restart = silent, no_ldac, restart
+        self.silent, self.no_ldac, self.restart, self.refuse = silent, no_ldac, restart, refuse
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -1224,9 +1225,16 @@ class SoundcoreEarbuds:
     def state(self):
         serial = self.model[1:].upper().encode() + b'ABCDEF012345'
         if self.model == 'b3035':
-            body = bytes([4, 0xFF]) + b'01.23' + serial
-            # LDAC at 81, multipoint (off) at 82, as in a real body
-            return body + bytes(81 - len(body)) + bytes([self.setting, 0])
+            body = bytearray(bytes([4, 0xFF]) + b'01.23' + serial + bytes(95 - 23))
+            # 95 bytes: the length byte at 65 leads to the sound mode at 69,
+            # LDAC at 81, multipoint (off) at 82
+            body[65], body[81] = 4, self.setting
+            return bytes(body)
+        if self.model == 'b3959':
+            body = bytearray(bytes([0, 1, 3, 4, 0, 0]) + b'01.2301.23' + serial + bytes(91 - 32))
+            # 91 bytes: the length byte at 54 leads to the sound mode at 64
+            body[54] = 10
+            return bytes(body)
         return bytes([0, 1, 3, 4, 0, 0]) + b'01.2301.23' + serial + bytes(20)
 
     def on_data(self, dlc, data):
@@ -1251,6 +1259,9 @@ class SoundcoreEarbuds:
     def on_command(self, dlc, command, body):
         if command == b'\x01\x01':
             dlc.write(soundcore_packet(command, self.state()))
+        elif command == b'\x01\x7f' and self.refuse:
+            refused = b'\x09\xff\x00\x00\x00' + command + struct.pack('<H', 10)
+            dlc.write(refused + bytes([sum(refused) & 0xFF]))
         elif command == b'\x01\x7f' and self.model == 'b3947':
             dlc.write(soundcore_packet(command, bytes([self.setting])))
         elif command == b'\x01\xff' and len(body) == 1:
@@ -1769,7 +1780,7 @@ async def main(args):
     soundcore = None
     if args.soundcore:
         soundcore = SoundcoreEarbuds(device, args.soundcore == 'on', args.soundcore_model, args.soundcore_silent,
-                                     args.soundcore_no_ldac, args.soundcore_restart)
+                                     args.soundcore_no_ldac, args.soundcore_restart, args.soundcore_refuse)
     earfun = None
     if args.earfun:
         earfun = EarfunEarbuds(device, args.earfun, args.earfun_silent, args.earfun_no_ldac, args.earfun_restart,
@@ -2468,9 +2479,11 @@ if __name__ == '__main__':
                         help='with --nothing, drop the link after a write and answer no page for 8 s')
     parser.add_argument('--soundcore', choices=['off', 'on'],
                         help='serve the control channel of Soundcore earbuds, LDAC setting as given')
-    parser.add_argument('--soundcore-model', choices=['b3947', 'b3035', 'b3999'], default='b3947',
+    parser.add_argument('--soundcore-model', choices=['b3947', 'b3035', 'b3959', 'b3999'], default='b3947',
                         help="the model's digits in the service UUID: how the setting is reported")
     parser.add_argument('--soundcore-silent', action='store_true', help='with --soundcore, answer nothing')
+    parser.add_argument('--soundcore-refuse', action='store_true',
+                        help="with --soundcore, refuse the LDAC setting's own read")
     parser.add_argument('--soundcore-no-ldac', action='store_true', help='with --soundcore, never list LDAC')
     parser.add_argument('--soundcore-restart', action='store_true',
                         help='with --soundcore, drop the link after a write and answer no page for 8 s')
