@@ -43,8 +43,9 @@ Start zeigt für jedes gespeicherte Audiogerät eine Karte mit Zustand und Akkus
     - **Geräuschkontrolle**: Jeder Klick wechselt zum nächsten Modus, den Ihr Modell unterstützt (**Aus**, **Geräuschunterdrückung**, **Transparenz**, **Adaptiv**), wie die Taste an den Ohrhörern.
     - **Multipoint-Verbindung** (gleichzeitig mit zwei Geräten verbinden): Ein Klick schaltet die Einstellung ein oder aus. Manche Ohrhörer starten neu, wenn sich diese Einstellung ändert. Der Stream wird danach automatisch wieder verbunden. Denselben Schalter finden Sie auf der Seite Audiogeräte unter **Weitere Einstellungen**.
   - Den eigenen Equalizer der Ohrhörer finden Sie im Dialog [Equalizer](#equalizer).
-  - Unterstützte Hersteller: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO sowie neuere Modelle von OnePlus und OPPO. Welche Angaben erscheinen, hängt davon ab, was das jeweilige Modell meldet.
-  - Ohrhörer von SoundPEATS, EarFun, UGREEN, 1MORE und Moondrop kann BlueCaster an ihrem Antwortverhalten erkennen. Wenn die Geräuschkontrolle nicht erscheint, stellen Sie den Hersteller unter [Hersteller](advanced#developer-vendors) auf **Immer**, und verbinden Sie die Ohrhörer dann neu.
+  - Unterstützte Hersteller: Apple (AirPods, Beats), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, Audio-Technica, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, JBL, Bowers & Wilkins, Huawei, Technics, Baseus, Haylou, QCY, Shokz, vivo, Xiaomi (Redmi, POCO) sowie neuere Modelle von OnePlus und OPPO. Welche Angaben erscheinen, hängt davon ab, was das jeweilige Modell meldet.
+  - Ohrhörer von SoundPEATS, EarFun, UGREEN, 1MORE, Moondrop, Technics, Shokz, Baseus und Haylou kann BlueCaster an ihrem Antwortverhalten erkennen. Wenn die Geräuschkontrolle nicht erscheint, stellen Sie den Hersteller unter [Hersteller](advanced#developer-vendors) auf **Immer**, und verbinden Sie die Ohrhörer dann neu.
+  - BlueCaster findet QCY-Ohrhörer über Bluetooth LE. Dafür muss LE Audio oder die Hörgeräte-Funktion eingeschaltet sein.
   - Steuert eine andere App auf diesem PC die Ohrhörer über BlueCaster, zeigen diese Einstellungen die Werte, die in dieser App eingestellt sind. Ändern Sie die Werte in dieser App. Sobald diese App geschlossen wird, übernimmt BlueCaster wieder.
 - **Fehler** zeigen ihre Ursache und, falls vorhanden, eine Schaltfläche, die das Problem behebt (**Durch WinUSB-Treiber ersetzen**, **Bluetooth neu starten**, **Erneut versuchen**, ...).
 - **Hinweise** über den Karten, bis Sie sie schließen: In Windows ist ein anderer Bluetooth-Adapter aktiv, oder OPPO-Ohrhörer haben Hi-Res eingeschaltet (siehe [OPPO Hi-Res](#oppo-hi-res)).
@@ -267,6 +268,7 @@ Der **Kopfhörer-Equalizer** unten im Dialog steuert den eigenen Equalizer der O
 - **Windows-Lautstärke-Sync** (siehe [Lautstärke](#volume))
 - **Wiedergabe über die Tasten des Audiogeräts steuern** (siehe [Kopfhörertasten](#headphone-buttons))
 - **Automatisch wieder verbinden** (siehe [Zeitüberschreitungen beim Verbinden](#connection-timeouts))
+- **Beim Start mit dem zuletzt verwendeten Gerät verbinden** (siehe [Erneut verbinden](#reconnecting))
 
 ### Diagnose
 
@@ -932,4 +934,6 @@ Im Protokoll bedeutet `signaling connection failed (0x66)`, dass die Kopfhörer 
 
 - BlueCaster stellt eine abgebrochene Verbindung automatisch wieder her (bis zu 10 Versuche), auch nach dem Aufwachen des PCs aus dem Energiesparmodus.
 - BlueCaster stellt die Verbindung zu den Kopfhörern bei der Anmeldung an Windows wieder her, wenn sie beim Herunterfahren oder Neustart noch verbunden waren. Nach **Trennen** oder **Beenden** geschieht das nicht.
+- Damit BlueCaster bei jedem Start die zuletzt verwendeten Kopfhörer verbindet, auch nach **Trennen** oder **Beenden**, schalten Sie **Audiogeräte > Beim Start mit dem zuletzt verwendeten Gerät verbinden** ein.
+- Gespeicherte Kopfhörer, die Sie einschalten, während nichts wiedergegeben wird, werden automatisch verbunden. LE-Audio-Kopfhörer werden ebenfalls verbunden, sobald sie eine Verbindung mit dem PC anfordern. Kopfhörer, die gerade mit einem Smartphone verwendet werden, bleiben beim Smartphone.
 - Schalten Sie **Audiogeräte > Automatisch wieder verbinden** aus, wenn Sie die Kopfhörer zwischen PC und Smartphone wechseln, indem Sie sie aus- und wieder einschalten. BlueCaster gibt dann nach einer abgebrochenen Verbindung den Adapter frei. Mit **Verbinden** auf Start verbinden Sie sie wieder.

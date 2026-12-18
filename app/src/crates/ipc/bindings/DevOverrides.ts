@@ -65,4 +65,9 @@ opus_bitrate_kbps: number,
 /**
  * Opus 05's, as Opus'
  */
-opus05_bitrate_kbps: number, };
+opus05_bitrate_kbps: number, 
+/**
+ * The controller sends A2DP audio late instead of dropping it.
+ * Applies the next time the headphones connect
+ */
+media_flush_off: boolean, };

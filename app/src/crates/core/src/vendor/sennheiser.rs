@@ -53,26 +53,39 @@
 //! Notifications are asked for the battery, noise cancellation and
 //! transparency, so a change made on the headphones shows. After a write
 //! the switches are read back; a mode is shown once the headphones report
-//! it. The battery is one level, shown for both sides.
+//! it. Headphones report the battery as one level, shown for both sides;
+//! earbuds report the left bud, the right bud and the case, a level of 0
+//! or above 100 meaning that part does not report.
 //!
 //! While another app controls the headphones, its traffic is only watched:
 //! the mode comes from the switches the headphones report. It is shown only
 //! once every switch it depends on is known (transparency's, read or
 //! lacking; adaptive's, while noise cancellation is on).
 //!
-//! The equalizer: five custom bands of the second generation of
+//! The equalizer: the custom bands of the second generation of
 //! Sennheiser's equalizer, which a model has from a firmware version on;
-//! the firmware and model are read at the start, then the bands' range and
-//! gains (and notifications of them turned on). Older firmware, and a
-//! model not recognised on older firmware than every known model's second
-//! generation, get no equalizer. Sennheiser's presets are curves its app
-//! writes as the five gains: offered for a model recognised, the one in
-//! force found by its curve. "Neutral" is the headphones' own tuning, a
-//! sound mode of its own; the bands are heard only in the user equalizer's
-//! sound mode, so a write of the bands turns that mode on after them. A
-//! write is shown once the gains (and the sound mode) are read back or
-//! notified. A refused band write stops the offer. Multipoint is not
-//! offered: the headphones' switch for it is not known.
+//! the firmware and model are read at the start, then the bands' count and
+//! range and their gains (and notifications of them turned on). The count
+//! is the headphones' own (five on most models, eight on the Momentum 5).
+//! Older firmware, and a model not recognised on older firmware than every
+//! known model's second generation, get no equalizer. Sennheiser's presets
+//! are curves its app writes as the five gains: offered for a model
+//! recognised with five bands, the one in force found by its curve.
+//! "Neutral" is the headphones' own tuning, a sound mode of its own; the
+//! bands are heard only in the user equalizer's sound mode, so a write of
+//! the bands turns that mode on after them. A write is shown once the gains
+//! (and the sound mode) are read back or notified. A refused band write
+//! stops the offer.
+//!
+//! Multipoint is a switch of Qualcomm's own (its vendor id 0x001D, feature
+//! 7), offered only when the headphones list that feature; its state is
+//! read as the number of connections the headphones allow (one: off, two:
+//! on) and notified once asked for. A write is shown once the headphones
+//! report the new state, read back once like a mode; a refused write stops
+//! the offer. Turning multipoint off drops one of the two devices
+//! connected, which may be this PC. Nothing else is ever sent under
+//! Qualcomm's vendor id: the feature list read, the notification request
+//! and the switch.
 //!
 //! Sennheiser's older headphones speak other protocols, on other services:
 //! they are not controlled. Not tried with real headphones yet: used only
@@ -134,6 +147,21 @@ const EQ_BAND_SET: u16 = 0x1001;
 /// Its notification (0x1082) carries all the gains
 const EQ_GAINS_NOTIFIED: u16 = 0x1002;
 const EQ_GAINS_GET: u16 = 0x1003;
+/// The connections the headphones allow at once: one with multipoint off,
+/// two with it on
+const CONNECTIONS_GET: u16 = 0x1409;
+
+/// Qualcomm's vendor id, for multipoint alone
+const QUALCOMM: u16 = 0x001D;
+/// Under it: the features the headphones have, as (feature, version)
+/// pairs after a byte saying whether more follow
+const Q_FEATURES_GET: u16 = 0x0001;
+/// Notifications of a feature, under Qualcomm's vendor id
+const Q_REGISTER: u16 = 0x0007;
+/// Qualcomm's feature that holds the multipoint switch
+const Q_MULTIPOINT_FEATURE: u8 = 7;
+/// The switch: one byte, 0 off, 1 on; notified as its notification
+const MULTIPOINT_SET: u16 = 0x0E00;
 
 /// Features whose notifications are asked for once the equalizer is
 /// offered: generic audio (the sound mode), user equalizer
@@ -160,9 +188,15 @@ const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs
 /// Bytes kept while no packet fits (more: not this protocol)
 const MAX_BUFFER: usize = 1024;
 
+/// A packet under Sennheiser's vendor id (tests)
+#[cfg(test)]
 fn packet(command: u16, payload: &[u8]) -> Vec<u8> {
+    packet_of(VENDOR, command, payload)
+}
+
+fn packet_of(vendor: u16, command: u16, payload: &[u8]) -> Vec<u8> {
     let mut p = vec![START, VERSION, 0x00, payload.len() as u8];
-    p.extend(VENDOR.to_be_bytes());
+    p.extend(vendor.to_be_bytes());
     p.extend(command.to_be_bytes());
     p.extend(payload);
     p
@@ -358,6 +392,8 @@ fn lacks_anc(name: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Model {
     Momentum4,
+    /// Eight bands, no preset curves
+    Momentum5,
     /// ACCENTUM Wireless and ACCENTUM Plus
     Accentum,
     AccentumTw,
@@ -401,9 +437,25 @@ const NATURAL: (&str, Curve) = ("Natural", [-20, 10, 0, 7, 0]);
 
 impl Model {
     /// The model a model string names; None: not one recognised. The
-    /// strings' exact wording is not known: matched loosely, true wireless
-    /// models first.
+    /// headphones' product codes first (as [`NoiseFamily::of`]), then the
+    /// models' names, matched loosely, true wireless models first.
     fn of(name: &str) -> Option<Model> {
+        let has = |prefixes: &[&str]| prefixes.iter().any(|p| name.starts_with(p));
+        if has(&["M4AEBT"]) {
+            return Some(Model::Momentum4);
+        } else if has(&["M5AEBT"]) {
+            return Some(Model::Momentum5);
+        } else if has(&["ACPAEBT", "ACP1", "APHRODITE", "ACAEBT", "AC1", "VENUS"]) {
+            return Some(Model::Accentum);
+        } else if has(&["ATW1"]) {
+            return Some(Model::AccentumTw);
+        } else if has(&["MTW4"]) {
+            return Some(Model::Mtw4);
+        } else if has(&["MTW3"]) {
+            return Some(Model::Mtw3);
+        } else if has(&["MSPORT1", "Magnum"]) {
+            return Some(Model::MomentumSport);
+        }
         let n = normalized(name);
         let tw = n.contains("TRUEWIRELESS") || n.contains("MTW");
         if n.contains("MOMENTUM") && n.contains("SPORT") {
@@ -426,6 +478,7 @@ impl Model {
     fn eq_since(self) -> Option<Firmware> {
         match self {
             Model::Momentum4 => Some([3, 18, 0]),
+            Model::Momentum5 => Some([0, 0, 0]),
             Model::Accentum | Model::MomentumSport => Some([3, 16, 4]),
             Model::AccentumTw => Some([5, 0, 26]),
             Model::Mtw4 => Some([5, 0, 0]),
@@ -437,19 +490,21 @@ impl Model {
     fn presets(self) -> Vec<(&'static str, Curve)> {
         match self {
             Model::Momentum4 => MOMENTUM_4_PRESETS.to_vec(),
+            Model::Momentum5 => Vec::new(),
             Model::Accentum => ACCENTUM_PRESETS.to_vec(),
             Model::AccentumTw | Model::Mtw3 | Model::Mtw4 => TRUE_WIRELESS_PRESETS.to_vec(),
             Model::MomentumSport => [NATURAL].into_iter().chain(TRUE_WIRELESS_PRESETS.iter().copied()).collect(),
         }
     }
 
-    /// The bands' frequencies as Sennheiser's app labels them; zeros: not
-    /// known
-    fn band_hz(self) -> [u32; 5] {
+    /// The bands' frequencies as Sennheiser's app labels them (the
+    /// Momentum 5: as the headphones report them); empty: not known
+    fn band_hz(self) -> &'static [u32] {
         match self {
-            Model::Momentum4 => [63, 250, 1000, 4000, 8000],
-            Model::Accentum => [50, 250, 800, 3000, 8000],
-            _ => [0; 5],
+            Model::Momentum4 => &[63, 250, 1000, 4000, 8000],
+            Model::Momentum5 => &[90, 325, 1500, 2500, 4500, 8000, 13000, 16000],
+            Model::Accentum => &[50, 250, 800, 3000, 8000],
+            _ => &[],
         }
     }
 }
@@ -467,11 +522,19 @@ fn has_eq(firmware: Firmware, model: Option<Model>) -> bool {
     }
 }
 
-/// The equalizer's range: (bands, min, max) in tenths of a dB
+/// Bands the equalizer may have
+const MAX_BANDS: u8 = 16;
+
+/// The equalizer's bands and range: (bands, min, max), the range in tenths
+/// of a dB. The count is the headphones' own.
 fn eq_config(payload: &[u8]) -> Option<(usize, i16, i16)> {
     let &[bands, min, max, ..] = payload else { return None };
     let (min, max) = (i16::from(min as i8), i16::from(max as i8));
-    (bands == 5 && payload.len() == 5 && min < 0 && max > 0).then_some((5, min, max))
+    ((1..=MAX_BANDS).contains(&bands) && payload.len() == 5 && min < 0 && max > 0).then_some((
+        usize::from(bands),
+        min,
+        max,
+    ))
 }
 
 /// A preset offered
@@ -505,9 +568,11 @@ impl Equalizer {
 
     fn presets(&self) -> Vec<Preset> {
         let Some(m) = self.model() else { return Vec::new() };
-        let Some((_, min, max)) = self.config else { return Vec::new() };
+        let Some((bands, min, max)) = self.config else { return Vec::new() };
         let neutral = self.sound_mode.is_some() && !self.mode_refused;
-        let curves = m.presets().into_iter().filter(|(_, c)| c.iter().all(|g| (min..=max).contains(g)));
+        // The curves are of five bands
+        let curves =
+            m.presets().into_iter().filter(|(_, c)| c.len() == bands && c.iter().all(|g| (min..=max).contains(g)));
         neutral.then_some(Preset::Neutral).into_iter().chain(curves.map(|(n, c)| Preset::Curve(n, c))).collect()
     }
 
@@ -517,7 +582,7 @@ impl Equalizer {
         if self.refused || !self.firmware.is_some_and(|f| has_eq(f, self.model())) || self.gains.len() != bands {
             return None;
         }
-        let hz = self.model().map_or([0; 5], |m| m.band_hz());
+        let hz = self.model().map(Model::band_hz).filter(|hz| hz.len() == bands).unwrap_or_default();
         let presets = self.presets();
         let preset = presets.iter().position(|p| match p {
             Preset::Neutral => self.sound_mode == Some(NEUTRAL),
@@ -532,7 +597,7 @@ impl Equalizer {
                 })
                 .collect(),
             preset: preset.map(|i| i as u32),
-            bands: hz.iter().map(|&hz| EqBand { hz, min, max, step: 1 }).collect(),
+            bands: (0..bands).map(|i| EqBand { hz: hz.get(i).copied().unwrap_or(0), min, max, step: 1 }).collect(),
             gains: self.gains.clone(),
         })
     }
@@ -578,10 +643,72 @@ enum Retry {
 
 /// A write that waits for its confirmation
 #[derive(Debug, Clone, Copy)]
-struct Asked {
-    mode: NoiseMode,
+struct Asked<T = NoiseMode> {
+    mode: T,
     until: Instant,
     read_back: bool,
+}
+
+/// A battery level of the battery's answer; None: that part does not
+/// report (earbuds send 0 or a value above 100 then)
+fn level(l: u8, zero_reports: bool) -> Option<BudBattery> {
+    ((zero_reports || l > 0) && l <= 100).then_some(BudBattery { percent: l, charging: false })
+}
+
+/// What is known of the multipoint switch
+#[derive(Default)]
+struct Multipoint {
+    /// The headphones list Qualcomm's feature that holds the switch; None
+    /// while not read
+    feature: Option<bool>,
+    /// On or off, as the headphones report it
+    on: Option<bool>,
+    /// Its notifications were asked for
+    registered: bool,
+    /// A write was refused: no longer offered
+    refused: bool,
+    asked: Option<Asked<bool>>,
+}
+
+impl Multipoint {
+    /// What is shown: None while not offered or not known
+    fn shown(&self) -> Option<bool> {
+        if self.feature == Some(true) && !self.refused { self.on } else { None }
+    }
+
+    /// Takes what a packet of the headphones reports of multipoint. False:
+    /// not one of its packets (a refused write included).
+    fn learn(&mut self, p: &Packet) -> bool {
+        match (p.vendor, p.command(), p.kind()) {
+            (QUALCOMM, Q_FEATURES_GET, ANSWER) => {
+                // A byte saying whether more follow, then (feature, version)
+                let pairs = p.payload.get(1..).unwrap_or_default().as_chunks::<2>().0;
+                self.feature = Some(pairs.iter().any(|f| f[0] == Q_MULTIPOINT_FEATURE));
+            }
+            (QUALCOMM, Q_FEATURES_GET, ERROR) => self.feature = Some(false),
+            (QUALCOMM, MULTIPOINT_SET, NOTIFICATION) => {
+                if let Some(on) = switch(&p.payload).filter(|_| p.payload.len() == 1) {
+                    self.on = Some(on);
+                }
+            }
+            // The write's empty answer, and the notification request's
+            // answers: the notification or the read-back tells
+            (QUALCOMM, MULTIPOINT_SET, ANSWER) | (QUALCOMM, Q_REGISTER, ANSWER | ERROR) => {}
+            (VENDOR, CONNECTIONS_GET, ANSWER) => match p.payload[..] {
+                [1] => self.on = Some(false),
+                [2] => self.on = Some(true),
+                _ => {}
+            },
+            (VENDOR, CONNECTIONS_GET, ERROR) => {}
+            _ => return false,
+        }
+        if let Some(a) = self.asked
+            && self.on == Some(a.mode)
+        {
+            self.asked = None;
+        }
+        true
+    }
 }
 
 struct Gaia {
@@ -613,6 +740,7 @@ struct Gaia {
     /// The equalizer's reads: sent once the firmware is known
     eq_probed: bool,
     eq_asked: Option<EqAsked>,
+    multipoint: Multipoint,
     status: BudsStatus,
     /// The packets sent, for the tests
     #[cfg(test)]
@@ -639,6 +767,7 @@ impl Gaia {
             eq: Equalizer::default(),
             eq_probed: false,
             eq_asked: None,
+            multipoint: Multipoint::default(),
             status: BudsStatus::default(),
             #[cfg(test)]
             sent: Vec::new(),
@@ -646,7 +775,11 @@ impl Gaia {
     }
 
     fn send(&mut self, out: &mut Out, command: u16, payload: &[u8]) {
-        let p = packet(command, payload);
+        self.send_to(out, VENDOR, command, payload);
+    }
+
+    fn send_to(&mut self, out: &mut Out, vendor: u16, command: u16, payload: &[u8]) {
+        let p = packet_of(vendor, command, payload);
         #[cfg(test)]
         self.sent.push(p.clone());
         out.send(p);
@@ -836,6 +969,23 @@ impl Gaia {
     }
 
     fn on_packet(&mut self, p: Packet, out: &mut Out) {
+        if self.multipoint.learn(&p) {
+            let mp = &mut self.multipoint;
+            if mp.feature == Some(true) && !mp.registered {
+                mp.registered = true;
+                self.send_to(out, QUALCOMM, Q_REGISTER, &[Q_MULTIPOINT_FEATURE]);
+            }
+            self.status.multipoint = self.multipoint.shown();
+            return;
+        }
+        if (p.vendor, p.command(), p.kind()) == (QUALCOMM, MULTIPOINT_SET, ERROR) {
+            let code = p.payload.first().copied().unwrap_or(0);
+            tracing::info!("Sennheiser: multipoint write refused (error {code}), no longer offered");
+            self.multipoint.refused = true;
+            self.multipoint.asked = None;
+            self.status.multipoint = None;
+            return;
+        }
         if p.vendor != VENDOR {
             return;
         }
@@ -872,12 +1022,20 @@ impl Gaia {
     /// switch, or a read's error. False: nothing of that.
     fn learn(&mut self, p: &Packet) -> bool {
         match (p.command(), p.kind()) {
-            (BATTERY_GET, ANSWER | NOTIFICATION) => {
-                let level =
-                    p.payload.first().filter(|&&l| l <= 100).map(|&l| BudBattery { percent: l, charging: false });
-                self.status.left = level;
-                self.status.right = level;
-            }
+            (BATTERY_GET, ANSWER | NOTIFICATION) => match p.payload[..] {
+                // Headphones: one level
+                [l] => {
+                    self.status.left = level(l, true);
+                    self.status.right = level(l, true);
+                }
+                // Earbuds: left, right, and the case where it reports
+                [left, right, ref case @ ..] if case.len() <= 1 => {
+                    self.status.left = level(left, false);
+                    self.status.right = level(right, false);
+                    self.status.case = case.first().and_then(|&c| level(c, false));
+                }
+                _ => {}
+            },
             (ANC_GET, ANSWER | NOTIFICATION) => {
                 if let Some(r) = Read::of(&p.payload, "noise cancellation") {
                     self.anc = r;
@@ -1104,6 +1262,9 @@ impl Protocol for Gaia {
         // For the equalizer
         self.send(out, FIRMWARE_GET, &[]);
         self.send(out, MODEL_GET, &[]);
+        // For multipoint
+        self.send_to(out, QUALCOMM, Q_FEATURES_GET, &[]);
+        self.send(out, CONNECTIONS_GET, &[]);
         self.stage = Stage::Probe(Instant::now() + PROBE_WAIT);
         out.status = self.status.clone();
     }
@@ -1140,7 +1301,16 @@ impl Protocol for Gaia {
         let retry = self.retry.map(|r| match r {
             Retry::Pause(t) | Retry::Wait(t) => t,
         });
-        [stage, retry, self.asked.map(|a| a.until), self.eq_asked.as_ref().map(|a| a.until)].into_iter().flatten().min()
+        [
+            stage,
+            retry,
+            self.asked.map(|a| a.until),
+            self.eq_asked.as_ref().map(|a| a.until),
+            self.multipoint.asked.map(|a| a.until),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Nothing answered the reads through every pause
@@ -1189,6 +1359,23 @@ impl Protocol for Gaia {
                 self.eq_asked = Some(EqAsked { until: now + CONFIRM_WAIT, read_back: true, ..a });
             }
         }
+        if let Some(a) = self.multipoint.asked.take_if(|a| now >= a.until) {
+            if a.read_back {
+                tracing::info!("Sennheiser: multipoint write not confirmed");
+            } else {
+                self.send(out, CONNECTIONS_GET, &[]);
+                self.multipoint.asked = Some(Asked { until: now + CONFIRM_WAIT, read_back: true, ..a });
+            }
+        }
+        out.status = self.status.clone();
+    }
+
+    fn set_multipoint(&mut self, on: bool, out: &mut Out) {
+        let Some(now_on) = self.multipoint.shown() else { return };
+        if now_on != on {
+            self.send_to(out, QUALCOMM, MULTIPOINT_SET, &[u8::from(on)]);
+            self.multipoint.asked = Some(Asked { mode: on, until: Instant::now() + CONFIRM_WAIT, read_back: false });
+        }
         out.status = self.status.clone();
     }
 
@@ -1226,7 +1413,9 @@ impl Protocol for Gaia {
             return;
         }
         for p in self.watched.feed(data) {
-            if p.vendor == VENDOR && !self.learn_eq(&p) {
+            if self.multipoint.learn(&p) {
+                self.status.multipoint = self.multipoint.shown();
+            } else if p.vendor == VENDOR && !self.learn_eq(&p) {
                 self.learn(&p);
             }
         }
@@ -1273,6 +1462,8 @@ mod tests {
                 hex("FF 03 00 00 04 95 1A 01"),
                 hex("FF 03 00 00 04 95 12 01"),
                 hex("FF 03 00 00 04 95 12 06"),
+                hex("FF 03 00 00 00 1D 00 01"),
+                hex("FF 03 00 00 04 95 14 09"),
             ]
         );
     }
@@ -2030,9 +2221,15 @@ mod tests {
         g.sent.clear();
         g.timer(Instant::now() + PROBE_WAIT, &mut out);
         assert_eq!(g.sent.len(), 5);
-        // A config of another shape: no equalizer
-        g.received(&hex("FF 03 00 05 04 95 11 00 03 C4 3C 00 00 FF 03 00 03 04 95 11 03 00 00 00"), &mut out);
-        assert_eq!(out.status.eq, None);
+        // Configs of another shape: no equalizer
+        for config in ["FF 03 00 04 04 95 11 00 03 C4 3C 00", "FF 03 00 05 04 95 11 00 00 C4 3C 00 00"] {
+            let (mut g, mut out) = started();
+            g.received(&hex(FW_3_37_3), &mut out);
+            g.timer(Instant::now() + PROBE_WAIT, &mut out);
+            g.received(&hex(config), &mut out);
+            g.received(&hex("FF 03 00 03 04 95 11 03 00 00 00"), &mut out);
+            assert_eq!(out.status.eq, None, "{config}");
+        }
     }
 
     #[test]
@@ -2054,5 +2251,296 @@ mod tests {
         watch(&mut g, &mut out, &[(true, "FF 03 00 05 04 95 10 82 E2 F6 19 14 0A")]);
         assert_eq!(out.status.eq.as_ref().unwrap().gains, [-30, -10, 25, 20, 10]);
         assert!(g.sent.is_empty());
+    }
+
+    #[test]
+    fn model_strings_the_headphones_report() {
+        assert_eq!(Model::of("M4AEBT Black"), Some(Model::Momentum4));
+        assert_eq!(Model::of("M5AEBT Denim"), Some(Model::Momentum5));
+        assert_eq!(Model::of("ACAEBT"), Some(Model::Accentum));
+        assert_eq!(Model::of("ACPAEBT"), Some(Model::Accentum));
+        assert_eq!(Model::of("ATW1"), Some(Model::AccentumTw));
+        assert_eq!(Model::of("MTW4"), Some(Model::Mtw4));
+        assert_eq!(Model::of("MTW3"), Some(Model::Mtw3));
+        assert_eq!(Model::of("MSPORT1"), Some(Model::MomentumSport));
+        // The Momentum 4's model string, as the headphones send it: its
+        // presets and labels
+        let (_, out) = with_eq(FW_3_37_3, "M4AEBT Black");
+        let eq = out.status.eq.unwrap();
+        assert_eq!(eq.presets.len(), 8);
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [63, 250, 1000, 4000, 8000]);
+        assert_eq!(packet(MODEL_GET, &[]), hex("FF 03 00 00 04 95 12 06"));
+        assert_eq!(model("M4AEBT Black"), hex("FF 03 00 0D 04 95 13 06 4D 34 41 45 42 54 20 42 6C 61 63 6B 00"));
+    }
+
+    /// Firmware 6.21.5
+    const FW_6_21_5: &str = "FF 03 00 06 04 95 13 01 00 06 00 15 00 05";
+
+    #[test]
+    fn eight_bands_on_momentum_5() {
+        let (mut g, mut out) = started();
+        g.received(&hex(FW_6_21_5), &mut out);
+        g.received(&model("M5AEBT Denim"), &mut out);
+        g.received(&hex("FF 03 00 05 04 95 11 00 08 C4 3C 00 00"), &mut out);
+        assert_eq!(out.status.eq, None);
+        g.received(&hex("FF 03 00 08 04 95 11 03 00 0A 00 00 00 00 F6 00"), &mut out);
+        g.received(&hex("FF 03 00 02 04 95 09 04 00 01"), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.bands.len(), 8);
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [90, 325, 1500, 2500, 4500, 8000, 13000, 16000]);
+        assert_eq!(eq.gains, [0, 10, 0, 0, 0, 0, -10, 0]);
+        // No preset curves of eight bands: Neutral alone
+        assert_eq!(eq.presets, ["Neutral"]);
+        // A band written, confirmed by the notification of all eight
+        g.sent.clear();
+        g.set_eq_gains(&[0, 10, 0, 0, 0, 0, -10, 30], &mut out);
+        assert_eq!(g.sent[0], hex("FF 03 00 02 04 95 10 01 07 1E"));
+        g.received(&hex("FF 03 00 00 04 95 11 01 FF 03 00 08 04 95 10 82 00 0A 00 00 00 00 F6 1E"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains[7], 30);
+        assert!(g.eq_asked.is_none());
+        // Five gains for eight bands: nothing
+        let n = g.sent.len();
+        g.set_eq_gains(&[0; 5], &mut out);
+        assert_eq!(g.sent.len(), n);
+        // Eight bands of a model not known: no frequencies, no curves
+        let (mut g, mut out) = started();
+        g.received(&hex(FW_6_21_5), &mut out);
+        g.received(&model("XYZ"), &mut out);
+        g.received(
+            &hex("FF 03 00 05 04 95 11 00 08 C4 3C 00 00 FF 03 00 08 04 95 11 03 00 00 00 00 00 00 00 00"),
+            &mut out,
+        );
+        let eq = out.status.eq.unwrap();
+        assert!(eq.bands.iter().all(|b| b.hz == 0) && eq.presets.is_empty());
+        // A gains answer of another count: not shown
+        let (mut g, mut out) = started();
+        g.received(&hex(FW_6_21_5), &mut out);
+        g.received(&model("M5AEBT Denim"), &mut out);
+        g.received(&hex("FF 03 00 05 04 95 11 00 08 C4 3C 00 00 FF 03 00 05 04 95 11 03 00 00 00 00 00"), &mut out);
+        assert_eq!(out.status.eq, None);
+    }
+
+    #[test]
+    fn battery_of_headphones_and_earbuds() {
+        let parts = |out: &Out| [out.status.left, out.status.right, out.status.case].map(|b| b.map(|b| b.percent));
+        // Headphones: one level for both sides
+        let (mut g, mut out) = started();
+        g.received(&hex("FF 03 00 01 04 95 07 03 2A"), &mut out);
+        assert_eq!(parts(&out), [Some(42), Some(42), None]);
+        g.received(&hex("FF 03 00 01 04 95 06 83 FF"), &mut out);
+        assert_eq!(parts(&out), [None, None, None]);
+        // Earbuds: left, right, case
+        let (mut g, mut out) = started();
+        g.received(&hex("FF 03 00 03 04 95 07 03 50 4B 64"), &mut out);
+        assert_eq!(parts(&out), [Some(80), Some(75), Some(100)]);
+        // A notification: a bud or the case not reporting (0 or FF)
+        g.received(&hex("FF 03 00 03 04 95 06 83 00 4B FF"), &mut out);
+        assert_eq!(parts(&out), [None, Some(75), None]);
+        // Without the case's byte
+        g.received(&hex("FF 03 00 02 04 95 07 03 46 47"), &mut out);
+        assert_eq!(parts(&out), [Some(70), Some(71), None]);
+        // Malformed: empty, too long, cut short; nothing changes
+        for bad in ["FF 03 00 00 04 95 07 03", "FF 03 00 04 04 95 07 03 01 02 03 04", "FF 03 00 03 04 95 07 03 10"] {
+            g.received(&hex(bad), &mut out);
+            assert_eq!(parts(&out), [Some(70), Some(71), None], "{bad}");
+        }
+        // An error to the read: nothing
+        let (mut g, mut out) = started();
+        g.received(&hex("FF 03 00 01 04 95 07 83 01"), &mut out);
+        assert_eq!(parts(&out), [None, None, None]);
+    }
+
+    /// The Momentum 5's answer to Qualcomm's feature list: features 0D,
+    /// 0C, 06, 04, 07 and 00
+    const FEATURES_WITH_MULTIPOINT: &str = "FF 03 00 0D 00 1D 01 01 00 0D 01 0C 01 06 02 04 02 07 01 00 05";
+
+    #[test]
+    fn multipoint_switch() {
+        let (mut g, mut out) = started();
+        g.sent.clear();
+        g.received(&hex(FEATURES_WITH_MULTIPOINT), &mut out);
+        // Its notifications asked for under Qualcomm's vendor id
+        assert_eq!(g.sent, [hex("FF 03 00 01 00 1D 00 07 07")]);
+        assert_eq!(out.status.multipoint, None);
+        g.received(&hex("FF 03 00 00 00 1D 01 07"), &mut out);
+        // Two connections allowed: on
+        g.received(&hex("FF 03 00 01 04 95 15 09 02"), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        // Off: the write, then the notification shows it
+        g.sent.clear();
+        g.set_multipoint(false, &mut out);
+        assert_eq!(g.sent, [hex("FF 03 00 01 00 1D 0E 00 00")]);
+        g.received(&hex("FF 03 00 00 00 1D 0F 00"), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert!(g.multipoint.asked.is_some());
+        g.received(&hex("FF 03 00 01 00 1D 0E 80 00"), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        assert!(g.multipoint.asked.is_none());
+        // Off again: nothing to send
+        g.sent.clear();
+        g.set_multipoint(false, &mut out);
+        assert!(g.sent.is_empty());
+        // On, not confirmed: the connections read back once, then given up
+        g.set_multipoint(true, &mut out);
+        assert_eq!(g.sent, [hex("FF 03 00 01 00 1D 0E 00 01")]);
+        let t = Instant::now() + CONFIRM_WAIT;
+        g.timer(t, &mut out);
+        assert_eq!(g.sent[1..], [hex("FF 03 00 00 04 95 14 09")]);
+        g.received(&hex("FF 03 00 01 04 95 15 09 02"), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        assert!(g.multipoint.asked.is_none());
+        // The headphones' own change, notified
+        g.received(&hex("FF 03 00 01 00 1D 0E 80 00"), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        // A notification of another size or value changes nothing
+        g.received(&hex("FF 03 00 02 00 1D 0E 80 01 01 FF 03 00 01 00 1D 0E 80 05"), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+    }
+
+    #[test]
+    fn multipoint_refused_or_not_offered() {
+        // Refused: no longer offered
+        let (mut g, mut out) = started();
+        g.received(&hex(FEATURES_WITH_MULTIPOINT), &mut out);
+        g.received(&hex("FF 03 00 01 04 95 15 09 01"), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        g.set_multipoint(true, &mut out);
+        g.received(&hex("FF 03 00 01 00 1D 0F 80 01"), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        g.received(&hex("FF 03 00 01 04 95 15 09 02"), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        g.sent.clear();
+        g.set_multipoint(true, &mut out);
+        assert!(g.sent.is_empty());
+        // Without Qualcomm's feature 7 (as a Momentum 4 may answer), with the
+        // feature list refused, cut short or never answered: not offered,
+        // and nothing more sent under Qualcomm's vendor id
+        for features in [
+            Some("FF 03 00 05 00 1D 01 01 00 0D 01 0C 01"),
+            Some("FF 03 00 01 00 1D 01 81 01"),
+            Some("FF 03 00 00 00 1D 01 01"),
+            Some("FF 03 00 02 00 1D 01 01 00 07"),
+            None,
+        ] {
+            let (mut g, mut out) = started();
+            g.sent.clear();
+            if let Some(f) = features {
+                g.received(&hex(f), &mut out);
+            }
+            g.received(&hex("FF 03 00 01 04 95 15 09 02"), &mut out);
+            g.timer(Instant::now() + PROBE_WAIT, &mut out);
+            assert_eq!(out.status.multipoint, None, "{features:?}");
+            g.set_multipoint(false, &mut out);
+            assert!(!g.sent.iter().any(|p| p[4..6] == QUALCOMM.to_be_bytes()), "{features:?}");
+        }
+        // The connections read refused or of another value: not known
+        let (mut g, mut out) = started();
+        g.received(&hex(FEATURES_WITH_MULTIPOINT), &mut out);
+        g.received(&hex("FF 03 00 01 04 95 15 89 01 FF 03 00 01 04 95 15 09 03"), &mut out);
+        assert_eq!(out.status.multipoint, None);
+    }
+
+    #[test]
+    fn watched_multipoint() {
+        let mut g = Gaia::new();
+        let mut out = Out::default();
+        watch(&mut g, &mut out, &[(false, "FF 03 00 00 00 1D 00 01"), (true, FEATURES_WITH_MULTIPOINT)]);
+        watch(&mut g, &mut out, &[(false, "FF 03 00 00 04 95 14 09"), (true, "FF 03 00 01 04 95 15 09 02")]);
+        assert_eq!(out.status.multipoint, Some(true));
+        // The app's write proves nothing; the notification does
+        watch(&mut g, &mut out, &[(false, "FF 03 00 01 00 1D 0E 00 00")]);
+        assert_eq!(out.status.multipoint, Some(true));
+        watch(&mut g, &mut out, &[(true, "FF 03 00 01 00 1D 0E 80 00")]);
+        assert_eq!(out.status.multipoint, Some(false));
+        assert!(g.sent.is_empty());
+    }
+
+    /// Commands that turn headphones off, take them offline, restart or
+    /// reset them, change or drop their links, update firmware or ring them:
+    /// (vendor, command)
+    const NEVER_SENT: &[(u16, u16)] = &[
+        (VENDOR, 0x0605),
+        (VENDOR, 0x0607),
+        (VENDOR, 0x0613),
+        (VENDOR, 0x0685),
+        (VENDOR, 0x060F),
+        (VENDOR, 0x0040),
+        (VENDOR, 0x0200),
+        (VENDOR, 0x0201),
+        (VENDOR, 0x0630),
+        (VENDOR, 0x0631),
+        (VENDOR, 0x0632),
+        (VENDOR, 0x0633),
+        (VENDOR, 0x0634),
+        (VENDOR, 0x1402),
+        (VENDOR, 0x1403),
+        (VENDOR, 0x1405),
+        (VENDOR, 0x1406),
+        (VENDOR, 0x140F),
+        (VENDOR, 0x1410),
+        (VENDOR, 0x0405),
+        (VENDOR, 0x0407),
+        (VENDOR, 0x2C02),
+        (VENDOR, 0x2801),
+        (QUALCOMM, 0x000D),
+        (QUALCOMM, 0x0009),
+        (QUALCOMM, 0x000A),
+        (QUALCOMM, 0x0601),
+        (QUALCOMM, 0x0803),
+        (QUALCOMM, 0x0804),
+        (QUALCOMM, 0x0C00),
+        (QUALCOMM, 0x0C01),
+        (QUALCOMM, 0x0C02),
+        (QUALCOMM, 0x0C03),
+    ];
+
+    #[test]
+    fn never_sends_what_turns_off_resets_or_drops_links() {
+        // Every feature offered and used: noise modes, the equalizer's
+        // presets and bands, multipoint both ways, the timers' reads
+        let (mut g, mut out) = with_eq(FW_3_37_3, "M4AEBT Black");
+        g.received(&hex(FEATURES_WITH_MULTIPOINT), &mut out);
+        g.received(&hex("FF 03 00 01 04 95 15 09 02"), &mut out);
+        g.received(&hex("FF 03 00 01 04 95 1B 05 01 FF 03 00 01 04 95 19 05 00"), &mut out);
+        g.received(&hex("FF 03 00 06 04 95 1B 01 01 02 02 00 03 01"), &mut out);
+        let mut t = Instant::now();
+        for mode in [NoiseMode::Off, NoiseMode::Transparency, NoiseMode::NoiseCancellation, NoiseMode::Adaptive] {
+            g.set_noise(mode, &mut out);
+            t += CONFIRM_WAIT * 2;
+            g.timer(t, &mut out);
+        }
+        for preset in 0..8 {
+            g.set_eq_preset(preset, &mut out);
+        }
+        g.set_eq_gains(&[60, -60, 0, 10, -10], &mut out);
+        g.set_multipoint(false, &mut out);
+        g.received(&hex("FF 03 00 01 00 1D 0E 80 00"), &mut out);
+        g.set_multipoint(true, &mut out);
+        for _ in 0..4 {
+            t += CONFIRM_WAIT * 2;
+            g.timer(t, &mut out);
+        }
+        assert!(g.sent.len() > 30);
+        let mut words = Vec::new();
+        for p in &g.sent {
+            let got = Packets::default().feed(p);
+            assert_eq!(got.len(), 1, "{p:02X?}");
+            let (vendor, word) = (got[0].vendor, got[0].word);
+            assert!(!NEVER_SENT.contains(&(vendor, word)), "{vendor:04X}:{word:04X}");
+            assert!(vendor == VENDOR || vendor == QUALCOMM);
+            words.push((vendor, word, got[0].payload.clone()));
+        }
+        // Under Qualcomm's vendor id: the feature list, the notification
+        // request of multipoint, and its switch alone
+        for (vendor, word, payload) in words.iter().filter(|w| w.0 == QUALCOMM) {
+            match *word {
+                Q_FEATURES_GET => assert!(payload.is_empty()),
+                Q_REGISTER => assert_eq!(*payload, [Q_MULTIPOINT_FEATURE]),
+                MULTIPOINT_SET => assert!(payload == &[0] || payload == &[1]),
+                w => panic!("{vendor:04X}:{w:04X} sent"),
+            }
+        }
+        // Commands only (type 0), never a notification's or an answer's word
+        assert!(words.iter().all(|w| (w.1 >> 7) & 0x03 == 0));
     }
 }

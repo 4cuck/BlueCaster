@@ -191,6 +191,8 @@ struct Control {
     /// Captured buffers dropped because the ring was full, since the
     /// encode thread last reported them
     overflows: AtomicU32,
+    /// Where the stream's packets were when the encode thread stopped
+    stopped_at: std::sync::Mutex<Option<packetizer::Continuation>>,
 }
 
 impl Control {
@@ -201,6 +203,7 @@ impl Control {
             returning: AtomicBool::new(false),
             reset: AtomicBool::new(false),
             overflows: AtomicU32::new(0),
+            stopped_at: std::sync::Mutex::new(None),
         })
     }
 
@@ -228,6 +231,18 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn start(config: PipelineConfig, sink: MediaSink, stats: Arc<LinkStats>) -> (Pipeline, CaptureInput) {
+        Pipeline::start_from(config, sink, stats, None)
+    }
+
+    /// [`Pipeline::start`] going on from where another pipeline of the same
+    /// stream stopped ([`Pipeline::stop_at`]): a new encoder on the same
+    /// stream, its RTP timestamps and sequence going on
+    pub fn start_from(
+        config: PipelineConfig,
+        sink: MediaSink,
+        stats: Arc<LinkStats>,
+        from: Option<packetizer::Continuation>,
+    ) -> (Pipeline, CaptureInput) {
         let mut ring = config.buffer.ring_bytes(&config.input);
         if config.hold {
             // Room for the longest wait developer mode can set, so audio held
@@ -258,7 +273,7 @@ impl Pipeline {
             let control = control.clone();
             std::thread::Builder::new()
                 .name("encode".into())
-                .spawn(move || encode_thread(config, consumer, sink, &control))
+                .spawn(move || encode_thread(config, consumer, sink, &control, from))
                 .expect("spawning the encode thread")
         };
         let input = CaptureInput {
@@ -308,6 +323,14 @@ impl Pipeline {
     /// Stops and joins the encode thread
     pub fn stop(mut self) -> Option<MediaSink> {
         self.stop_thread()
+    }
+
+    /// [`Pipeline::stop`], and where the stream's packets were, for the next
+    /// pipeline of the same stream ([`Pipeline::start_from`])
+    pub fn stop_at(mut self) -> Option<(MediaSink, packetizer::Continuation)> {
+        let sink = self.stop_thread()?;
+        let at = self.control.stopped_at.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+        Some((sink, at))
     }
 
     fn stop_thread(&mut self) -> Option<MediaSink> {
@@ -440,6 +463,7 @@ fn encode_thread(
     mut ring: rtrb::Consumer<u8>,
     mut sink: MediaSink,
     control: &Control,
+    from: Option<packetizer::Continuation>,
 ) -> MediaSink {
     let PipelineConfig {
         mut encoder,
@@ -489,6 +513,11 @@ fn encode_thread(
     let mut xf_was_on = false;
     let mut packetizer = Packetizer::new(kind, mtu, input.sample_rate);
     let mut timestamp: u32 = 0;
+    if let Some(c) = from {
+        tracing::debug!("encode thread: going on from timestamp {}", c.timestamp);
+        packetizer.resume(c);
+        timestamp = c.timestamp;
+    }
     let mut abr_last = Instant::now();
     let mut encode_errors = 0u64;
     let mut overflow_report = Instant::now();
@@ -754,6 +783,7 @@ fn encode_thread(
     }
     sink.stats().held_ms.store(0, Ordering::Relaxed);
     tracing::debug!("encode thread: stopped at timestamp {timestamp}, {encode_errors} encode errors");
+    *control.stopped_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(packetizer.continuation(timestamp));
     sink.stats().set_live_codec(None);
     sink
 }

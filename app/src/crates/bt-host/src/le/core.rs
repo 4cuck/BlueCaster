@@ -3584,6 +3584,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_targeted_or_directed_advert_asks_to_connect() {
+        let adv =
+            |extended, event_type| Some(super::super::LeAdvertType { extended, event_type, ..Default::default() });
+        let general = LeScanResult { connectable: true, advert: adv(false, 0), ..LeScanResult::default() };
+        assert!(!general.asks_to_connect());
+        assert!(LeScanResult { targeted: true, ..general.clone() }.asks_to_connect());
+        assert!(LeScanResult { advert: adv(false, 1), ..general.clone() }.asks_to_connect());
+        assert!(LeScanResult { advert: adv(true, 0x0005), ..general.clone() }.asks_to_connect());
+        assert!(!LeScanResult { advert: adv(true, 0x0001), ..general.clone() }.asks_to_connect());
+        // Not connectable: nothing to connect to
+        assert!(!LeScanResult { connectable: false, targeted: true, ..general }.asks_to_connect());
+    }
+
+    #[test]
     fn advertising_data_is_parsed_as_v1() {
         let mut r = LeScanResult { connectable: true, ..LeScanResult::default() };
         // Flags, ASCS service data (targeted, sink contexts 0x0006), CAS

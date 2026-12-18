@@ -43,8 +43,9 @@ nav_order: 2
     - **ノイズコントロール**: イヤホン本体のボタンと同じように、クリックするたびに、お使いのモデルが対応する次のモードに切り替わります（**オフ**、**ノイズキャンセリング**、**外部音取り込み**、**適応型**）。
     - **マルチポイント接続**（2 台のデバイスに同時接続）: クリックすると、設定のオンとオフが切り替わります。この設定を変更すると再起動するイヤホンもあります。その場合、配信は自動的に再接続されます。同じスイッチは、オーディオデバイス画面の **その他の設定** にもあります。
   - イヤホン本体のイコライザーは、[イコライザー](#equalizer)ダイアログで設定します。
-  - 対応メーカー: Apple（AirPods）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、UGREEN、EarFun、SoundPEATS、Moondrop、realme、TOZO、OnePlus と OPPO の新しいモデル。表示される内容は、モデルごとに報告される情報によって異なります。
-  - SoundPEATS、EarFun、UGREEN、1MORE、Moondrop のイヤホンは、BlueCaster が応答のしかたから認識できます。ノイズコントロールが表示されない場合は、[ベンダー](advanced#developer-vendors) でそのメーカーを **常に** にして、イヤホンを接続し直してください。
+  - 対応メーカー: Apple（AirPods、Beats）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、Audio-Technica、UGREEN、EarFun、SoundPEATS、Moondrop、realme、TOZO、JBL、Bowers & Wilkins、Huawei、Technics、Baseus、Haylou、QCY、Shokz、vivo、Xiaomi（Redmi、POCO）、OnePlus と OPPO の新しいモデル。表示される内容は、モデルごとに報告される情報によって異なります。
+  - SoundPEATS、EarFun、UGREEN、1MORE、Moondrop、Technics、Shokz、Baseus、Haylou のイヤホンは、BlueCaster が応答のしかたから認識できます。ノイズコントロールが表示されない場合は、[ベンダー](advanced#developer-vendors) でそのメーカーを **常に** にして、イヤホンを接続し直してください。
+  - BlueCaster は QCY のイヤホンを Bluetooth LE で見つけるため、LE Audio か補聴器をオンにしておく必要があります。
   - この PC の別のアプリが BlueCaster を通じてイヤホンを制御している間は、これらの設定には、そのアプリで選んだ値が表示されます。変更するには、そのアプリを使ってください。そのアプリを閉じると、BlueCaster が再び制御します。
 - **エラー** には原因が表示され、直す方法があればそのボタンも付きます（**WinUSB ドライバーに置き換える**、**Bluetooth を再起動**、**もう一度試す** など）。
 - **お知らせ** は、カードの上に閉じるまで表示されます。Windows でほかの Bluetooth アダプターが有効なときと、OPPO のイヤホンが Hi-Res をオンにしたときです（[OPPO Hi-Res](#oppo-hi-res)を参照）。
@@ -267,6 +268,7 @@ LE Audio デバイスのマイクが開いている間は、**マイク** のカ
 - **連動する Windows 音量**（[音量](#volume)を参照）
 - **オーディオデバイスのボタンで再生を操作**（[ヘッドホンのボタン](#headphone-buttons)を参照）
 - **自動で再接続する**（[接続がタイムアウトする](#connection-timeouts)を参照）
+- **起動時に前回使用したデバイスに接続する**（[再接続](#reconnecting)を参照）
 
 ### 診断
 
@@ -932,4 +934,6 @@ BlueCaster は、新しいバージョンがないか GitHub Releases を確認�
 
 - 切れた接続は、BlueCaster が自動で再接続します（最大 10 回）。PC がスリープから復帰したあとも再接続します。
 - Windows にサインインすると、シャットダウンや再起動の時点で接続していたヘッドホンに BlueCaster が再接続します。**切断** や **終了** を選んだあとは再接続しません。
+- **切断** や **終了** を選んだあとも含め、BlueCaster を起動するたびに前回使用したヘッドホンに接続するには、**オーディオデバイス > 起動時に前回使用したデバイスに接続する** をオンにしてください。
+- 何も再生していないときに保存済みのヘッドホンの電源を入れると、自動で接続します。LE Audio のヘッドホンも、ヘッドホン側から PC に接続を求めた時点で接続します。スマートフォンで使用中のヘッドホンは、スマートフォンにつながったままになります。
 - ヘッドホンの電源を入れ直して PC とスマートフォンの間で切り替えている場合は、**オーディオデバイス > 自動で再接続する** をオフにしてください。接続が切れると、BlueCaster はアダプターを解放します。PC にもう一度接続するには、ホームの **接続** を押します。

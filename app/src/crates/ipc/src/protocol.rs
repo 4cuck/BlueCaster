@@ -1938,6 +1938,10 @@ pub struct DevOverrides {
     #[serde(default)]
     #[ts(type = "number")]
     pub opus05_bitrate_kbps: u32,
+    /// The controller sends A2DP audio late instead of dropping it.
+    /// Applies the next time the headphones connect
+    #[serde(default)]
+    pub media_flush_off: bool,
 }
 
 /// le_mode "both": one device's choices (Settings.device_modes)
@@ -2168,6 +2172,9 @@ pub struct DevFeatures {
     /// Developer > Tools > GAIA: the equalizer and noise control of
     /// headphones with a Qualcomm chip, over their GAIA service
     pub gaia: bool,
+    /// Developer > Tools > Bit rate test: steps the stream through bit
+    /// rates and counts the drops of each (issue #897)
+    pub rate_test: bool,
 }
 
 impl DevFeatures {
@@ -2190,6 +2197,7 @@ impl DevFeatures {
         realtek_package_patch: true,
         pc_link: true,
         gaia: true,
+        rate_test: true,
     };
 }
 
@@ -2338,6 +2346,10 @@ pub struct Settings {
     /// Off: the session ends and the adapter is released.
     #[serde(default = "yes")]
     pub auto_reconnect: bool,
+    /// Every start connects the last device, also after Disconnect or Exit
+    /// (off by default)
+    #[serde(default)]
+    pub connect_at_startup: bool,
     /// The suggestion to install VB-CABLE was closed: Settings still offers it
     #[serde(default)]
     pub vb_cable_note_hidden: bool,
@@ -2598,6 +2610,10 @@ pub struct Snapshot {
     /// Developer > Tools > GAIA while it is shown (gaia.watch)
     #[serde(default)]
     pub gaia: Option<GaiaState>,
+    /// Developer > Tools > Bit rate test: the test running or the last one's
+    /// results
+    #[serde(default)]
+    pub rate_test: Option<RateTestState>,
     /// The core runs as a Windows service: its data folder is protected.
     /// `config_dir` and `log_dir` are empty, results name files in the
     /// user's folder (handed over through the session agent), and
@@ -3290,6 +3306,8 @@ pub enum Event {
     PcLink(Option<PcLinkState>),
     /// The GAIA tool's state changed, or it ended (state, gaia)
     Gaia(Option<GaiaState>),
+    /// The bit rate test started, took a step or ended (state, rate_test)
+    RateTest(Option<RateTestState>),
     /// The shortcut keys were registered again (state, hotkeys_failed)
     HotkeysFailed(Vec<String>),
     /// The core is shutting down
@@ -4086,6 +4104,31 @@ pub enum Method {
     /// -> SinkState | null (off)
     #[serde(rename = "sink.status")]
     SinkStatus,
+    /// -> RateTestPlan: what the bit rate test would step through for the
+    /// A2DP stream that plays. Errors developer_only (also without
+    /// Features > Bit rate test); rate_test.no_stream (no A2DP stream
+    /// plays), rate_test.unsupported (its codec has nothing to step).
+    #[serde(rename = "rate_test.plan")]
+    RateTestPlan,
+    /// Starts the bit rate test on the A2DP stream that plays (issue #897):
+    /// each of `steps` (RateTestPlan::unit; absent: RateTestPlan::steps)
+    /// for `step_secs`, then the best two for `long_secs` each (0: none).
+    /// The stream's own settings come back at the end, on rate_test.stop
+    /// and when the stream ends; nothing is saved. -> RateTestState.
+    /// Errors as rate_test.plan; rate_test.bad_steps (a step out of
+    /// RateTestPlan's range or not one of its fixed steps).
+    #[serde(rename = "rate_test.start")]
+    RateTestStart {
+        #[ts(optional = nullable)]
+        #[serde(default)]
+        steps: Option<Vec<u32>>,
+        step_secs: u32,
+        long_secs: u32,
+    },
+    /// Ends the bit rate test that runs, the stream's own settings back
+    /// (its results stay) -> null
+    #[serde(rename = "rate_test.stop")]
+    RateTestStop,
     /// PC audio link (developer mode, DevFeatures::pc_link): asks the local
     /// networks for receiving PCs (a UDP broadcast on PcLinkSettings::port,
     /// IPv4 and IPv6, about 1.5 s), and `host` (an address or name) too
@@ -4750,6 +4793,124 @@ pub struct PcLinkPeer {
     /// microphone is open for it)
     #[serde(default)]
     pub mic: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Bit rate test (issue #897)
+// ---------------------------------------------------------------------------
+
+/// What the bit rate test steps: an encoder bit rate or an SBC bitpool
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RateUnit {
+    #[default]
+    Kbps,
+    Bitpool,
+}
+
+/// rate_test.plan: the steps for the stream that plays
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct RateTestPlan {
+    /// The stream's codec ("LHDC V5")
+    pub codec: String,
+    pub unit: RateUnit,
+    /// The steps the test takes when none are given, lowest first
+    pub steps: Vec<u32>,
+    /// The range a step may be in
+    pub min: u32,
+    pub max: u32,
+    /// Only these steps are possible (LDAC's quality modes), not any in
+    /// min..=max
+    pub fixed: bool,
+}
+
+/// Drops counted over a part of a step
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct RateDrops {
+    /// Packets that waited too long in the send queue or found it full
+    #[ts(type = "number")]
+    pub queue: u64,
+    /// Packets the controller dropped undelivered (media flush)
+    #[ts(type = "number")]
+    pub controller: u64,
+    /// Packets L2CAP refused
+    #[ts(type = "number")]
+    pub errors: u64,
+}
+
+impl RateDrops {
+    pub fn total(&self) -> u64 {
+        self.queue + self.controller + self.errors
+    }
+}
+
+/// One step of the bit rate test
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, Default)]
+pub struct RateTestRow {
+    /// The step asked for (RateTestState::unit)
+    pub value: u32,
+    /// A long run of one of the best steps
+    pub long: bool,
+    /// The encoder's bit rate in it (kbps; lower than asked when the sink or
+    /// the packet size caps it)
+    pub kbps: u32,
+    /// Codec frames per packet, where they follow from the frame length
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub frames_per_packet: Option<u32>,
+    /// Seconds it ran
+    pub seconds: u32,
+    /// After the first seconds: media packets per second, and the media
+    /// payload sent in kbps
+    pub packets_per_sec: f64,
+    pub sent_kbps: u32,
+    /// Drops in the first seconds after the change, and after them
+    pub startup: RateDrops,
+    pub steady: RateDrops,
+    /// It ran to its end (not cut short by a restart of the stream or the
+    /// test's end)
+    pub complete: bool,
+}
+
+/// The bit rate test's phase
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RateTestPhase {
+    /// Steps through the rates
+    #[default]
+    Sweep,
+    /// Runs the best ones longer
+    Long,
+    /// Ended: every step ran
+    Done,
+    /// Ended early (RateTestState::end says why)
+    Stopped,
+}
+
+/// The bit rate test (rate_test.start, Event::RateTest)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, Default)]
+pub struct RateTestState {
+    pub codec: String,
+    pub unit: RateUnit,
+    pub phase: RateTestPhase,
+    /// Steps of the run so far: done and running
+    pub rows: Vec<RateTestRow>,
+    /// Steps still to come (the long runs counted once the sweep ends)
+    pub left: u32,
+    /// Seconds the current step still runs
+    pub step_left_secs: u32,
+    /// Why it ended early: a language key (rate_test.end_*)
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub end: Option<String>,
+    /// The results as a text table (the log has the same)
+    pub text: String,
+}
+
+impl RateTestState {
+    pub fn running(&self) -> bool {
+        matches!(self.phase, RateTestPhase::Sweep | RateTestPhase::Long)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5826,6 +5987,7 @@ mod tests {
             outputs: Vec::new(),
             pc_link: None,
             gaia: None,
+            rate_test: None,
             service_mode: false,
             hotkeys_failed: Vec::new(),
         })

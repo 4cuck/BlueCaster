@@ -30,8 +30,11 @@
 //! and dual connection are read. The mode
 //! written is the strongest noise cancelling level, adaptive, transparency
 //! or off; any level reported counts as noise cancellation. The modes
-//! offered are known for a few model codes; other models that report a
-//! mode are offered every one, and a mode they refuse goes. Nothing is
+//! offered are known for most model codes, and only those are offered: a
+//! mode whose value sources disagree on for a model (the single noise
+//! cancelling level of some CMF earbuds) is shown but never written. Other
+//! models that report a mode are offered every one, and a mode they refuse
+//! goes. Nothing is
 //! offered until the earbuds report a mode (also one not known); the read
 //! is tried again after growing pauses while it gets no answer. A write's
 //! acknowledgement only means it arrived, so the mode is read back, up to
@@ -46,8 +49,9 @@
 //! Sources number most of Nothing's presets differently, so only the two
 //! that every source numbers alike (Balanced, More Treble) are offered
 //! there, and no custom bands (the Custom preset's number differs too).
-//! CMF models whose preset list is known get it, and those with a Custom
-//! preset also its three custom bands (bass, mid, treble; -6 to +6 dB). The
+//! CMF models whose preset list is known get it (Dirac's preset is 0x00 on
+//! most, 0x07 on one) and the Custom preset's three custom bands (bass,
+//! mid, treble; -6 to +6 dB; the treble band's frequency by model). The
 //! bands apply only while Custom is in force: Custom is chosen first, then
 //! the bands written with the frequencies and Q the earbuds reported (or
 //! the model's own). Spatial audio makes the earbuds acknowledge an
@@ -121,6 +125,18 @@ fn crc16(bytes: &[u8]) -> u16 {
         }
     }
     crc
+}
+
+/// The writes this module sends. Any other write (0xFxxx) is never sent:
+/// among them are firmware update, debug, calibration, the clock, the
+/// gestures, find and the ear tip test.
+const WRITES: [u16; 7] =
+    [ACTIVATE, CODEC_WRITE, NOISE_WRITE, MULTI_WRITE, PRESET_WRITE, CMF_PRESET_WRITE, CUSTOM_WRITE];
+
+/// Whether the module may send `command`: a read (0xCxxx), or one of
+/// [`WRITES`]
+fn sendable(command: u16) -> bool {
+    command & 0xF000 == 0xC000 || WRITES.contains(&command)
 }
 
 /// A frame the host sends, with the CRC
@@ -249,8 +265,9 @@ fn model_codecs(model: u16) -> Option<&'static [CodecKind]> {
         0xB155 => Some(&[CodecKind::LhdcV5]),
         // Ear (2024)
         0xB171 => Some(&[CodecKind::Ldac, CodecKind::LhdcV5]),
-        // Ear (a), CMF Buds Pro 2, Headphone (1), Ear (3a)
-        0xB162 | 0xB183 | 0xB172 | 0xB170 | 0xB190 => Some(&[CodecKind::Ldac]),
+        // Ear (a), CMF Buds Pro 2 (three codes), CMF Buds 2 Plus,
+        // Headphone (1), Ear (3a)
+        0xB162 | 0xB183 | 0xB172 | 0xB187 | 0xB195 | 0xB184 | 0xB170 | 0xB190 => Some(&[CodecKind::Ldac]),
         // Ear (1), Ear (stick), CMF Buds Pro, CMF Buds, Ear (open)
         0xB181 | 0xB157 | 0xB163 | 0xB168 | 0xB174 => Some(&[]),
         _ => None,
@@ -323,6 +340,10 @@ impl<'a> Link<'a> {
 
     /// Sends a command and waits for its answer or acknowledgement
     fn request(&mut self, command: u16, payload: &[u8]) -> Result<Frame, Wait> {
+        if !sendable(command) {
+            tracing::warn!("Nothing: {command:04X} is never sent");
+            return Err(Wait::Timeout);
+        }
         let seq = self.next_seq();
         if !self.channel.send(frame(command, seq, payload)) {
             return Err(Wait::Closed);
@@ -496,17 +517,30 @@ const CUSTOM_WRITE: u16 = 0xF041;
 
 /// Nothing's presets that every source numbers alike
 const NOTHING_PRESETS: &[(u8, &str)] = &[(0x00, "Balanced"), (0x02, "More Treble")];
-/// CMF's presets, in their app's order, without Custom (0x06)
+/// CMF's presets, in their app's order, without Custom (0x06). Dirac's
+/// preset is 0x00 on most models and 0x07 on the CMF Buds 2a.
 const CMF_PRESETS: &[(u8, &str)] = &[
+    (0x00, "Dirac OPTEO"),
     (0x03, "Pop"),
     (0x01, "Rock"),
+    (0x05, "Classical"),
     (0x02, "Electronic"),
     (0x04, "Enhance vocals"),
-    (0x05, "Classical"),
-    (0x07, "Dirac"),
 ];
 /// The same without Dirac
-const CMF_PRESETS_NO_DIRAC: &[(u8, &str)] = CMF_PRESETS.split_at(5).0;
+const CMF_PRESETS_NO_DIRAC: &[(u8, &str)] = CMF_PRESETS.split_at(1).1;
+/// The CMF Buds 2a's: Dirac as 0x07
+const CMF_PRESETS_DIRAC_07: &[(u8, &str)] = &[
+    (0x07, "Dirac"),
+    (0x03, "Pop"),
+    (0x01, "Rock"),
+    (0x05, "Classical"),
+    (0x02, "Electronic"),
+    (0x04, "Enhance vocals"),
+];
+/// The CMF Clip Pro's: no Dirac, in its app's order
+const CMF_PRESETS_CLIP: &[(u8, &str)] =
+    &[(0x03, "Pop"), (0x01, "Rock"), (0x02, "Electronic"), (0x05, "Classical"), (0x04, "Enhance vocals")];
 const CMF_CUSTOM: u8 = 0x06;
 
 /// A model's equalizer
@@ -523,23 +557,25 @@ struct EqModel {
 
 /// The equalizer of a model, by the code it reports; None: none offered
 fn eq_model(model: u16) -> Option<EqModel> {
-    let cmf = |presets, custom| EqModel {
+    let cmf = |presets, treble_hz| EqModel {
         read: CMF_PRESET_READ,
         write: CMF_PRESET_WRITE,
         presets,
-        custom,
-        treble_hz: 6900.0,
+        custom: Some(CMF_CUSTOM),
+        treble_hz,
     };
     match model {
-        // CMF Buds 2, CMF Buds Pro 2 (two codes)
-        0xB179 | 0xB172 | 0xB187 => Some(cmf(CMF_PRESETS, Some(CMF_CUSTOM))),
+        // CMF Buds, CMF Buds Pro 2 (three codes), CMF Buds 2 (two codes)
+        0xB168 | 0xB172 | 0xB187 | 0xB195 | 0xB179 | 0xB197 => Some(cmf(CMF_PRESETS, 6900.0)),
         // CMF Buds 2 Plus: no Dirac
-        0xB184 => Some(cmf(CMF_PRESETS_NO_DIRAC, Some(CMF_CUSTOM))),
-        // CMF Buds 2a: no Custom
-        0xB185 => Some(cmf(CMF_PRESETS, None)),
-        // CMF models whose presets are not known; Ear (open), whose set
-        // sources disagree on
-        0xB168 | 0xB175 | 0xB189 | 0xB195 | 0xB197 | 0xB174 => None,
+        0xB184 => Some(cmf(CMF_PRESETS_NO_DIRAC, 6900.0)),
+        // CMF Buds 2a: Dirac as 0x07
+        0xB185 => Some(cmf(CMF_PRESETS_DIRAC_07, 6900.0)),
+        // CMF Clip Pro: no Dirac, its treble band lower
+        0xB189 => Some(cmf(CMF_PRESETS_CLIP, 3400.0)),
+        // CMF Headphone Pro and Ear (open), whose set sources disagree on;
+        // CMF Buds Neo, whose set only one source gives
+        0xB175 | 0xB174 | 0xB193 => None,
         _ => Some(EqModel {
             read: PRESET_READ,
             write: PRESET_WRITE,
@@ -684,15 +720,22 @@ const ALL_MODES: [NoiseMode; 4] =
 /// for the others, which are offered every mode until they refuse one
 fn model_modes(model: u16) -> Option<&'static [NoiseMode]> {
     match model {
-        // Ear (3a)
-        0xB190 => Some(&ALL_MODES),
-        // Ear (1): no adaptive noise cancelling
-        0xB181 => Some(&[NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency]),
+        // Ear (3a); CMF Neckband Pro, CMF Buds Pro 2 (three codes), CMF
+        // Buds 2 Plus, CMF Headphone Pro
+        0xB190 | 0xB164 | 0xB172 | 0xB187 | 0xB195 | 0xB184 | 0xB175 => Some(&ALL_MODES),
+        // Ear (1), CMF Buds Pro: no adaptive noise cancelling. CMF Buds 2
+        // (two codes): sources disagree on adaptive, left out
+        0xB181 | 0xB163 | 0xB179 | 0xB197 => Some(&NO_ADAPTIVE),
+        // CMF Buds, CMF Buds 2a: one noise cancelling level, whose value
+        // sources disagree on; it is shown, never written
+        0xB168 | 0xB185 => Some(&[NoiseMode::Off, NoiseMode::Transparency]),
         // Ear (stick), Ear (open): no noise control
         0xB157 | 0xB174 => Some(&[]),
         _ => None,
     }
 }
+
+const NO_ADAPTIVE: [NoiseMode; 3] = [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency];
 
 fn noise_value(mode: NoiseMode) -> u8 {
     match mode {
@@ -896,6 +939,10 @@ impl Noise {
     }
 
     fn push(&mut self, command: u16, payload: &[u8]) {
+        if !sendable(command) {
+            tracing::warn!("Nothing: {command:04X} is never sent");
+            return;
+        }
         self.queue.push_back((command, payload.to_vec()));
     }
 
@@ -910,15 +957,14 @@ impl Noise {
         self.waiting = Some((answer_to(command), Instant::now() + ANSWER_TIMEOUT));
     }
 
+    /// The modes offered: a known model's own (a mode it reports beside them
+    /// is shown, never offered), every mode for the others
     fn update_modes(&self, out: &mut Out) {
         let base = self.model.and_then(model_modes).unwrap_or(&ALL_MODES);
         out.status.noise_modes = if !self.heard || base.is_empty() {
             Vec::new()
         } else {
-            ALL_MODES
-                .into_iter()
-                .filter(|m| (base.contains(m) || out.status.noise == Some(*m)) && !self.refused.contains(m))
-                .collect()
+            ALL_MODES.into_iter().filter(|m| base.contains(m) && !self.refused.contains(m)).collect()
         };
     }
 
@@ -1073,6 +1119,10 @@ impl Protocol for Noise {
     }
 
     fn set_noise(&mut self, mode: NoiseMode, out: &mut Out) {
+        // A known model's modes only (its value of one may be unsure)
+        if self.model.and_then(model_modes).is_some_and(|modes| !modes.contains(&mode)) {
+            return;
+        }
         // A write not sent yet is replaced
         self.queue.retain(|(c, _)| *c != NOISE_WRITE);
         self.push(NOISE_WRITE, &[0x01, noise_value(mode), 0x00]);
@@ -1972,11 +2022,15 @@ mod tests {
         assert_eq!(buds_pro_2.presets.len(), 6);
         assert_eq!(eq_model(0xB187).unwrap().presets, CMF_PRESETS);
         let plus = eq_model(0xB184).unwrap();
-        assert!(plus.presets.iter().all(|(v, _)| *v != 0x07));
+        assert!(plus.presets.iter().all(|(v, _)| *v != 0x00 && *v != 0x07));
         assert_eq!(plus.presets.len(), 5);
-        assert_eq!(eq_model(0xB185).unwrap().custom, None);
-        // Not known, or sources disagree: none
-        for m in [0xB168, 0xB175, 0xB174] {
+        // Every CMF model with a known list has the custom bands
+        for m in [0xB168, 0xB172, 0xB187, 0xB195, 0xB179, 0xB197, 0xB184, 0xB185, 0xB189] {
+            assert_eq!(eq_model(m).unwrap().custom, Some(CMF_CUSTOM), "{m:04X}");
+            assert_eq!(eq_model(m).unwrap().read, CMF_PRESET_READ, "{m:04X}");
+        }
+        // Sources disagree, or only one gives the set: none
+        for m in [0xB175, 0xB174, 0xB193] {
             assert!(eq_model(m).is_none(), "{m:04X}");
         }
         // Nothing's earbuds: the two presets every source numbers alike
@@ -2016,19 +2070,19 @@ mod tests {
         // CMF Buds Pro 2: Pop in force, flat bands
         let (mut p, mut out) = started(&hex("72 B1"), OFF);
         let eq = out.status.eq.clone().unwrap();
-        assert_eq!(eq.presets[0], "Pop");
-        assert_eq!(eq.preset, Some(0));
+        assert_eq!(eq.presets, ["Dirac OPTEO", "Pop", "Rock", "Classical", "Electronic", "Enhance vocals"]);
+        assert_eq!(eq.preset, Some(1));
         assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [140, 980, 6900]);
         assert_eq!(eq.bands[0], EqBand { hz: 140, min: -60, max: 60, step: 10 });
         assert_eq!(eq.gains, [0, 0, 0]);
         // Rock
-        p.set_eq_preset(1, &mut out);
+        p.set_eq_preset(2, &mut out);
         assert_eq!(out.take_sent(), [frame(CMF_PRESET_WRITE, 9, &[0x01, 0x00])]);
         p.received(&answer(0x701D, 9, &[]), &mut out);
         p.timer(p.deadline().unwrap(), &mut out);
         assert_eq!(out.take_sent(), [frame(CMF_PRESET_READ, 10, &[])]);
         p.received(&answer(0x4050, 10, &[0x01]), &mut out);
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
         // Custom bands: Custom first, then the bands with the frequencies
         // and Q the earbuds reported
         p.set_eq_gains(&[30, 0, -20], &mut out);
@@ -2040,7 +2094,7 @@ mod tests {
         assert_eq!(out.take_sent(), [frame(CUSTOM_WRITE, 12, &custom_payload(&bands))]);
         p.received(&answer(0x7041, 12, &[]), &mut out);
         // Shown only once read back
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
         assert_eq!(out.status.eq.as_ref().unwrap().gains, [0, 0, 0]);
         p.timer(p.deadline().unwrap(), &mut out);
         assert_eq!(out.take_sent(), [frame(CMF_PRESET_READ, 13, &[])]);
@@ -2086,8 +2140,8 @@ mod tests {
         assert!(p.gains_asked.is_none());
         p.received(&refusal(0x701D, 2, &[]), &mut out);
         assert!(p.preset_asked.is_none());
-        // CMF Buds 2a: no custom bands
-        let (mut p, mut out) = started(&hex("85 B1"), OFF);
+        // A model without custom bands (Nothing's): never written
+        let (mut p, mut out) = started(&hex("62 B1"), OFF);
         assert!(out.status.eq.as_ref().unwrap().bands.is_empty());
         p.set_eq_gains(&[10, 10, 10], &mut out);
         assert!(out.take_sent().is_empty());
@@ -2127,13 +2181,13 @@ mod tests {
         assert_eq!(out.status.eq, None);
         p.observe(&answer(0x401C, 2, &[0x79, 0xB1]), true, &mut out);
         p.observe(&answer(0x4050, 3, &[0x01]), true, &mut out);
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
         p.observe(&answer(0x4044, 4, &custom_payload(&ear2_bands())), true, &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 0, -20]);
         // The app's write alone changes nothing; its acknowledgement leaves
         // the preset unknown, the read brings it
         p.observe(&frame(CMF_PRESET_WRITE, 5, &[0x06, 0x00]), false, &mut out);
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(1));
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
         p.observe(&answer(0x701D, 5, &[]), true, &mut out);
         assert_eq!(out.status.eq, None);
         p.observe(&answer(0x4050, 6, &[0x06]), true, &mut out);
@@ -2146,5 +2200,215 @@ mod tests {
         p.observe(&answer(0x4050, 8, &[0x03]), false, &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().preset, None);
         assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn cmf_frames() {
+        // The model read and a CMF Buds Pro 2's answer (B187)
+        assert_eq!(frame(MODEL_READ, 0x46, &[]), hex("55 60 01 1C C0 00 00 46 88 EF"));
+        let f = one(&hex("55 60 01 1C 40 02 00 46 87 B1 E2 08"));
+        assert_eq!((f.command, model(&f.payload)), (0x401C, Some(0xB187)));
+        // The preset read, an answer (Dirac OPTEO), and the writes of
+        // Dirac OPTEO, Dirac (CMF Buds 2a) and Custom
+        assert_eq!(frame(CMF_PRESET_READ, 0x39, &[]), hex("55 60 01 50 C0 00 00 39 D8 C1"));
+        let f = one(&hex("55 60 01 50 40 02 00 39 00 00 FD 90"));
+        assert_eq!((f.command, f.payload.as_slice()), (0x4050, &[0x00, 0x00][..]));
+        assert_eq!(frame(CMF_PRESET_WRITE, 0x3A, &[0x00, 0x00]), hex("55 60 01 1D F0 02 00 3A 00 00 8A A4"));
+        assert_eq!(frame(CMF_PRESET_WRITE, 0x3B, &[0x07, 0x00]), hex("55 60 01 1D F0 02 00 3B 07 00 D9 54"));
+        assert_eq!(frame(CMF_PRESET_WRITE, 0x3C, &[CMF_CUSTOM, 0x00]), hex("55 60 01 1D F0 02 00 3C 06 00 69 05"));
+        assert_eq!(frame(MULTI_READ, 0x47, &[]), hex("55 60 01 27 C0 00 00 47 AC EA"));
+        assert_eq!(frame(CODEC_READ, 0x48, &[]), hex("55 60 01 29 C0 00 00 48 85 2F"));
+    }
+
+    /// The value the preset named `name` writes on `model`; None: not offered
+    fn preset_value(model: u16, name: &str) -> Option<u8> {
+        eq_model(model)?.presets.iter().find(|(_, n)| *n == name).map(|(v, _)| *v)
+    }
+
+    #[test]
+    fn dirac_by_model() {
+        for m in [0xB168, 0xB172, 0xB187, 0xB195, 0xB179, 0xB197] {
+            assert_eq!(preset_value(m, "Dirac OPTEO"), Some(0x00), "{m:04X}");
+            assert_eq!(preset_value(m, "Dirac"), None, "{m:04X}");
+        }
+        assert_eq!(preset_value(0xB185, "Dirac"), Some(0x07));
+        assert_eq!(preset_value(0xB185, "Dirac OPTEO"), None);
+        for m in [0xB184, 0xB189] {
+            assert!(eq_model(m).unwrap().presets.iter().all(|(v, _)| *v != 0x00 && *v != 0x07), "{m:04X}");
+        }
+        // The rest numbered alike on every CMF model with a list
+        for m in [0xB168, 0xB172, 0xB179, 0xB184, 0xB185, 0xB189] {
+            let names: Vec<_> = [("Pop", 3), ("Rock", 1), ("Electronic", 2), ("Enhance vocals", 4), ("Classical", 5)]
+                .into_iter()
+                .map(|(n, v)| (preset_value(m, n), v))
+                .collect();
+            assert!(names.iter().all(|(got, v)| *got == Some(*v)), "{m:04X}");
+        }
+        // Custom is never one of the presets: it plays the bands
+        for m in [0xB168, 0xB185, 0xB189] {
+            assert!(eq_model(m).unwrap().presets.iter().all(|(v, _)| *v != CMF_CUSTOM));
+        }
+    }
+
+    #[test]
+    fn dirac_written_with_the_models_value() {
+        // CMF Buds 2 (B179): 0x00, which the earlier table sent as 0x07
+        let (mut p, mut out) = started(&hex("79 B1"), OFF);
+        p.set_eq_preset(0, &mut out);
+        assert_eq!(out.take_sent(), [frame(CMF_PRESET_WRITE, 9, &[0x00, 0x00])]);
+        // CMF Buds 2a (B185): 0x07
+        let (mut p, mut out) = started(&hex("85 B1"), OFF);
+        assert_eq!(out.status.eq.as_ref().unwrap().presets[0], "Dirac");
+        p.set_eq_preset(0, &mut out);
+        assert_eq!(out.take_sent(), [frame(CMF_PRESET_WRITE, 9, &[0x07, 0x00])]);
+        // Its custom bands: Custom first
+        p.received(&answer(0x701D, 9, &[]), &mut out);
+        p.set_eq_gains(&[10, 0, 0], &mut out);
+        assert_eq!(out.take_sent(), [frame(CMF_PRESET_WRITE, 10, &[CMF_CUSTOM, 0x00])]);
+    }
+
+    #[test]
+    fn custom_bands_treble_by_model() {
+        let treble = |m| eq_model(m).unwrap().treble_hz;
+        for m in [0xB168, 0xB172, 0xB187, 0xB195, 0xB179, 0xB197, 0xB184, 0xB185] {
+            assert_eq!(treble(m), 6900.0, "{m:04X}");
+        }
+        assert_eq!(treble(0xB189), 3400.0);
+        // Nothing answered yet: the bands written with the model's own
+        // treble frequency
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.received(&answer(0x401C, 1, &[0x89, 0xB1]), &mut out);
+        out.take_sent();
+        p.queue.clear();
+        p.waiting = None;
+        p.set_eq_gains(&[0, 0, 20], &mut out);
+        assert_eq!(out.take_sent(), [frame(CMF_PRESET_WRITE, 2, &[CMF_CUSTOM, 0x00])]);
+        p.received(&answer(0x701D, 2, &[]), &mut out);
+        let sent = out.take_sent().concat();
+        let mut bands = default_bands(3400.0);
+        bands[2].gain = 2.0;
+        assert_eq!(sent[HEADER..sent.len() - 2], custom_payload(&bands)[..]);
+        assert_eq!(p.eq_model().unwrap().presets, CMF_PRESETS_CLIP);
+    }
+
+    #[test]
+    fn noise_modes_by_model() {
+        use NoiseMode::{Adaptive, NoiseCancellation as Anc, Off, Transparency};
+        for m in [0xB164, 0xB172, 0xB187, 0xB195, 0xB184, 0xB175, 0xB190] {
+            assert_eq!(model_modes(m), Some(&ALL_MODES[..]), "{m:04X}");
+        }
+        for m in [0xB163, 0xB181, 0xB179, 0xB197] {
+            assert_eq!(model_modes(m), Some(&[Off, Anc, Transparency][..]), "{m:04X}");
+        }
+        for m in [0xB168, 0xB185] {
+            assert_eq!(model_modes(m), Some(&[Off, Transparency][..]), "{m:04X}");
+        }
+        assert_eq!(model_modes(0xB157), Some(&[][..]));
+        assert_eq!(model_modes(0xB189), None);
+        // CMF Buds Pro: adaptive never offered
+        let (_, out) = started(&hex("63 B1"), ANC_MID);
+        assert_eq!(out.status.noise, Some(Anc));
+        assert!(!out.status.noise_modes.contains(&Adaptive));
+    }
+
+    #[test]
+    fn a_single_noise_cancelling_level_is_shown_never_written() {
+        // CMF Buds 2a reports its noise cancelling: shown, not offered, and
+        // a write of it is never sent
+        for m in ["85 B1", "68 B1"] {
+            let (mut p, mut out) = started(&hex(m), ANC_HIGH);
+            assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+            assert_eq!(out.status.noise_modes, [NoiseMode::Off, NoiseMode::Transparency]);
+            p.set_noise(NoiseMode::NoiseCancellation, &mut out);
+            assert!(out.take_sent().is_empty());
+            assert_eq!(p.deadline(), None);
+            // Off is written as usual
+            p.set_noise(NoiseMode::Off, &mut out);
+            assert_eq!(out.take_sent(), [frame(NOISE_WRITE, 9, &[0x01, OFF, 0x00])]);
+        }
+    }
+
+    #[test]
+    fn ldac_by_model() {
+        for m in [0xB184, 0xB187, 0xB195, 0xB172] {
+            assert_eq!(model_codecs(m), Some(&[CodecKind::Ldac][..]), "{m:04X}");
+        }
+        // Only one source names these: asked, and set back without the codec
+        for m in [0xB175, 0xB189] {
+            assert_eq!(model_codecs(m), None, "{m:04X}");
+        }
+    }
+
+    #[test]
+    fn single_battery_of_a_neckband() {
+        // CMF Neckband Pro: one battery, shown on both sides
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.received(&answer(0x4007, 1, &hex("01 06 C6")), &mut out);
+        let b = Some(BudBattery { percent: 70, charging: true });
+        assert_eq!((out.status.left, out.status.right, out.status.case), (b, b, None));
+    }
+
+    #[test]
+    fn only_known_writes_are_ever_sent() {
+        // Firmware update has no known id; these are known and never sent:
+        // debug, calibration, gestures, clock, find, ear tip test, long
+        // battery mode
+        for c in [0xFC08, 0xFC09, 0xF012, 0xF003, 0xF00A, 0xF002, 0xF014, 0xF068] {
+            assert!(!sendable(c), "{c:04X}");
+        }
+        for c in WRITES {
+            assert!(sendable(c));
+        }
+        // Every request of every path, for models of each kind
+        for m in ["55 B1", "72 B1", "85 B1", "89 B1", "84 B1", "99 B1", "57 B1"] {
+            let (mut p, mut out) = started(&hex(m), OFF);
+            let mut sent = Vec::new();
+            for mode in ALL_MODES {
+                p.set_noise(mode, &mut out);
+            }
+            for i in 0..8 {
+                p.set_eq_preset(i, &mut out);
+            }
+            p.set_eq_gains(&[60, -60, 0], &mut out);
+            p.set_multipoint(true, &mut out);
+            p.received(&answer(MULTI_PUSH, 1, &[0x01]), &mut out);
+            for _ in 0..100 {
+                sent.extend(out.take_sent());
+                let Some(at) = p.deadline() else { break };
+                p.timer(at, &mut out);
+            }
+            for f in &sent {
+                let command = u16::from_le_bytes([f[3], f[4]]);
+                assert!(sendable(command), "{m}: {command:04X}");
+            }
+            // A stray request never gets past the guard
+            p.push(0xF002, &[0x06, 0x01]);
+            assert!(p.queue.iter().all(|(c, _)| sendable(*c)));
+        }
+    }
+
+    #[test]
+    fn truncated_and_malformed_answers() {
+        let (mut p, mut out) = started(&hex("72 B1"), OFF);
+        let before = out.status.clone();
+        // An empty preset answer, an empty model answer, a cut battery
+        // report, a noise answer without a whole group
+        p.received(&answer(0x4050, 1, &[]), &mut out);
+        p.received(&answer(0x4007, 2, &hex("03 02")), &mut out);
+        p.received(&answer(0x401E, 3, &hex("01 01")), &mut out);
+        p.received(&answer(0x4044, 4, &hex("03 00 00")), &mut out);
+        assert_eq!(out.status, before);
+        // A frame cut short: nothing until the rest comes
+        let full = answer(0x4050, 5, &[0x01]);
+        assert!(p.frames.feed(&full[..6]).is_empty());
+        assert_eq!(p.frames.feed(&full[6..]).len(), 1);
+        // A model answer of one byte: no model, the equalizer stays as it is
+        let mut p = Noise::new();
+        let mut out = Out::default();
+        p.received(&answer(0x401C, 1, &[0x72]), &mut out);
+        assert_eq!(p.model, None);
+        assert!(p.queue.is_empty());
     }
 }

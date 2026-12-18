@@ -91,7 +91,8 @@ jobs:
         run: |
           # nusb: vendored 0.2.8 (third-party USB crate, one accessor added)
           # gpui-pre-windows: vendored 0.3.14 (GPUI's Windows backend, resize on restore)
-          $allowed = 'btstack-sys','ldac-sys','openaptx-sys','fdkaac-sys','lhdcv5-sys','opus-sys','ssc-sys','lc3-sys','win-sys','nusb','gpui-pre-windows'
+          # accesskit-windows: vendored 0.34.0 (UI Automation provider, catches panics)
+          $allowed = 'btstack-sys','ldac-sys','openaptx-sys','fdkaac-sys','lhdcv5-sys','opus-sys','ssc-sys','lc3-sys','win-sys','nusb','gpui-pre-windows','accesskit-windows'
           # a counting GlobalAlloc (unsafe impl by definition) in a test
           $allowedFiles = 'crates/pipeline/tests/le_no_alloc.rs'
           $src = (Resolve-Path app/src).Path

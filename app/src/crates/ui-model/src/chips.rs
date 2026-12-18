@@ -308,9 +308,12 @@ pub fn vendor_firmware(a: &AdapterFirmware) -> Option<VendorFirmware> {
         Some("firmware.vendor_marvell") => Some(VendorFirmware::Wifi),
         Some("firmware.vendor_intel") => Some(VendorFirmware::Folder),
         Some("firmware.vendor_broadcom") => Some(VendorFirmware::Optional),
-        Some("firmware.vendor_csr" | "firmware.vendor_barrot" | "firmware.vendor_actions") => {
-            Some(VendorFirmware::None)
-        }
+        Some(
+            "firmware.vendor_csr"
+            | "firmware.vendor_barrot"
+            | "firmware.vendor_actions"
+            | "firmware.vendor_realtek_builtin",
+        ) => Some(VendorFirmware::None),
         _ => None,
     }
 }

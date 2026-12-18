@@ -43,8 +43,9 @@ nav_order: 2
     - **噪声控制**：每次点击都会切换到你的型号支持的下一个模式（**关闭**、**降噪**、**通透模式**、**自适应**），与耳塞上的按键作用相同。
     - **多点连接**（同时连接两台设备）：点击即可开启或关闭此设置。部分耳塞在更改此设置后会重启。之后串流会自动重新连接。“音频设备”页面的**其他设置**中也有同一开关。
   - 耳塞自带的均衡器位于[均衡器](#equalizer)对话框中。
-  - 支持的厂商：Apple（AirPods）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、UGREEN、EarFun、SoundPEATS、Moondrop、realme、TOZO，以及 OnePlus 和 OPPO 的较新型号。显示哪些信息取决于各型号报告的内容。
-  - BlueCaster 可以根据应答方式识别 SoundPEATS、EarFun、UGREEN、1MORE 和 Moondrop 耳塞。如果没有出现噪声控制，请在[厂商](advanced#developer-vendors)中将该厂商设为**始终**，然后重新连接耳塞。
+  - 支持的厂商：Apple（AirPods、Beats）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、Audio-Technica、UGREEN、EarFun、SoundPEATS、Moondrop、realme、TOZO、JBL、Bowers & Wilkins、Huawei、Technics、Baseus、Haylou、QCY、Shokz、vivo、Xiaomi（Redmi、POCO），以及 OnePlus 和 OPPO 的较新型号。显示哪些信息取决于各型号报告的内容。
+  - BlueCaster 可以根据应答方式识别 SoundPEATS、EarFun、UGREEN、1MORE、Moondrop、Technics、Shokz、Baseus 和 Haylou 耳塞。如果没有出现噪声控制，请在[厂商](advanced#developer-vendors)中将该厂商设为**始终**，然后重新连接耳塞。
+  - BlueCaster 通过蓝牙 LE 查找 QCY 耳塞，因此需要开启 LE Audio 或助听器功能。
   - 当这台电脑上的其他应用通过 BlueCaster 控制耳塞时，这些设置显示该应用中设置的值。要更改这些设置，请使用该应用。该应用关闭后，BlueCaster 会重新接管控制。
 - **错误**：显示原因；如果有解决办法，还会显示相应的按钮（**替换为 WinUSB 驱动程序**、**重启蓝牙**、**重试**等）。
 - **提示**：显示在卡片上方，直到你将其关闭：Windows 中有另一个蓝牙适配器处于活动状态，或 OPPO 耳塞开启了 Hi-Res（请参阅 [OPPO Hi-Res](#oppo-hi-res)）。
@@ -267,6 +268,7 @@ BlueCaster 可以串流到的耳机和扬声器都列在这里，每台设备各
 - **Windows 音量同步**（请参阅[音量](#volume)）
 - **用音频设备的按钮控制播放**（请参阅[耳机按键](#headphone-buttons)）
 - **自动重新连接**（请参阅[连接超时](#connection-timeouts)）
+- **启动时连接上次使用的设备**（请参阅[重新连接](#reconnecting)）
 
 ### 诊断
 
@@ -932,4 +934,6 @@ BlueCaster 会自动重试失败的连接，最多 3 次。如果耳机已不认
 
 - 连接中断后，BlueCaster 会自动重新连接，最多 10 次；电脑从睡眠中唤醒后也会重新连接。
 - 登录 Windows 后，BlueCaster 会重新连接电脑关机或重启时仍在连接的耳机。如果之前选择了**断开连接**或**退出**，则不会重新连接。
+- 如果希望 BlueCaster 每次启动时都连接上次使用的耳机（包括选择了**断开连接**或**退出**之后），请打开**音频设备 > 启动时连接上次使用的设备**。
+- 在没有播放任何内容时打开已保存的耳机，耳机会自动连接。LE Audio 耳机也会在向电脑请求连接时立即连接。正在与手机配合使用的耳机会继续连接手机。
 - 如果你通过关闭再打开耳机，在电脑和手机之间切换耳机，请关闭**音频设备 > 自动重新连接**。这样，连接中断后 BlueCaster 会释放适配器。要重新连接，请在主页上单击**连接**。

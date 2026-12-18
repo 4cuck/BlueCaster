@@ -211,6 +211,13 @@ pub fn tool_switches() -> Vec<FeatureSwitch> {
             |s| s.dev_features.gaia,
             |s, v| s.dev_features.gaia = v,
         ),
+        switch(
+            "dev-feature-rate-test",
+            "ui.dev.rate_test",
+            Some("ui.dev.feature_rate_test_hint"),
+            |s| s.dev_features.rate_test,
+            |s, v| s.dev_features.rate_test = v,
+        ),
     ]
     .into_iter()
     .map(setting)
@@ -348,6 +355,8 @@ pub enum Tool {
     PcLink,
     /// The headphones' equalizer and noise control over GAIA
     Gaia,
+    /// The stream steps through bit rates, the drops of each counted
+    RateTest,
 }
 
 /// The tools Developer > Tools offers, in their order: those turned on in
@@ -367,6 +376,7 @@ pub fn tools(s: &Settings) -> Vec<Tool> {
         (Tool::MoreHeadphones, f.multi_output),
         (Tool::PcLink, f.pc_link),
         (Tool::Gaia, f.gaia),
+        (Tool::RateTest, f.rate_test),
     ]
     .into_iter()
     .filter_map(|(t, on)| on.then_some(t))
@@ -736,7 +746,8 @@ mod tests {
                 Tool::Sink,
                 Tool::MoreHeadphones,
                 Tool::PcLink,
-                Tool::Gaia
+                Tool::Gaia,
+                Tool::RateTest
             ]
         );
         s.dev_features.developer_codecs = false;
@@ -746,6 +757,7 @@ mod tests {
         s.dev_features.multi_output = false;
         s.dev_features.pc_link = false;
         s.dev_features.gaia = false;
+        s.dev_features.rate_test = false;
         assert!(!developer_codecs(&s));
         assert_eq!(tools(&s), [Tool::Hid, Tool::Tws, Tool::Receiver, Tool::Chip]);
         // The PC audio link's tab comes with its switch alone

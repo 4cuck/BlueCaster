@@ -205,7 +205,89 @@ pub static OEM_TABLE: &[OemChipMapping] = &[
     OemChipMapping { vid: 0x3188, pid: 0x8771, realtek_pid: 0x8771 }, // RTL8761BU
     OemChipMapping { vid: 0x33F2, pid: 0x1688, realtek_pid: 0x8771 }, // RTL8761BU
     OemChipMapping { vid: 0x6655, pid: 0x8771, realtek_pid: 0x8771 }, // RTL8761BU
+    // Newer Realtek Windows drivers. RTL8761B: the INFs of the dongle packages
+    // RtkBtfilter 1.3.1016 to 1.9.1051 and RtkBtFilterD 16.11.3036 to
+    // 20.11.3040, whose only firmware is the RTL8761B's (issue #208: 0BDA:A760
+    // ran with the RTL8761BU chosen by hand). The combo modules: the USB ID
+    // to chip table of RtkBtFilterD 20.11.3038.
+    OemChipMapping { vid: 0x0BDA, pid: 0x876F, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x0BDA, pid: 0x877B, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x0BDA, pid: 0xA760, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x2C4E, pid: 0x012B, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x3707, pid: 0x876F, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x37AD, pid: 0x0601, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x37AD, pid: 0x0602, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x7392, pid: 0xC611, realtek_pid: 0x8771 }, // RTL8761BU
+    OemChipMapping { vid: 0x2357, pid: 0x013C, realtek_pid: 0xC821 }, // RTL8821CU
+    OemChipMapping { vid: 0x2C4E, pid: 0x0128, realtek_pid: 0xB851 }, // RTL8851BU
+    OemChipMapping { vid: 0x3625, pid: 0x010B, realtek_pid: 0xB851 }, // RTL8851BU
 ];
+
+/// A Realtek chip that neither BTstack's download nor crate::realtek_btnic
+/// loads: known by the USB ID to chip table of Realtek's Windows drivers, so
+/// the adapter list names it and tells whether it can run
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RealtekOtherChip {
+    pub name: &'static str,
+    /// The chip runs firmware it keeps in its own flash; Realtek's driver
+    /// only updates that flash, which BlueCaster never does
+    pub built_in_firmware: bool,
+}
+
+/// RTL8761C: firmware in flash. The driver's only file for it is a flash
+/// update (rtl8761c_mp_chip_upgrade.dat). The ASUS USB-BT540 / BT600 and the
+/// Edimax 7392:F611 run on it without any file (issues #498, #808, #936).
+const RTL8761C: RealtekOtherChip = RealtekOtherChip { name: "RTL8761C", built_in_firmware: true };
+/// RTL8922D: needs a download, but its firmware (rtl8922d_mp_chip_new.dat)
+/// holds only signed sections with a configuration of their own, which
+/// crate::realtek_btnic cannot send yet
+const RTL8922D: RealtekOtherChip = RealtekOtherChip { name: "RTL8922D", built_in_firmware: false };
+
+/// The chips of [`RealtekOtherChip`]: USB VID, PID, chip. From RtkBtFilter2
+/// 18.4045 to 246.4051 and RtkBtFilterD 20.11.3038 (USB ID to chip table),
+/// and the INFs of RtkBtFilterD 22.11.3038 to 118.11.3041, whose only file is
+/// the RTL8761C's. 0B05:1D70 (ASUS USB-BT600) is in none of them: ASUS' own
+/// download for it has RTL8761CU files (issue #808).
+/// None is in BTstack's table, [`OEM_TABLE`] or
+/// crate::realtek_btnic::CHIPS.
+pub static REALTEK_OTHER_CHIPS: &[(u16, u16, &RealtekOtherChip)] = &[
+    (0x04BB, 0x0A16, &RTL8761C),
+    (0x0B05, 0x1BEF, &RTL8761C),
+    (0x0B05, 0x1BF6, &RTL8761C),
+    (0x0B05, 0x1D70, &RTL8761C),
+    (0x0BDA, 0xC761, &RTL8761C),
+    (0x2C0A, 0x876E, &RTL8761C),
+    (0x7392, 0xF611, &RTL8761C),
+    (0x045E, 0x0B54, &RTL8922D),
+    (0x0BDA, 0x88F1, &RTL8922D),
+    (0x0BDA, 0x88F2, &RTL8922D),
+    (0x0BDA, 0x890D, &RTL8922D),
+    (0x0BDA, 0x891D, &RTL8922D),
+    (0x0BDA, 0x892D, &RTL8922D),
+    (0x0BDA, 0x894D, &RTL8922D),
+    (0x0BDA, 0x895D, &RTL8922D),
+    (0x0BDA, 0xC92D, &RTL8922D),
+    (0x0BDA, 0xC94D, &RTL8922D),
+    (0x0BDA, 0xD100, &RTL8922D),
+    (0x0BDA, 0xD101, &RTL8922D),
+    (0x0BDA, 0xD893, &RTL8922D),
+    (0x0BDA, 0xD894, &RTL8922D),
+    (0x0BDA, 0xD895, &RTL8922D),
+    (0x0BDA, 0xD896, &RTL8922D),
+    (0x0BDA, 0xD897, &RTL8922D),
+    (0x0BDA, 0xD898, &RTL8922D),
+    (0x0BDA, 0xD899, &RTL8922D),
+    (0x13D3, 0x3637, &RTL8922D),
+    (0x13D3, 0x3638, &RTL8922D),
+    (0x13D3, 0x3644, &RTL8922D),
+    (0x13D3, 0x3645, &RTL8922D),
+    (0x28DE, 0x1402, &RTL8922D),
+];
+
+/// The chip of a USB VID:PID in [`REALTEK_OTHER_CHIPS`]
+pub fn realtek_other_chip(vid: u16, pid: u16) -> Option<&'static RealtekOtherChip> {
+    REALTEK_OTHER_CHIPS.iter().find(|c| (c.0, c.1) == (vid, pid)).map(|c| c.2)
+}
 
 /// The controller vendor, guessed from the USB VID:PID. Decides which
 /// firmware loader (if any) runs before HCI init: Realtek's, Intel's
@@ -283,6 +365,13 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     // 13D3:3550 and 13D3:3560 (also in its MT7921 driver 1.3.12).
     // 0489:E116, 13D3:3613 and 13D3:3631: in MediaTek's MT79xx drivers
     // 1.1146.0.576 to 1.1147.0.629 (mtkbt_v2.dat), missing before.
+    // 0489:E193: in 26.40.3.71, under the same install section as MT7925
+    // IDs. 0E8D:E028 there has a section of its own and nothing says which
+    // chip it is, so it is left out. 13D3:3598 and 35F5:7922: in 25.40.2.227 to
+    // 26.40.2.229 (mtkbt.dat), which ship MT7902 / MT7922 / MT7961 firmware
+    // only. 26.40.3.71 also lists 0E8D:7928 and 0E8D:7935, left out: it
+    // ships firmware for a new chip (MT7935) whose start the loader does not
+    // know, so they stay unsupported.
     (ChipVendor::MediaTek, 0x0489, 0xE0C8),
     (ChipVendor::MediaTek, 0x0489, 0xE0CD),
     (ChipVendor::MediaTek, 0x0489, 0xE0D7),
@@ -328,6 +417,7 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::MediaTek, 0x0489, 0xE15E),
     (ChipVendor::MediaTek, 0x0489, 0xE174),
     (ChipVendor::MediaTek, 0x0489, 0xE18E),
+    (ChipVendor::MediaTek, 0x0489, 0xE193),
     (ChipVendor::MediaTek, 0x04CA, 0x3801),
     (ChipVendor::MediaTek, 0x04CA, 0x3802),
     (ChipVendor::MediaTek, 0x04CA, 0x3804),
@@ -386,6 +476,7 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::MediaTek, 0x13D3, 0x3594),
     (ChipVendor::MediaTek, 0x13D3, 0x3596),
     (ChipVendor::MediaTek, 0x13D3, 0x3597),
+    (ChipVendor::MediaTek, 0x13D3, 0x3598),
     (ChipVendor::MediaTek, 0x13D3, 0x3602),
     (ChipVendor::MediaTek, 0x13D3, 0x3603),
     (ChipVendor::MediaTek, 0x13D3, 0x3604),
@@ -416,12 +507,17 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::MediaTek, 0x15A9, 0x0047),
     (ChipVendor::MediaTek, 0x2C7C, 0x7009),
     (ChipVendor::MediaTek, 0x2C7C, 0x700A),
+    (ChipVendor::MediaTek, 0x35F5, 0x7922),
     // Qualcomm ROME, WCN6855 and WCN785x (crate::qualcomm): the USB IDs
     // of Qualcomm's Windows drivers 10.0.0.1272 (QCA61x4, QCA9377; not its
     // QCA6290, 0CF3:E400), 2.0.0.1400 and 1.0.0.1858 (WCN6855, FastConnect
     // 6900) and 3.1.0.1794 (WCN785x, FastConnect 7800). The loader reads
     // the ROM version itself and refuses another chip before sending
     // anything. None has been tried yet.
+    // 0CF3:535B, 0CF3:E007, 0CF3:E009 and 0CF3:E010 (QCA6174A, QCA61x4A,
+    // QCA9377): in other packages of the ROME driver (atheros_bth.inf), some
+    // of 10.0.0.1272 too, but not in the one above. 0489:E0DE: in
+    // other WCN6855 packages (BtFilter.inf), 1.0.0.1076 among them.
     (ChipVendor::Qualcomm, 0x045E, 0x00EB),
     (ChipVendor::Qualcomm, 0x045E, 0x0C9E),
     (ChipVendor::Qualcomm, 0x0489, 0xE092),
@@ -440,6 +536,7 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::Qualcomm, 0x0489, 0xE0CE),
     (ChipVendor::Qualcomm, 0x0489, 0xE0D0),
     (ChipVendor::Qualcomm, 0x0489, 0xE0D6),
+    (ChipVendor::Qualcomm, 0x0489, 0xE0DE),
     (ChipVendor::Qualcomm, 0x0489, 0xE0DF),
     (ChipVendor::Qualcomm, 0x0489, 0xE0E1),
     (ChipVendor::Qualcomm, 0x0489, 0xE0E3),
@@ -485,6 +582,10 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     (ChipVendor::Qualcomm, 0x0B05, 0x182B),
     (ChipVendor::Qualcomm, 0x0B05, 0x1868),
     (ChipVendor::Qualcomm, 0x0CF3, 0x3200),
+    (ChipVendor::Qualcomm, 0x0CF3, 0x535B),
+    (ChipVendor::Qualcomm, 0x0CF3, 0xE007),
+    (ChipVendor::Qualcomm, 0x0CF3, 0xE009),
+    (ChipVendor::Qualcomm, 0x0CF3, 0xE010),
     (ChipVendor::Qualcomm, 0x0CF3, 0xE300),
     (ChipVendor::Qualcomm, 0x0CF3, 0xE301),
     (ChipVendor::Qualcomm, 0x0CF3, 0xE302),
@@ -691,6 +792,9 @@ pub const QUALCOMM_AR30XX: &[(u16, u16)] = &[
 /// BlueCaster can bring this adapter up: its vendor needs no loader or has one
 /// for every chip, or the chip is in [`LOADER_CHIPS`] (or [`QUALCOMM_AR30XX`])
 pub fn chip_supported(vendor: ChipVendor, vid: u16, pid: u16) -> bool {
+    if vendor == ChipVendor::Realtek && realtek_other_chip(vid, pid).is_some_and(|c| !c.built_in_firmware) {
+        return false;
+    }
     supported_in(LOADER_CHIPS, vendor, vid, pid)
         || (vendor == ChipVendor::Qualcomm && QUALCOMM_AR30XX.contains(&(vid, pid)))
 }
@@ -773,8 +877,10 @@ pub fn mediatek_usb_ids() -> impl Iterator<Item = (u16, u16)> {
 /// Some means Realtek whatever the VID)
 pub fn vendor_for_usb(vid: u16, pid: u16, realtek_pid: Option<u16>) -> ChipVendor {
     // Also a chip whose firmware only Realtek's Windows driver has, under
-    // a module maker's VID (crate::realtek_btnic)
-    if realtek_pid.is_some() || crate::realtek_btnic::chip(vid, pid).is_some() {
+    // a module maker's VID (crate::realtek_btnic), and the chips of
+    // REALTEK_OTHER_CHIPS
+    if realtek_pid.is_some() || crate::realtek_btnic::chip(vid, pid).is_some() || realtek_other_chip(vid, pid).is_some()
+    {
         return ChipVendor::Realtek;
     }
     // Modules under their maker's VID (AzureWave, Foxconn, ...), which
@@ -796,9 +902,11 @@ pub fn vendor_for_usb(vid: u16, pid: u16, realtek_pid: Option<u16>) -> ChipVendo
         // BT400, laptop modules): the IDs of Broadcom's Windows driver
         _ if crate::broadcom::is_broadcom_usb(vid, pid) => ChipVendor::Broadcom,
         // Barrot ROM dongles (Linux btusb's Barrot entries, and 0x0001,
-        // whose probe report gave Barrot's company ID, #616); not the whole
-        // VID: no list says which other devices use it
-        0x33FA if matches!(pid, 0x0001 | 0x0010 | 0x0012) => ChipVendor::Barrot,
+        // whose probe report gave Barrot's company ID, #616; 0x0013 and
+        // 0x0014: "Bluetooth 6.0 Adapter" in Barrot's Windows drivers
+        // 11.8.41.844 and 11.12.42.966); not the whole VID: no list says which
+        // other devices use it
+        0x33FA if matches!(pid, 0x0001 | 0x0010 | 0x0012 | 0x0013 | 0x0014) => ChipVendor::Barrot,
         // Marvell AVASTAR Bluetooth of Wi-Fi combos (Linux btusb's Marvell
         // IDs, 0x204B/0x204C from Windows driver lists); the VID is also on
         // Marvell's Wi-Fi and other devices
@@ -853,6 +961,7 @@ pub fn company_name(company_id: u16) -> Option<&'static str> {
         0x0046 => "MediaTek",
         0x0048 => "Marvell",
         0x004C => "Apple",
+        0x0055 => "Plantronics",
         0x0057 => "Harman",
         0x0059 => "Nordic Semiconductor",
         0x005D => "Realtek",
@@ -862,6 +971,7 @@ pub fn company_name(company_id: u16) -> Option<&'static str> {
         0x0075 => "Samsung",
         0x0076 => "Creative",
         0x0082 => "DSEA (Sennheiser)",
+        0x0089 => "GN Hearing",
         0x0094 => "Airoha",
         0x009E => "Bose",
         0x00B8 => "Qualcomm (QuIC)",
@@ -870,16 +980,23 @@ pub fn company_name(company_id: u16) -> Option<&'static str> {
         0x00CD => "Microchip",
         0x00D2 => "Dialog Semiconductor",
         0x00D7 => "Qualcomm",
+        0x00D9 => "Turtle Beach",
         0x00E0 => "Google",
         0x0103 => "Bang & Olufsen",
         0x010F => "HiSilicon",
+        0x0111 => "SteelSeries",
         0x012D => "Sony",
         0x0131 => "Cypress",
         0x0009 => "Infineon",
         0x014F => "Bowers & Wilkins",
         0x018E => "Google",
         0x01EC => "Spreadtrum (Unisoc)",
+        0x01AB => "Meta",
+        0x01DA => "Logitech",
+        0x01DD => "Philips",
         0x0211 => "Telink",
+        0x0243 => "Masimo",
+        0x0258 => "Devialet",
         0x027D => "Huawei",
         0x0282 => "Sonova (Sennheiser)",
         0x02B0 => "Bestechnic (BES)",
@@ -888,16 +1005,23 @@ pub fn company_name(company_id: u16) -> Option<&'static str> {
         0x02FF => "Silicon Labs",
         0x038F => "Xiaomi",
         0x03E0 => "Actions",
+        0x041E => "Dell",
         0x0494 => "Sennheiser",
         0x04A5 => "FiiO",
         0x04F7 => "Goodix",
+        0x04AD => "Shure",
         0x0531 => "D&M (Denon)",
         0x05D6 => "Zhuhai Jieli",
+        0x0533 => "Nura",
+        0x059E => "Polycom",
         0x05F0 => "Beken",
         0x0618 => "Audio-Technica",
         0x0642 => "Bluetrum",
         0x065A => "Marshall",
         0x06AC => "Ingchips",
+        0x068E => "Razer",
+        0x071E => "Dongguan Hele",
+        0x071F => "Dongguan Liesheng",
         0x072F => "OnePlus",
         0x073F => "Unisoc",
         0x076E => "WuQi",
@@ -914,12 +1038,16 @@ pub fn company_name(company_id: u16) -> Option<&'static str> {
         0x0A76 => "Synaptics",
         0x0A80 => "Cleer",
         0x0AC2 => "RealMega",
+        0x0A82 => "Corsair",
         0x0B9E => "Cambridge Audio",
         0x0C1B => "Rockchip",
+        0x0BA3 => "Sonova (Sennheiser)",
         0x0C85 => "Amlogic",
         0x0CAC => "Shokz",
         0x0CC2 => "Anker",
         0x0CCB => "Nothing",
+        0x0ECB => "Richsound (JBL)",
+        0x1156 => "Edifier",
         0x0D10 => "JVC Kenwood",
         0x0D72 => "EarFun",
         0x0D81 => "Beyerdynamic",
@@ -942,6 +1070,12 @@ pub fn display_name(vid: u16, pid: u16, realtek_pid: Option<u16>, vendor: ChipVe
         && let Some((chip, _)) = crate::realtek_btnic::chip(vid, pid)
     {
         return chip_display_name(chip, vid, pid);
+    }
+    if vendor == ChipVendor::Realtek
+        && let Some(chip) = realtek_other_chip(vid, pid)
+    {
+        let tag = chip_support_tag(vendor, vid, pid).map(|t| format!(" [{t}]")).unwrap_or_default();
+        return format!("{}{tag}", chip_display_name(chip.name, vid, pid));
     }
     if vendor != ChipVendor::Unknown && vendor != ChipVendor::Realtek {
         let tag = chip_support_tag(vendor, vid, pid).map(|t| format!(" [{t}]")).unwrap_or_default();

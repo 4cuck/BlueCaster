@@ -173,6 +173,8 @@ pub fn access(m: &Method) -> Access {
         Method::SinkStart { .. } => Admin,
         // The way out, and what it shows
         Method::SinkStop | Method::SinkStatus => Open,
+        // Changes only the encoder of the stream that plays, for a while
+        Method::RateTestPlan | Method::RateTestStart { .. } | Method::RateTestStop => Open,
         // PC audio link: asking the local networks who receives, closing
         // pairing and forgetting a PC change nothing others could use
         Method::PcLinkScan { .. } | Method::PcLinkPairingClose | Method::PcLinkForget { .. } => Open,

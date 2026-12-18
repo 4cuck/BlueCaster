@@ -16,6 +16,8 @@ pub enum Place {
     /// A GATT service of the earbuds over Bluetooth LE ([`super::gatt`]):
     /// only the noise control session opens it
     Gatt(super::gatt::GattPlace),
+    /// Such a service at the LE address the earbuds advertise it from
+    GattAdvertised(super::gatt::Advertised),
 }
 
 /// What came of waiting for data
@@ -116,7 +118,7 @@ pub(super) fn open_place(
         Place::Service(uuid) => host.rfcomm_open(addr, bt_host::parse_uuid(uuid)?, sink),
         Place::Uuid(uuid) => host.rfcomm_open(addr, uuid, sink),
         Place::Channel(channel) => host.rfcomm_open_channel(addr, channel, sink),
-        Place::Gatt(_) => return None,
+        Place::Gatt(_) | Place::GattAdvertised(_) => return None,
     };
     Some(opened.map(|o: RfcommOpened| o.id))
 }

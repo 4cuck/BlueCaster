@@ -11,7 +11,8 @@ BlueCaster pilote directement l'adaptateur Bluetooth (WinUSB). BlueCaster doit d
 
 | Fabricant | Prises en charge | Pas encore testées sur le matériel | Pas encore de chargeur |
 |:--|:--|:--|:--|
-| Realtek, Intel, Broadcom, CSR | Toutes | | |
+| Intel, Broadcom, CSR | Toutes | | |
+| Realtek | Toutes les autres | | RTL8922D |
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Les autres puces MediaTek (plus anciennes) |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 

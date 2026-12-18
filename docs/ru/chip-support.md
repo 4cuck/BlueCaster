@@ -11,7 +11,8 @@ BlueCaster управляет адаптером Bluetooth напрямую (ч�
 
 | Производитель | Поддерживаются | Ещё не проверены на оборудовании | Пока без загрузчика |
 |:--|:--|:--|:--|
-| Realtek, Intel, Broadcom, CSR | Все | | |
+| Intel, Broadcom, CSR | Все | | |
+| Realtek | Все остальные | | RTL8922D |
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Остальные (более старые) чипы MediaTek |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 

@@ -150,6 +150,20 @@ impl BtHost {
         self.le_run(RUN_TIMEOUT, |ctx| ctx.start_scan_with(SHARED_SCAN_INTERVAL, SHARED_SCAN_WINDOW)).is_some()
     }
 
+    /// [`BtHost::le_scan_start`] with the quiet scan of
+    /// [`BtHost::le_find_any_quietly`]: a short window every 200 ms, the
+    /// rest of the radio time left to a running stream
+    pub fn le_scan_start_quietly(&self) -> bool {
+        if !self.le_core_ready() {
+            return false;
+        }
+        tracing::info!("{}: quiet scan beside the stream", if self.le_on { "LE Audio" } else { "LE" });
+        self.le_run(RUN_TIMEOUT, |ctx| {
+            ctx.start_scan_with(super::core::QUIET_SCAN_INTERVAL, super::core::QUIET_SCAN_WINDOW)
+        })
+        .is_some()
+    }
+
     /// The advertisers of the running [`BtHost::le_scan_start`] so far
     pub fn le_scan_results(&self) -> Vec<LeScanResult> {
         self.le_run(RUN_TIMEOUT, |ctx| ctx.scan_results()).unwrap_or_default()
@@ -208,6 +222,46 @@ impl BtHost {
     /// one plays
     pub fn le_find_any_quietly(&self, addrs: &[[u8; 6]], timeout: Duration) -> Option<(usize, LeScanResult)> {
         self.find_any(addrs, timeout, true, None, &[])
+    }
+
+    /// Watches, with the quiet scan, for one of `addrs` (bonded LE Audio
+    /// devices) that asks to connect again: a targeted announcement or
+    /// advertising directed at the PC ([`LeScanResult::asks_to_connect`]).
+    /// Headphones that only advertise (in use with a phone, or in their
+    /// case) do not count. Ends early once `stop` is true. Not a user
+    /// operation: a cancel left by a stop stays.
+    pub fn le_watch_returning(
+        &self,
+        addrs: &[[u8; 6]],
+        timeout: Duration,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<(usize, LeScanResult)> {
+        if !self.le_links_ready() || addrs.is_empty() {
+            return None;
+        }
+        let wants: Vec<LeAddr> = addrs.iter().map(|&addr| LeAddr { addr, addr_type: LeAddr::RANDOM }).collect();
+        let w = wants.clone();
+        self.le_run(RUN_TIMEOUT, move |ctx| ctx.start_find(&w, true));
+        let end = Instant::now() + timeout;
+        let mut found = None;
+        while found.is_none() && Instant::now() < end && !stop() {
+            std::thread::sleep(FIND_POLL);
+            let w = wants.clone();
+            found = self
+                .le_run(RUN_TIMEOUT, move |ctx| {
+                    w.iter().enumerate().find_map(|(i, &want)| {
+                        Some((i, ctx.find_match(want, &[]).filter(LeScanResult::asks_to_connect)?))
+                    })
+                })
+                .flatten();
+        }
+        self.le_run(RUN_TIMEOUT, |ctx| {
+            ctx.stop_scan();
+        });
+        if let Some((_, r)) = &found {
+            tracing::info!("LE Audio: {} asks to connect again, advert {}", r.addr, r.advert_kind());
+        }
+        found
     }
 
     fn find_any(

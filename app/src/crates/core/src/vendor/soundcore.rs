@@ -21,11 +21,23 @@
 //! few models; most report it only inside their state, at a place that
 //! differs per model. So the state is asked for first (every model answers
 //! it: that also tells their protocol is spoken), the setting read from it
-//! for the models whose layout is known, else from its own read. Earbuds
-//! that answer neither get the write all the same, as off before: they are
+//! for the models whose layout is known ([`MODELS`]), else from its own
+//! read. A state is read only when it checks out as the model's: its
+//! serial number starts with the model's number, its length is one seen
+//! from the model, and a length byte leads to the sound mode. Earbuds that
+//! answer neither get the write all the same, as off before: they are
 //! asked only when they do not list LDAC, which they do whenever it is on.
-//! Turning LDAC on may end their multipoint connection: that is never
-//! written back (the hint tells the user instead).
+//! Models known to have no LDAC, and those whose state is a list of records
+//! (their writes are not known for certain), get no write. A value already
+//! in force is never written. The earbuds drop the connection for a change
+//! and come back with it. Turning LDAC on may end their multipoint
+//! connection: that is never written back (the hint tells the user
+//! instead), but the control session reads it again, so it shows as it is.
+//!
+//! Earbuds may refuse a command (`09 FF 00 00 00` before it): a valid
+//! answer, the setting is not there. It is not offered again.
+//! Commands that power the earbuds off, make them beep or forget a device
+//! are never sent, nor anything the module does not use ([`allowed`]).
 //!
 //! While a stream runs, the same channel carries noise control ([`CONTROL`])
 //! and, for the models whose state layout holds it, multipoint.
@@ -57,7 +69,9 @@
 //!
 //! Multipoint is read from the state, so only models whose state layout is
 //! known offer it. A write is acknowledged without its value: the state is
-//! read again before the new value is shown.
+//! read again before the new value is shown, and again when the earbuds
+//! report an LDAC change. The batteries come from the state too, on the
+//! model's own scale, and from the levels the earbuds report on their own.
 //!
 //! The equalizer is read from the state too: a preset id (FE FE: the custom
 //! curve) and the curve in force, a byte per band (120 + tenths of a dB),
@@ -102,6 +116,9 @@ pub const SWITCH: CodecSwitch = CodecSwitch { codecs: &[CodecKind::Ldac], ask, s
 
 const TO_EARBUDS: [u8; 5] = [0x08, 0xEE, 0x00, 0x00, 0x00];
 const FROM_EARBUDS: [u8; 5] = [0x09, 0xFF, 0x00, 0x00, 0x01];
+/// The earbuds' direction with a command they refuse: a valid answer, the
+/// setting is not there
+const REFUSED: [u8; 5] = [0x09, 0xFF, 0x00, 0x00, 0x00];
 /// Direction, command and length
 const HEADER: usize = 9;
 
@@ -109,25 +126,411 @@ const STATE: [u8; 2] = [0x01, 0x01];
 const LDAC_READ: [u8; 2] = [0x01, 0x7F];
 const LDAC_WRITE: [u8; 2] = [0x01, 0xFF];
 
-/// Where the state of a model holds the LDAC setting: (the model's digits
-/// in the service UUID, the start of its serial number in the state, the
-/// setting's place in the state). The serial number starts with the
-/// model's number, which confirms the layout.
-const STATE_LAYOUTS: &[(u32, usize, usize)] = &[
+const MULTIPOINT_WRITE: [u8; 2] = [0x0B, 0x84];
+/// Battery levels and charging, reported when they change
+const BATTERY: [u8; 2] = [0x01, 0x03];
+const CHARGING: [u8; 2] = [0x01, 0x04];
+
+/// Commands never sent: power off, a beep to find the earbuds, forgetting
+/// a paired device. Nothing outside [`SENT`] is sent either (no reset or
+/// firmware update).
+const DENIED: [[u8; 2]; 3] = [[0x01, 0x89], [0x10, 0x89], [0x0B, 0x83]];
+
+/// How a model reports a battery level
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scale {
+    /// 0 to 5
+    Fifths,
+    /// 0 to 9, for 10 % to 100 %
+    Tenths,
+    /// 0 to 100
+    Percent,
+}
+
+impl Scale {
+    /// A level of another scale is not taken: no guess at what it means
+    fn percent(self, level: u8) -> Option<u8> {
+        match self {
+            Scale::Fifths => (level <= 5).then(|| level * 20),
+            Scale::Tenths => (level <= 9).then(|| (level + 1) * 10),
+            Scale::Percent => (level <= 100).then_some(level),
+        }
+    }
+}
+
+/// How a model's state starts
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Head {
+    /// Earbuds: the bud that holds the link (0 left, 1 right), both buds
+    /// connected, levels left and right, charging left and right, two
+    /// firmware versions, the serial number at 16
+    Earbuds,
+    /// Earbuds without the charging bytes: the serial number at 14
+    EarbudsShort,
+    /// Headphones: the level, charging (FF: not reported), a firmware
+    /// version, the serial number at 7
+    Headphones,
+}
+
+impl Head {
+    fn serial(self) -> usize {
+        match self {
+            Head::Earbuds => 16,
+            Head::EarbudsShort => 14,
+            Head::Headphones => 7,
+        }
+    }
+}
+
+/// Where a model keeps its LDAC setting
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LdacAt {
+    /// The model has no LDAC
+    Nowhere,
+    /// In its state, at this place
+    State(usize),
+    /// Only in the answer to its own read
+    OwnRead,
+}
+
+/// What a model's state holds, and where. The state is read only when it
+/// checks out ([`Model::check`]): the serial number starts with the model's
+/// number, its length is one seen from the model, and the length byte
+/// before the sound mode leads to it. Anything else (another firmware, say)
+/// shows nothing.
+struct Model {
+    /// The model's digits in the service UUID
+    id: u32,
+    /// The model's number, as its serial number starts
+    number: &'static [u8; 4],
+    head: Head,
+    /// The state's lengths seen from the model
+    lengths: &'static [usize],
+    /// The length byte before the sound mode, and where it must lead
+    block: Option<(usize, usize)>,
+    ldac: LdacAt,
+    /// Multipoint, 1 on and 0 off
+    dual: Option<usize>,
+    /// The levels of the buds or headphones; None: not known
+    scale: Option<Scale>,
+    /// The case: its level, its charging byte, the scale
+    case: Option<(usize, Option<usize>, Scale)>,
+}
+
+const MODELS: &[Model] = &[
+    // Liberty 4 NC (A3947): LDAC only from its own read
+    Model {
+        id: 0xB3947,
+        number: b"3947",
+        head: Head::Earbuds,
+        lengths: &[159],
+        block: Some((108, 126)),
+        ldac: LdacAt::OwnRead,
+        dual: Some(147),
+        scale: Some(Scale::Fifths),
+        case: Some((139, Some(138), Scale::Fifths)),
+    },
+    // Liberty 4 (A3953)
+    Model {
+        id: 0xB3953,
+        number: b"3953",
+        head: Head::Earbuds,
+        lengths: &[158],
+        block: Some((103, 121)),
+        ldac: LdacAt::State(138),
+        dual: Some(139),
+        scale: Some(Scale::Fifths),
+        case: None,
+    },
+    // Liberty 4 Pro (A3954): older firmware sends 4 bytes less at the end
+    Model {
+        id: 0xB3954,
+        number: b"3954",
+        head: Head::Earbuds,
+        lengths: &[161, 165],
+        block: Some((115, 125)),
+        ldac: LdacAt::State(141),
+        dual: Some(142),
+        scale: Some(Scale::Percent),
+        case: Some((37, None, Scale::Tenths)),
+    },
+    // Liberty 5 (A3957)
+    Model {
+        id: 0xB3957,
+        number: b"3957",
+        head: Head::Earbuds,
+        lengths: &[154],
+        block: Some((109, 119)),
+        ldac: LdacAt::State(129),
+        dual: Some(130),
+        scale: Some(Scale::Tenths),
+        case: Some((37, None, Scale::Tenths)),
+    },
+    // P40i (A3955): no LDAC
+    Model {
+        id: 0xB3955,
+        number: b"3955",
+        head: Head::Earbuds,
+        lengths: &[153, 155],
+        block: Some((109, 119)),
+        ldac: LdacAt::Nowhere,
+        dual: Some(135),
+        scale: Some(Scale::Fifths),
+        case: None,
+    },
+    // Space A40 (A3936)
+    Model {
+        id: 0xB3936,
+        number: b"3936",
+        head: Head::Earbuds,
+        lengths: &[143],
+        block: Some((103, 117)),
+        ldac: LdacAt::State(126),
+        dual: Some(127),
+        scale: Some(Scale::Fifths),
+        case: None,
+    },
+    // P30i (A3959): no LDAC; its battery scale is not certain
+    Model {
+        id: 0xB3959,
+        number: b"3959",
+        head: Head::Earbuds,
+        lengths: &[91],
+        block: Some((54, 64)),
+        ldac: LdacAt::Nowhere,
+        dual: Some(73),
+        scale: None,
+        case: None,
+    },
+    // A20i (A3948), P20i (A3949): no noise control, no LDAC, no multipoint
+    Model {
+        id: 0xB3948,
+        number: b"3948",
+        head: Head::Earbuds,
+        lengths: &[88],
+        block: Some((54, 68)),
+        ldac: LdacAt::Nowhere,
+        dual: None,
+        scale: Some(Scale::Fifths),
+        case: None,
+    },
+    Model {
+        id: 0xB3949,
+        number: b"3949",
+        head: Head::Earbuds,
+        lengths: &[88],
+        block: Some((54, 68)),
+        ldac: LdacAt::Nowhere,
+        dual: None,
+        scale: Some(Scale::Fifths),
+        case: None,
+    },
+    // Sport X20 (A3968): no LDAC
+    Model {
+        id: 0xB3968,
+        number: b"3968",
+        head: Head::Earbuds,
+        lengths: &[143],
+        block: Some((109, 117)),
+        ldac: LdacAt::Nowhere,
+        dual: Some(126),
+        scale: Some(Scale::Fifths),
+        case: None,
+    },
+    // Space Q45 (A3040)
+    Model {
+        id: 0xB3040,
+        number: b"3040",
+        head: Head::Headphones,
+        lengths: &[142],
+        block: Some((45, 49)),
+        ldac: LdacAt::State(61),
+        dual: Some(62),
+        scale: Some(Scale::Fifths),
+        case: None,
+    },
+    // Space One Pro (A3062)
+    Model {
+        id: 0xB3062,
+        number: b"3062",
+        head: Head::Headphones,
+        lengths: &[95],
+        block: Some((65, 69)),
+        ldac: LdacAt::State(78),
+        dual: Some(79),
+        scale: Some(Scale::Tenths),
+        case: None,
+    },
     // Space One (A3035)
-    (0xB3035, 7, 81),
+    Model {
+        id: 0xB3035,
+        number: b"3035",
+        head: Head::Headphones,
+        lengths: &[95],
+        block: Some((65, 69)),
+        ldac: LdacAt::State(81),
+        dual: Some(82),
+        scale: Some(Scale::Fifths),
+        case: None,
+    },
+    // Space 2 (D1402)
+    Model {
+        id: 0xD1402,
+        number: b"1402",
+        head: Head::Headphones,
+        lengths: &[103],
+        block: Some((65, 71)),
+        ldac: LdacAt::State(83),
+        dual: Some(84),
+        scale: Some(Scale::Tenths),
+        case: None,
+    },
+    // P31i (D1202)
+    Model {
+        id: 0xD1202,
+        number: b"1202",
+        head: Head::Earbuds,
+        lengths: &[152],
+        block: Some((109, 119)),
+        ldac: LdacAt::State(130),
+        dual: Some(131),
+        scale: Some(Scale::Tenths),
+        case: Some((37, None, Scale::Tenths)),
+    },
+    // C50i (D1101): no sound mode; its battery scale is not known
+    Model {
+        id: 0xD1101,
+        number: b"1101",
+        head: Head::EarbudsShort,
+        lengths: &[69],
+        block: None,
+        ldac: LdacAt::State(57),
+        dual: Some(53),
+        scale: None,
+        case: None,
+    },
 ];
 
-/// Where the state of a model holds multipoint, as [`STATE_LAYOUTS`]
-const MULTIPOINT_LAYOUTS: &[(u32, usize, usize)] = &[
-    // Space One (A3035): right after its LDAC setting
-    (0xB3035, 7, 82),
-    // Liberty 5 (A3957), Sport X20 (A3968): the serial number where the
-    // Liberty 4 earbuds have it
-    (0xB3957, 16, 130),
-    (0xB3968, 16, 126),
-];
-const MULTIPOINT_WRITE: [u8; 2] = [0x0B, 0x84];
+/// Models whose state is a list of records (tag, length, value) rather than
+/// fixed places: Liberty 5 Pro (its service ends in B3956) and newer
+/// D-models. Their writes are not known for certain: nothing is written.
+const RECORD_MODELS: &[u32] =
+    &[0xB3956, 0xD1203, 0xD1204, 0xD1206, 0xD1406, 0xD1407, 0xD1105, 0xD1102, 0xD1302, 0xD1303];
+
+impl Model {
+    fn of(model: Option<u32>) -> Option<&'static Model> {
+        MODELS.iter().find(|m| Some(m.id) == model)
+    }
+
+    /// Whether a state is laid out as this model's
+    fn check(&self, state: &[u8]) -> bool {
+        let serial = self.head.serial();
+        self.lengths.contains(&state.len())
+            && state.get(serial..serial + 4) == Some(&self.number[..])
+            && self.block.is_none_or(|(at, to)| usize::from(state[at]) + at == to)
+    }
+
+    /// A flag of a state that checks out: 1 on, 0 off, else not read
+    fn flag(&self, state: &[u8], at: Option<usize>) -> Option<bool> {
+        match state.get(at.filter(|_| self.check(state))?)? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn ldac(&self, state: &[u8]) -> Option<bool> {
+        match self.ldac {
+            LdacAt::State(at) => self.flag(state, Some(at)),
+            _ => None,
+        }
+    }
+
+    fn dual(&self, state: &[u8]) -> Option<bool> {
+        self.flag(state, self.dual)
+    }
+
+    /// The batteries of a state that checks out: left, right, case. Earbuds
+    /// with one bud connected: only the one that holds the link.
+    fn batteries(&self, state: &[u8]) -> Option<[Option<ipc::BudBattery>; 3]> {
+        let scale = self.scale.filter(|_| self.check(state))?;
+        let bud = |level: u8, charging: Option<u8>| {
+            let charging = match charging {
+                None | Some(0 | 0xFF) => false,
+                Some(1) => true,
+                Some(_) => return None,
+            };
+            Some(ipc::BudBattery { percent: scale.percent(level)?, charging })
+        };
+        let [left, right] = match self.head {
+            Head::Headphones => [bud(state[0], Some(state[1])); 2],
+            Head::Earbuds | Head::EarbudsShort => {
+                let charging = |i: usize| (self.head == Head::Earbuds).then(|| state[4 + i]);
+                let both = [bud(state[2], charging(0)), bud(state[3], charging(1))];
+                match (state[1], state[0]) {
+                    (1, _) => both,
+                    (_, 0) => [both[0], None],
+                    (_, 1) => [None, both[1]],
+                    _ => [None, None],
+                }
+            }
+        };
+        let case = self.case.and_then(|(at, charging, scale)| {
+            let charging = match charging.map(|i| state[i]) {
+                None | Some(0) => false,
+                Some(1) => true,
+                Some(_) => return None,
+            };
+            Some(ipc::BudBattery { percent: scale.percent(state[at])?, charging })
+        });
+        Some([left, right, case])
+    }
+
+    /// Levels the earbuds report on their own ([`BATTERY`]): left and right
+    /// (two more bytes may follow), or the headphones' one
+    fn levels(&self, body: &[u8]) -> Option<[Option<u8>; 2]> {
+        let scale = self.scale?;
+        match (self.head, body) {
+            (Head::Headphones, &[level]) => Some([scale.percent(level); 2]),
+            (Head::Earbuds | Head::EarbudsShort, &[l, r] | &[l, r, _, _]) => Some([scale.percent(l), scale.percent(r)]),
+            _ => None,
+        }
+    }
+}
+
+/// A state laid out as records (tag, length, value), the first three the
+/// bud that holds the link, both connected and the left level, that end
+/// with the state
+fn is_records(state: &[u8]) -> bool {
+    if !state.starts_with(&[0x01, 0x01])
+        || state.get(3..5) != Some(&[0x02, 0x01])
+        || state.get(6..8) != Some(&[0x03, 0x02])
+    {
+        return false;
+    }
+    let mut at = 0;
+    while at + 2 <= state.len() {
+        at += 2 + usize::from(state[at + 1]);
+    }
+    at == state.len()
+}
+
+/// The commands sent: the state, the LDAC setting, the sound mode, the
+/// equalizer and multipoint
+const SENT: [[u8; 2]; 8] =
+    [STATE, LDAC_READ, LDAC_WRITE, NOISE_READ, NOISE_WRITE, MULTIPOINT_WRITE, EQ_WRITE, EQ_WRITE_DRC];
+
+/// Whether a packet may go to the earbuds: only commands of [`SENT`], never
+/// one of [`DENIED`]
+fn allowed(bytes: &[u8]) -> bool {
+    let Some(command) = bytes.get(5..7) else { return false };
+    let command = [command[0], command[1]];
+    let ok = SENT.contains(&command) && !DENIED.contains(&command);
+    if !ok {
+        tracing::warn!("Soundcore: command {command:02X?} is never sent");
+    }
+    ok
+}
 
 /// Waits for an answer, the request sent again after each
 const STATE_WAITS: [Duration; 3] =
@@ -169,6 +572,8 @@ fn packet(command: [u8; 2], body: &[u8]) -> Vec<u8> {
 struct Packet {
     command: [u8; 2],
     body: Vec<u8>,
+    /// The earbuds refused the command ([`REFUSED`])
+    refused: bool,
 }
 
 /// Cuts the bytes received into packets: one may come in pieces, one piece
@@ -198,7 +603,8 @@ impl Packets {
                 return out;
             }
             let length = usize::from(u16::from_le_bytes([self.buf[7], self.buf[8]]));
-            if self.buf[..5] != FROM_EARBUDS || !(HEADER + 1..=MAX_PACKET).contains(&length) {
+            let refused = self.buf[..5] == REFUSED;
+            if (self.buf[..5] != FROM_EARBUDS && !refused) || !(HEADER + 1..=MAX_PACKET).contains(&length) {
                 self.buf.drain(..1);
                 continue;
             }
@@ -211,7 +617,7 @@ impl Packets {
                 self.buf.drain(..1);
                 continue;
             }
-            out.push(Packet { command: [bytes[5], bytes[6]], body: bytes[HEADER..].to_vec() });
+            out.push(Packet { command: [bytes[5], bytes[6]], body: bytes[HEADER..].to_vec(), refused });
             self.buf.drain(..length);
         }
     }
@@ -220,7 +626,7 @@ impl Packets {
 /// The setting's own read answered: one byte, 0 off
 fn ldac_answer(p: &Packet) -> Option<bool> {
     match *p.body {
-        [value] if p.command == LDAC_READ => Some(value != 0),
+        [value] if p.command == LDAC_READ && !p.refused => Some(value != 0),
         _ => None,
     }
 }
@@ -232,27 +638,14 @@ fn model_digits(uuid: &str) -> Option<u32> {
 }
 
 /// The setting in the state of a model whose layout is known
+#[cfg(test)]
 fn ldac_in_state(model: Option<u32>, state: &[u8]) -> Option<bool> {
-    in_state(STATE_LAYOUTS, model, state).map(|v| v != 0)
+    Model::of(model)?.ldac(state)
 }
 
 /// Multipoint in the state of a model whose layout is known: 1 on, 0 off
 fn multipoint_in_state(model: Option<u32>, state: &[u8]) -> Option<bool> {
-    match in_state(MULTIPOINT_LAYOUTS, model, state)? {
-        0 => Some(false),
-        1 => Some(true),
-        _ => None,
-    }
-}
-
-/// The byte a layout places in the state, once the serial number confirms
-/// the model
-fn in_state(layouts: &[(u32, usize, usize)], model: Option<u32>, state: &[u8]) -> Option<u8> {
-    let &(model, serial, at) = layouts.iter().find(|l| Some(l.0) == model)?;
-    // The model's number, as the serial number starts with it
-    let number = format!("{:04X}", model & 0xFFFF);
-    (state.get(serial..serial + 4)? == number.as_bytes()).then_some(())?;
-    state.get(at).copied()
+    Model::of(model)?.dual(state)
 }
 
 /// The service UUID the records give, of the earbuds' own service
@@ -315,6 +708,9 @@ enum Ldac {
     Off,
     /// The earbuds answer the state but report the setting nowhere known
     Unknown,
+    /// The model has no such setting, the earbuds refuse it, or their state
+    /// is a list of records (whose writes are not known): never written
+    Unsupported,
 }
 
 /// The control channel to the earbuds; closed when dropped
@@ -352,6 +748,9 @@ impl<'a> Link<'a> {
     /// Sends a packet and waits for one that `wanted` accepts; the same
     /// packet again after each wait
     fn exchange(&mut self, bytes: &[u8], wanted: impl Fn(&Packet) -> bool, waits: &[Duration]) -> Result<Packet, Wait> {
+        if !allowed(bytes) {
+            return Err(Wait::Timeout);
+        }
         for &wait in waits {
             if !self.channel.send(bytes.to_vec()) {
                 return Err(Wait::Closed);
@@ -375,6 +774,10 @@ impl<'a> Link<'a> {
     /// answered (not their protocol, or the channel closed).
     fn read_ldac(&mut self) -> Result<Ldac, Wait> {
         let state = match self.exchange(&packet(STATE, &[]), |p| p.command == STATE, &STATE_WAITS) {
+            Ok(p) if p.refused => {
+                tracing::info!("Soundcore: the state request refused");
+                return Ok(Ldac::Unsupported);
+            }
             Ok(p) => p.body,
             Err(e) => {
                 if e == Wait::Timeout {
@@ -383,11 +786,17 @@ impl<'a> Link<'a> {
                 return Err(e);
             }
         };
-        if let Some(on) = ldac_in_state(self.model, &state) {
-            tracing::info!("Soundcore: LDAC is {} (state of {} bytes)", on_off(on), state.len());
-            return Ok(if on { Ldac::On } else { Ldac::Off });
+        match ldac_from_state(self.model, &state) {
+            FromState::Read(on) => return Ok(if on { Ldac::On } else { Ldac::Off }),
+            FromState::Unsupported => return Ok(Ldac::Unsupported),
+            FromState::OwnRead => {}
         }
-        match self.exchange(&packet(LDAC_READ, &[]), |p| ldac_answer(p).is_some(), &LDAC_READ_WAITS) {
+        let wanted = |p: &Packet| ldac_answer(p).is_some() || (p.refused && p.command == LDAC_READ);
+        match self.exchange(&packet(LDAC_READ, &[]), wanted, &LDAC_READ_WAITS) {
+            Ok(p) if p.refused => {
+                tracing::info!("Soundcore: the LDAC read refused, no such setting");
+                Ok(Ldac::Unsupported)
+            }
             Ok(p) => {
                 let on = ldac_answer(&p) == Some(true);
                 tracing::info!("Soundcore: LDAC is {}", on_off(on));
@@ -408,6 +817,10 @@ impl<'a> Link<'a> {
         self.inbox.clear();
         let wanted = |p: &Packet| p.command == LDAC_WRITE || ldac_answer(p).is_some();
         match self.exchange(&packet(LDAC_WRITE, &[u8::from(on)]), wanted, &WRITE_WAITS) {
+            Ok(p) if p.refused => {
+                tracing::info!("Soundcore: the earbuds refused LDAC {}", on_off(on));
+                false
+            }
             Ok(p) => match ldac_answer(&p) {
                 Some(now) if now != on => {
                     tracing::warn!(
@@ -434,6 +847,41 @@ impl<'a> Link<'a> {
     }
 }
 
+/// What a state tells of the LDAC setting
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FromState {
+    Read(bool),
+    /// No such setting, or one whose write is not known: never written
+    Unsupported,
+    /// Not in the state: its own read is asked
+    OwnRead,
+}
+
+fn ldac_from_state(model: Option<u32>, state: &[u8]) -> FromState {
+    if model.is_some_and(|m| RECORD_MODELS.contains(&m)) || is_records(state) {
+        tracing::info!("Soundcore: the state ({} bytes) is a list of records; LDAC is not written", state.len());
+        return FromState::Unsupported;
+    }
+    let Some(m) = Model::of(model) else { return FromState::OwnRead };
+    if m.ldac == LdacAt::Nowhere {
+        tracing::info!("Soundcore: this model has no LDAC");
+        return FromState::Unsupported;
+    }
+    // Turning LDAC on may end multipoint: the stream's control session
+    // reads it again after the new connection
+    if let Some(on) = m.dual(state) {
+        tracing::info!("Soundcore: multipoint is {}", on_off(on));
+    }
+    if let Some(on) = m.ldac(state) {
+        tracing::info!("Soundcore: LDAC is {} (state of {} bytes)", on_off(on), state.len());
+        return FromState::Read(on);
+    }
+    if matches!(m.ldac, LdacAt::State(_)) {
+        tracing::info!("Soundcore: the state ({} bytes) is not laid out as this model's", state.len());
+    }
+    FromState::OwnRead
+}
+
 fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
@@ -453,7 +901,7 @@ fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
             tracing::info!("Soundcore: LDAC taken as off, as they do not list it");
             if link.write_ldac(true) { Asked::Written(0) } else { Asked::Nothing }
         }
-        Ok(Ldac::Off) | Err(_) => Asked::Nothing,
+        Ok(Ldac::Off | Ldac::Unsupported) | Err(_) => Asked::Nothing,
     }
 }
 
@@ -464,6 +912,7 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
     match link.read_ldac() {
         Ok(Ldac::On) if before => false,
         Ok(Ldac::Off) if !before => false,
+        Ok(Ldac::Unsupported) => false,
         // Not read: written, it is not known to be as before
         Ok(_) => link.write_ldac(before),
         Err(_) => false,
@@ -534,6 +983,9 @@ const EQ_CURVES: [[i8; 8]; 22] = [
     [-2, -2, -2, -1, 1, 2, 2, 4],
     [0, 0, 0, -2, -3, -4, -4, -6],
 ];
+/// Rock on the newer models: the rest of their presets are the same
+const EQ_ROCK: usize = 0x11;
+const EQ_ROCK_NEWER: [i8; 8] = [3, 2, -1, -1, 1, 3, 4, 5];
 
 /// Where a model's state holds its equalizer, and how it is written
 struct EqLayout {
@@ -549,21 +1001,33 @@ struct EqLayout {
     bands: usize,
     /// The derived curve follows the gains ([`EQ_WRITE_DRC`])
     drc: bool,
+    /// Custom bands can be set; else presets only
+    custom: bool,
+    /// The newer models' presets ([`EQ_ROCK_NEWER`])
+    newer: bool,
 }
+
+const EQ_ROW: EqLayout =
+    EqLayout { model: 0, serial: None, at: 0, channels: 1, bands: 8, drc: false, custom: true, newer: false };
 
 const EQ_LAYOUTS: &[EqLayout] = &[
     // Life Q35 (A3027), Life Q30 (A3028), Life 2 Neo (A3033)
-    EqLayout { model: 0xB3027, serial: None, at: 2, channels: 1, bands: 8, drc: false },
-    EqLayout { model: 0xB3028, serial: None, at: 2, channels: 1, bands: 8, drc: false },
+    EqLayout { model: 0xB3027, at: 2, ..EQ_ROW },
+    EqLayout { model: 0xB3028, at: 2, ..EQ_ROW },
     // Life Q30 again: its service ends in 302A
-    EqLayout { model: 0xB302A, serial: None, at: 2, channels: 1, bands: 8, drc: false },
-    EqLayout { model: 0xB3033, serial: None, at: 2, channels: 1, bands: 8, drc: false },
+    EqLayout { model: 0xB302A, at: 2, ..EQ_ROW },
+    EqLayout { model: 0xB3033, at: 2, ..EQ_ROW },
     // Vortex (A3031)
-    EqLayout { model: 0xB3031, serial: None, at: 6, channels: 2, bands: 8, drc: false },
+    EqLayout { model: 0xB3031, at: 6, channels: 2, ..EQ_ROW },
     // Life Dot 2 NC (A3931)
-    EqLayout { model: 0xB3931, serial: None, at: 6, channels: 2, bands: 8, drc: true },
+    EqLayout { model: 0xB3931, at: 6, channels: 2, drc: true, ..EQ_ROW },
     // Q20i (A3004)
-    EqLayout { model: 0xB3004, serial: Some(7), at: 23, channels: 1, bands: 10, drc: true },
+    EqLayout { model: 0xB3004, serial: Some(7), at: 23, bands: 10, drc: true, ..EQ_ROW },
+    // P30i (A3959), A20i (A3948), P20i (A3949, presets only); their state
+    // must check out as the model's too ([`Model::check`])
+    EqLayout { model: 0xB3959, serial: Some(16), at: 32, bands: 10, drc: true, newer: true, ..EQ_ROW },
+    EqLayout { model: 0xB3948, serial: Some(16), at: 32, bands: 10, drc: true, newer: true, ..EQ_ROW },
+    EqLayout { model: 0xB3949, serial: Some(16), at: 32, bands: 10, drc: true, newer: true, custom: false, ..EQ_ROW },
 ];
 
 /// An equalizer asked for: preset id, gains (tenths of a dB)
@@ -590,6 +1054,9 @@ impl EqLayout {
 
     /// The equalizer in a state of this layout
     fn read(&self, state: &[u8]) -> Option<Eq> {
+        if Model::of(Some(self.model)).is_some_and(|m| !m.check(state)) {
+            return None;
+        }
         if let Some(serial) = self.serial {
             let number = format!("{:04X}", self.model & 0xFFFF);
             (state.get(serial..serial + 4)? == number.as_bytes()).then_some(())?;
@@ -641,9 +1108,19 @@ impl EqLayout {
         ipc::EqStatus {
             presets: EQ_PRESETS.iter().map(|s| s.to_string()).collect(),
             preset: (eq.preset != EQ_CUSTOM).then_some(u32::from(eq.preset[0])),
-            bands: EQ_HZ.iter().map(|&hz| ipc::EqBand { hz, min: -60, max: 60, step: 10 }).collect(),
-            gains: eq.gains.to_vec(),
+            bands: if self.custom {
+                EQ_HZ.iter().map(|&hz| ipc::EqBand { hz, min: -60, max: 60, step: 10 }).collect()
+            } else {
+                Vec::new()
+            },
+            gains: if self.custom { eq.gains.to_vec() } else { Vec::new() },
         }
+    }
+
+    /// A preset's curve in tenths of a dB
+    fn curve(&self, id: usize) -> Option<[i16; 8]> {
+        let curve = if self.newer && id == EQ_ROCK { &EQ_ROCK_NEWER } else { EQ_CURVES.get(id)? };
+        Some(curve.map(|db| i16::from(db) * 10))
     }
 }
 
@@ -669,9 +1146,46 @@ fn drc(gains: &[i16; 8]) -> [u8; 8] {
     })
 }
 
-/// A preset's curve in tenths of a dB
+/// A preset's curve in tenths of a dB, as most models take it
+#[cfg(test)]
 fn preset_gains(id: usize) -> Option<[i16; 8]> {
-    Some(EQ_CURVES.get(id)?.map(|db| i16::from(db) * 10))
+    EQ_ROW.curve(id)
+}
+
+/// The batteries in a state of a model whose layout is known; a state that
+/// does not check out changes nothing
+fn batteries_in_state(model: Option<&Model>, state: &[u8], out: &mut Out) {
+    if let Some([left, right, case]) = model.and_then(|m| m.batteries(state)) {
+        [out.status.left, out.status.right, out.status.case] = [left, right, case];
+    }
+}
+
+/// Levels or charging the earbuds report on their own, of a model whose
+/// scale is known
+fn on_battery(model: Option<&Model>, p: &Packet, out: &mut Out) {
+    let Some(m) = model else { return };
+    let buds = [&mut out.status.left, &mut out.status.right];
+    match p.command {
+        BATTERY => {
+            let Some(levels) = m.levels(&p.body) else { return };
+            for (bud, level) in buds.into_iter().zip(levels) {
+                let charging = bud.is_some_and(|b| b.charging);
+                *bud = level.map(|percent| ipc::BudBattery { percent, charging });
+            }
+        }
+        // Earbuds only: left and right, 1 charging
+        _ => {
+            let (Head::Earbuds, &[l, r]) = (m.head, &p.body[..]) else { return };
+            if l > 1 || r > 1 {
+                return;
+            }
+            for (bud, charging) in buds.into_iter().zip([l, r]) {
+                if let Some(b) = bud {
+                    b.charging = charging == 1;
+                }
+            }
+        }
+    }
 }
 
 /// Noise control ([`super::Vendor::control`])
@@ -796,8 +1310,8 @@ const LAYOUTS: &[Layout] = &[
         low_bit: Some(4),
         ..ROW
     },
-    // Liberty 4 (A3953)
-    Layout { model: 0xB3953, at: 121, length_at: Some(103), len: 6, ..ROW },
+    // Liberty 4 (A3953): the wind byte's lowest bit only
+    Layout { model: 0xB3953, at: 121, length_at: Some(103), len: 6, writable: true, low_bit: Some(4), ..ROW },
     // Liberty 4 Pro (A3954): a noise slider instead of a sub-mode
     Layout {
         model: 0xB3954,
@@ -832,8 +1346,17 @@ const LAYOUTS: &[Layout] = &[
     // P31i (D1202), and R60i NC, a variant of it
     Layout { model: 0xD1202, at: 119, length_at: Some(109), len: 8, nc_mode: Some(3), ..ROW },
     Layout { model: 0x1202C, at: 119, length_at: Some(109), len: 8, nc_mode: Some(3), ..ROW },
-    // Sport X20 (A3968)
-    Layout { model: 0xB3968, at: 117, length_at: Some(109), len: 6, nc_mode: Some(3), ..ROW },
+    // Sport X20 (A3968): the last byte FF
+    Layout {
+        model: 0xB3968,
+        at: 117,
+        length_at: Some(109),
+        len: 6,
+        nc_mode: Some(3),
+        writable: true,
+        ff: Some(5),
+        ..ROW
+    },
     // Liberty 3 Pro (A3952)
     Layout { model: 0xB3952, at: 121, length_at: Some(103), len: 6, nc_mode: Some(3), writable: true, ..ROW },
     // Space One (A3035), Space One Pro (A3062)
@@ -976,6 +1499,8 @@ struct Sent {
 struct Noise {
     packets: Packets,
     model: Option<u32>,
+    /// What the model's state holds
+    info: Option<&'static Model>,
     layout: Option<&'static Layout>,
     /// The sound mode as last read (state or report)
     current: Option<Vec<u8>>,
@@ -1004,6 +1529,11 @@ struct Noise {
     queue: VecDeque<Vec<u8>>,
     /// Multipoint asked for, and whether the earbuds acknowledged it
     multipoint: Option<(bool, bool)>,
+    /// The earbuds refused a write of multipoint, the equalizer, or the
+    /// state's request: not offered again
+    multipoint_refused: bool,
+    eq_refused: bool,
+    state_refused: bool,
     eq_layout: Option<&'static EqLayout>,
     /// The equalizer as the state last reported it
     eq: Option<Eq>,
@@ -1030,6 +1560,7 @@ impl Noise {
         Noise {
             packets: Packets::default(),
             model,
+            info: Model::of(model),
             layout: Layout::of(model),
             current: None,
             report: None,
@@ -1044,6 +1575,9 @@ impl Noise {
             refused: Vec::new(),
             queue: VecDeque::new(),
             multipoint: None,
+            multipoint_refused: false,
+            eq_refused: false,
+            state_refused: false,
             eq_layout: EqLayout::of(model),
             eq: None,
             eq_asked: None,
@@ -1109,6 +1643,9 @@ impl Noise {
     /// The state answered: the equalizer, for the models whose layout is
     /// known
     fn on_eq_state(&mut self, body: &[u8], out: &mut Out) {
+        if self.eq_refused {
+            return;
+        }
         let Some(eq) = self.eq_layout.and_then(|l| l.read(body).map(|eq| (l, eq))) else { return };
         let (layout, eq) = eq;
         if self.eq.is_none() {
@@ -1140,7 +1677,7 @@ impl Noise {
 
     /// Writes the equalizer: `preset` and its curve
     fn write_eq(&mut self, preset: [u8; 2], gains: [i16; 8], out: &mut Out) {
-        let Some(layout) = self.eq_layout else { return };
+        let Some(layout) = self.eq_layout.filter(|_| !self.eq_refused) else { return };
         // The bands not shown as the state reported them: none read, none
         // written
         let Some(eq) = &self.eq else { return };
@@ -1153,6 +1690,9 @@ impl Noise {
     }
 
     fn send(&mut self, bytes: Vec<u8>, out: &mut Out) {
+        if !allowed(&bytes) {
+            return;
+        }
         out.send(bytes.clone());
         let command = [bytes[5], bytes[6]];
         let wait = if is_write(command) {
@@ -1179,12 +1719,62 @@ impl Noise {
     }
 
     fn has_multipoint(&self) -> bool {
-        MULTIPOINT_LAYOUTS.iter().any(|l| Some(l.0) == self.model)
+        self.info.is_some_and(|m| m.dual.is_some()) && !self.multipoint_refused
     }
 
-    /// The state is read: for the sound mode, multipoint or the equalizer
+    /// The state is read: for the sound mode, the batteries, multipoint or
+    /// the equalizer
     fn reads_state(&self) -> bool {
-        self.layout.is_some() || self.has_multipoint() || self.eq_layout.is_some()
+        (self.layout.is_some() || self.info.is_some() || self.eq_layout.is_some()) && !self.state_refused
+    }
+
+    /// A command the earbuds refused: the setting is not there
+    fn on_refused(&mut self, command: [u8; 2], out: &mut Out) {
+        if self.waiting_for(command) {
+            self.waiting = None;
+        }
+        match command {
+            NOISE_WRITE => {
+                self.step = None;
+                self.read_back = None;
+                if let Some(mode) = self.asked.take() {
+                    tracing::info!("Soundcore: {mode:?} refused, no longer offered");
+                    self.refused.push(mode);
+                    self.update_modes(out);
+                }
+            }
+            MULTIPOINT_WRITE => {
+                tracing::info!("Soundcore: multipoint refused, no longer offered");
+                self.multipoint = None;
+                self.multipoint_refused = true;
+                out.status.multipoint = None;
+            }
+            EQ_WRITE | EQ_WRITE_DRC => {
+                tracing::info!("Soundcore: equalizer refused, no longer offered");
+                self.eq_asked = None;
+                self.eq_refused = true;
+                out.status.eq = None;
+            }
+            STATE => {
+                tracing::info!("Soundcore: the state request refused, nothing to control");
+                self.state_refused = true;
+                self.queue.clear();
+            }
+            _ => tracing::debug!("Soundcore: {command:02X?} refused"),
+        }
+    }
+
+    /// The LDAC setting changed (on their own, or by another device):
+    /// multipoint may have changed with it, so the state is read again
+    fn on_ldac_change(&mut self) {
+        let state = packet(STATE, &[]);
+        if self.has_multipoint()
+            && self.state_seen
+            && !self.queue.contains(&state)
+            && !self.waiting.as_ref().is_some_and(|w| w.bytes == state)
+        {
+            self.queue.push_back(state);
+        }
     }
 
     /// The state answered: the sound mode, multipoint and the equalizer,
@@ -1208,6 +1798,10 @@ impl Noise {
             }
         }
         self.on_eq_state(body, out);
+        batteries_in_state(self.info, body, out);
+        if self.multipoint_refused {
+            return;
+        }
         let Some(on) = multipoint_in_state(self.model, body) else { return };
         if out.status.multipoint.is_none() {
             tracing::info!("Soundcore: multipoint reported ({})", on_off(on));
@@ -1419,12 +2013,18 @@ impl Protocol for Noise {
     fn received(&mut self, data: &[u8], out: &mut Out) {
         for p in self.packets.feed(data) {
             self.answered = true;
+            if p.refused {
+                self.on_refused(p.command, out);
+                continue;
+            }
             match p.command {
                 NOISE_READ => self.on_mode(&p.body, out),
                 NOISE_WRITE => self.on_ack(),
                 STATE => self.on_state(&p.body, out),
                 MULTIPOINT_WRITE => self.on_multipoint_ack(),
                 EQ_WRITE | EQ_WRITE_DRC => self.on_eq_ack(),
+                LDAC_READ => self.on_ldac_change(),
+                BATTERY | CHARGING => on_battery(self.info, &p, out),
                 _ => {}
             }
         }
@@ -1438,12 +2038,13 @@ impl Protocol for Noise {
     }
 
     fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
-        let (Some(gains), Ok(id)) = (preset_gains(preset), u8::try_from(preset)) else { return };
+        let Some(layout) = self.eq_layout else { return };
+        let (Some(gains), Ok(id)) = (layout.curve(preset), u8::try_from(preset)) else { return };
         self.write_eq([id, 0x00], gains, out);
     }
 
     fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
-        let Ok(gains) = <[i16; 8]>::try_from(gains) else { return };
+        let (Some(true), Ok(gains)) = (self.eq_layout.map(|l| l.custom), <[i16; 8]>::try_from(gains)) else { return };
         self.write_eq(EQ_CUSTOM, gains, out);
     }
 
@@ -1541,7 +2142,7 @@ impl Protocol for Noise {
         if !from_earbuds {
             return;
         }
-        for p in self.packets.feed(data) {
+        for p in self.packets.feed(data).into_iter().filter(|p| !p.refused) {
             match p.command {
                 // Shown only, so the ambient mode will do where the rest of
                 // the sound mode is not known
@@ -1561,6 +2162,7 @@ impl Protocol for Noise {
                     if let Some(on) = multipoint_in_state(self.model, &p.body) {
                         out.status.multipoint = Some(on);
                     }
+                    batteries_in_state(self.info, &p.body, out);
                     if let Some(l) = self.eq_layout
                         && let Some(eq) = l.read(&p.body)
                     {
@@ -1570,6 +2172,7 @@ impl Protocol for Noise {
                 MULTIPOINT_WRITE => out.status.multipoint = None,
                 // Taken in: shown again once the state reports it
                 EQ_WRITE | EQ_WRITE_DRC if self.eq_layout.is_some() => out.status.eq = None,
+                BATTERY | CHARGING => on_battery(self.info, &p, out),
                 _ => {}
             }
         }
@@ -1604,16 +2207,16 @@ mod tests {
     #[test]
     fn answers() {
         let ack = one(&hex("09 ff 00 00 01 01 ff 0a 00 13"));
-        assert_eq!(ack, Packet { command: LDAC_WRITE, body: vec![] });
+        assert_eq!(ack, Packet { command: LDAC_WRITE, body: vec![], refused: false });
         assert_eq!(ldac_answer(&ack), None);
         let on = one(&hex("09 ff 00 00 01 01 7f 0b 00 01 95"));
         assert_eq!(ldac_answer(&on), Some(true));
-        assert_eq!(ldac_answer(&Packet { command: LDAC_READ, body: vec![0] }), Some(false));
+        assert_eq!(ldac_answer(&Packet { command: LDAC_READ, body: vec![0], refused: false }), Some(false));
         // Another command's byte, or more than one
-        assert_eq!(ldac_answer(&Packet { command: [0x01, 0x11], body: vec![1] }), None);
-        assert_eq!(ldac_answer(&Packet { command: LDAC_READ, body: vec![1, 0] }), None);
+        assert_eq!(ldac_answer(&Packet { command: [0x01, 0x11], body: vec![1], refused: false }), None);
+        assert_eq!(ldac_answer(&Packet { command: LDAC_READ, body: vec![1, 0], refused: false }), None);
         let battery = one(&hex("09 ff 00 00 01 01 03 0c 00 03 04 20"));
-        assert_eq!(battery, Packet { command: [0x01, 0x03], body: vec![3, 4] });
+        assert_eq!(battery, Packet { command: [0x01, 0x03], body: vec![3, 4], refused: false });
         let mode = one(&hex("09 ff 00 00 01 06 01 0e 00 02 02 01 00 23"));
         assert_eq!(mode.body, hex("02 02 01 00"));
         // Two firmware versions and a serial number
@@ -1645,7 +2248,7 @@ mod tests {
         // The next one counts
         let mut stream = hex("09 ff 00 00 01 01 ff 0a 00 14");
         stream.extend(hex("09 ff 00 00 01 01 ff 0a 00 13"));
-        assert_eq!(Packets::default().feed(&stream), [Packet { command: LDAC_WRITE, body: vec![] }]);
+        assert_eq!(Packets::default().feed(&stream), [Packet { command: LDAC_WRITE, body: vec![], refused: false }]);
         // A length beyond what is accepted does not hold back what follows
         let mut stream = hex("09 ff 00 00 01 01 01 ff ff");
         stream.extend(hex("09 ff 00 00 01 01 ff 0a 00 13"));
@@ -1692,7 +2295,10 @@ mod tests {
             hex("08 ee 00 00 00 06 81 11 00 00 30 01 00 01 01 03 c4")
         );
         assert_eq!(packet(NOISE_READ, &[]), hex("08 ee 00 00 00 06 01 0a 00 07"));
-        assert_eq!(one(&hex("09 ff 00 00 01 06 81 0a 00 9a")), Packet { command: NOISE_WRITE, body: vec![] });
+        assert_eq!(
+            one(&hex("09 ff 00 00 01 06 81 0a 00 9a")),
+            Packet { command: NOISE_WRITE, body: vec![], refused: false }
+        );
     }
 
     #[test]
@@ -2160,19 +2766,18 @@ mod tests {
 
     #[test]
     fn a_model_not_written_is_logged_only() {
-        // Sport X20: the mode from the state, multipoint too, nothing
-        // offered or written
-        let mut state = state_of(0xB3968, "01 32 01 00 00 ff");
-        state[126] = 1;
-        state[16..20].copy_from_slice(b"3968");
-        let mut p = Noise::new(Some(0xB3968));
+        // P40i: the mode from the state, multipoint too, nothing offered
+        // or written
+        let mut state = model_state(0xB3955, Some("01 32 01 00 00 ff 00"));
+        state[135] = 1;
+        let mut p = Noise::new(Some(0xB3955));
         let mut out = Out::default();
         p.start(&mut out);
         assert_eq!(out.take_sent(), [packet(STATE, &[])]);
         p.received(&from_earbuds(STATE, &state), &mut out);
         assert_eq!(p.logged, Some(NoiseMode::Transparency));
         assert_eq!(out.status.multipoint, Some(true));
-        p.received(&report("00 30 01 00 01 ff"), &mut out);
+        p.received(&report("00 30 01 00 01 ff 00"), &mut out);
         assert_eq!(p.logged, Some(NoiseMode::NoiseCancellation));
         assert_eq!(out.status.noise, None);
         assert!(out.status.noise_modes.is_empty());
@@ -2413,7 +3018,7 @@ mod tests {
 
     /// A layout for the sheet's examples, which name no model
     const fn test_layout(channels: usize, bands: usize, drc: bool) -> EqLayout {
-        EqLayout { model: 0, serial: None, at: 0, channels, bands, drc }
+        EqLayout { channels, bands, drc, ..EQ_ROW }
     }
 
     #[test]
@@ -2607,26 +3212,498 @@ mod tests {
         assert!(out.take_sent().is_empty());
     }
 
-    /// A Liberty 5 or Sport X20 state: the serial number where Liberty 4
-    /// earbuds have it, multipoint at `at`
-    fn newer_state(number: &[u8; 4], at: usize, multipoint: u8) -> Vec<u8> {
-        let mut state = vec![0u8; 143];
-        state[16..20].copy_from_slice(number);
-        state[at] = multipoint;
+    /// A state of a model as its table lays it out: its first length, the
+    /// serial number, the length byte before the sound mode, the sound mode
+    /// if given; every other byte 0
+    fn model_state(id: u32, sound_mode: Option<&str>) -> Vec<u8> {
+        let m = Model::of(Some(id)).unwrap();
+        let mut state = vec![0u8; m.lengths[0]];
+        let serial = m.head.serial();
+        state[serial..serial + 4].copy_from_slice(m.number);
+        state[serial + 4..serial + 16].copy_from_slice(b"ABCDEF012345");
+        if let Some((at, to)) = m.block {
+            state[at] = (to - at) as u8;
+            if let Some(bytes) = sound_mode.map(hex) {
+                state[to..to + bytes.len()].copy_from_slice(&bytes);
+            }
+        }
         state
     }
 
     #[test]
     fn multipoint_of_newer_models() {
-        assert_eq!(multipoint_in_state(Some(0xB3957), &newer_state(b"3957", 130, 1)), Some(true));
-        assert_eq!(multipoint_in_state(Some(0xB3968), &newer_state(b"3968", 126, 0)), Some(false));
-        assert_eq!(multipoint_in_state(Some(0xB3968), &newer_state(b"3957", 126, 1)), None);
-        // Read at the start, without noise control
+        let mut l5 = model_state(0xB3957, None);
+        l5[130] = 1;
+        assert_eq!(multipoint_in_state(Some(0xB3957), &l5), Some(true));
+        assert_eq!(multipoint_in_state(Some(0xB3968), &model_state(0xB3968, None)), Some(false));
+        let mut other = model_state(0xB3968, None);
+        other[16..20].copy_from_slice(b"3957");
+        assert_eq!(multipoint_in_state(Some(0xB3968), &other), None);
+        // Read at the start; the sound mode is not where the model keeps
+        // it, so not offered
+        let mut x20 = model_state(0xB3968, None);
+        x20[126] = 1;
+        x20[109] = 0;
         let mut p = Noise::new(Some(0xB3968));
         let mut out = Out::default();
         p.start(&mut out);
         assert_eq!(out.take_sent(), [packet(STATE, &[])]);
-        p.received(&from_earbuds(STATE, &newer_state(b"3968", 126, 1)), &mut out);
+        p.received(&from_earbuds(STATE, &x20), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        x20[109] = 8;
+        p.received(&from_earbuds(STATE, &x20), &mut out);
         assert_eq!(out.status.multipoint, Some(true));
+    }
+
+    #[test]
+    fn every_model_read_at_its_places() {
+        for m in MODELS {
+            let id = Some(m.id);
+            let state = model_state(m.id, None);
+            assert!(m.check(&state), "{:05X}", m.id);
+            // Every place inside the state, after the serial number
+            let places = [m.dual, m.case.map(|c| c.0), m.case.and_then(|c| c.1)];
+            let ldac = match m.ldac {
+                LdacAt::State(at) => Some(at),
+                _ => None,
+            };
+            for at in places.into_iter().chain([ldac]).flatten() {
+                assert!(at >= m.head.serial() + 16, "{:05X} {at}", m.id);
+                assert!(m.lengths.iter().all(|&l| at < l), "{:05X} {at}", m.id);
+            }
+            // Each flag as written, 0 and 1; another value is not read
+            for (at, read) in
+                [(ldac, ldac_in_state as fn(Option<u32>, &[u8]) -> Option<bool>), (m.dual, multipoint_in_state)]
+            {
+                let Some(at) = at else {
+                    assert_eq!(read(id, &state), None, "{:05X}", m.id);
+                    continue;
+                };
+                let mut s = state.clone();
+                for (value, want) in [(0, Some(false)), (1, Some(true)), (2, None), (0xFF, None)] {
+                    s[at] = value;
+                    assert_eq!(read(id, &s), want, "{:05X} {at}", m.id);
+                    // Another model's id reads nothing from it
+                    assert_eq!(read(Some(0xB3999), &s), None);
+                }
+                s[at] = 1;
+                // Cut short or too long, a serial number of another model,
+                // the length byte leading elsewhere: nothing
+                assert_eq!(read(id, &s[..s.len() - 1]), None);
+                let mut long = s.clone();
+                long.push(0);
+                if !m.lengths.contains(&long.len()) {
+                    assert_eq!(read(id, &long), None);
+                }
+                let mut serial = s.clone();
+                serial[m.head.serial()] ^= 1;
+                assert_eq!(read(id, &serial), None);
+                if let Some((block, _)) = m.block {
+                    let mut moved = s.clone();
+                    moved[block] += 1;
+                    assert_eq!(read(id, &moved), None);
+                }
+            }
+            // Every length the model is known to send
+            for &len in m.lengths {
+                let mut s = state.clone();
+                s.resize(len, 0);
+                assert!(m.check(&s));
+            }
+        }
+        // The Liberty 4 NC's setting is not in its state
+        let l4 = Model::of(Some(0xB3947)).unwrap();
+        assert_eq!(l4.ldac, LdacAt::OwnRead);
+        assert_eq!(ldac_in_state(Some(0xB3947), &model_state(0xB3947, None)), None);
+        // A Space One state: LDAC at 81, multipoint at 82
+        let mut s = model_state(0xB3035, None);
+        s[81] = 1;
+        assert_eq!(
+            (ldac_in_state(Some(0xB3035), &s), multipoint_in_state(Some(0xB3035), &s)),
+            (Some(true), Some(false))
+        );
+        // Each model's own places
+        let places: Vec<_> = MODELS
+            .iter()
+            .map(|m| {
+                let ldac = match m.ldac {
+                    LdacAt::State(at) => at as i32,
+                    LdacAt::OwnRead => -1,
+                    LdacAt::Nowhere => 0,
+                };
+                (m.id, ldac, m.dual.unwrap_or(0))
+            })
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (0xB3947, -1, 147),
+                (0xB3953, 138, 139),
+                (0xB3954, 141, 142),
+                (0xB3957, 129, 130),
+                (0xB3955, 0, 135),
+                (0xB3936, 126, 127),
+                (0xB3959, 0, 73),
+                (0xB3948, 0, 0),
+                (0xB3949, 0, 0),
+                (0xB3968, 0, 126),
+                (0xB3040, 61, 62),
+                (0xB3062, 78, 79),
+                (0xB3035, 81, 82),
+                (0xD1402, 83, 84),
+                (0xD1202, 130, 131),
+                (0xD1101, 57, 53),
+            ]
+        );
+        // Each model's sound mode where its length byte leads
+        for m in MODELS {
+            if let (Some((_, to)), Some(l)) = (m.block, Layout::of(Some(m.id))) {
+                assert_eq!(l.at, to, "{:05X}", m.id);
+                assert_eq!(l.length_at, m.block.map(|b| b.0), "{:05X}", m.id);
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_codec_switch_reads() {
+        let mut space_one = model_state(0xB3035, None);
+        assert_eq!(ldac_from_state(Some(0xB3035), &space_one), FromState::Read(false));
+        space_one[81] = 1;
+        assert_eq!(ldac_from_state(Some(0xB3035), &space_one), FromState::Read(true));
+        // Laid out otherwise: its own read
+        assert_eq!(ldac_from_state(Some(0xB3035), &space_one[..90]), FromState::OwnRead);
+        // The Liberty 4 NC, a model not known: its own read
+        assert_eq!(ldac_from_state(Some(0xB3947), &model_state(0xB3947, None)), FromState::OwnRead);
+        assert_eq!(ldac_from_state(Some(0xB3999), &space_one), FromState::OwnRead);
+        assert_eq!(ldac_from_state(None, &[0; 40]), FromState::OwnRead);
+        // Models without LDAC: never written, whatever the state
+        for id in [0xB3955, 0xB3959, 0xB3948, 0xB3949, 0xB3968] {
+            assert_eq!(ldac_from_state(Some(id), &[]), FromState::Unsupported, "{id:05X}");
+        }
+        // A list of records, by its service or by its state: never written
+        assert_eq!(ldac_from_state(Some(0xB3956), &[0; 40]), FromState::Unsupported);
+        assert_eq!(ldac_from_state(None, &records()), FromState::Unsupported);
+        assert_eq!(ldac_from_state(Some(0xB3999), &records()), FromState::Unsupported);
+    }
+
+    /// A state of records: tag, length, value
+    fn records() -> Vec<u8> {
+        hex("01 01 00 02 01 01 03 02 00 50 04 02 00 3c 05 05 30 31 2e 30 30 1b 05 08 00 00 00 00")
+    }
+
+    #[test]
+    fn a_state_of_records() {
+        let tlv = records();
+        assert!(is_records(&tlv));
+        // Cut short, one byte too many, a fixed state
+        assert!(!is_records(&tlv[..tlv.len() - 1]));
+        let mut long = tlv.clone();
+        long.push(0);
+        assert!(!is_records(&long));
+        assert!(!is_records(&model_state(0xB3957, None)));
+        assert!(!is_records(&[]));
+        // Nothing read from it, the channel no use
+        let mut p = Noise::new(Some(0xB3956));
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert!(p.wrong_place());
+        p.received(&from_earbuds(STATE, &tlv), &mut out);
+        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert!(out.take_sent().is_empty());
+    }
+
+    fn battery(percent: u8, charging: bool) -> Option<ipc::BudBattery> {
+        Some(ipc::BudBattery { percent, charging })
+    }
+
+    #[test]
+    fn batteries_per_model() {
+        let read = |id: u32, f: &dyn Fn(&mut Vec<u8>)| {
+            let mut s = model_state(id, None);
+            f(&mut s);
+            Model::of(Some(id)).unwrap().batteries(&s)
+        };
+        // Liberty 4 NC: fifths, the case at 139, its charging at 138
+        let l4 = read(0xB3947, &|s| {
+            s[..6].copy_from_slice(&[0, 1, 3, 5, 1, 0]);
+            s[138] = 1;
+            s[139] = 2;
+        });
+        assert_eq!(l4, Some([battery(60, true), battery(100, false), battery(40, true)]));
+        // One bud connected: only the one that holds the link
+        let right = read(0xB3947, &|s| s[..6].copy_from_slice(&[1, 0, 3, 4, 0, 0]));
+        assert_eq!(right.unwrap()[..2], [None, battery(80, false)]);
+        // Liberty 4 Pro: percent, its case 0 to 9
+        let pro = read(0xB3954, &|s| {
+            s[..6].copy_from_slice(&[0, 1, 99, 60, 0, 1]);
+            s[37] = 4;
+        });
+        assert_eq!(pro, Some([battery(99, false), battery(60, true), battery(50, false)]));
+        // Liberty 5: 0 to 9
+        let l5 = read(0xB3957, &|s| {
+            s[..6].copy_from_slice(&[0, 1, 9, 0, 0, 0]);
+            s[37] = 9;
+        });
+        assert_eq!(l5, Some([battery(100, false), battery(10, false), battery(100, false)]));
+        // Headphones: one level for both sides, charging FF not reported
+        let space_one = read(0xB3035, &|s| s[..2].copy_from_slice(&[4, 0xFF]));
+        assert_eq!(space_one, Some([battery(80, false), battery(80, false), None]));
+        let space2 = read(0xD1402, &|s| s[..2].copy_from_slice(&[9, 1]));
+        assert_eq!(space2, Some([battery(100, true), battery(100, true), None]));
+        // Past the model's scale, a charging byte not known: not shown
+        let past = read(0xB3936, &|s| s[..6].copy_from_slice(&[0, 1, 6, 5, 0, 7]));
+        assert_eq!(past, Some([None, None, None]));
+        // A scale not known, a state that does not check out
+        assert_eq!(read(0xB3959, &|s| s[..6].copy_from_slice(&[0, 1, 3, 3, 0, 0])), None);
+        assert_eq!(read(0xD1101, &|_| {}), None);
+        assert_eq!(read(0xB3947, &|s| s[108] = 0x11), None);
+        // Reported on their own: levels and charging
+        let mut p = Noise::new(Some(0xB3954));
+        let mut out = Out::default();
+        p.received(&from_earbuds(BATTERY, &[80, 70]), &mut out);
+        assert_eq!([out.status.left, out.status.right], [battery(80, false), battery(70, false)]);
+        p.received(&from_earbuds(CHARGING, &[1, 0]), &mut out);
+        assert_eq!([out.status.left, out.status.right], [battery(80, true), battery(70, false)]);
+        p.received(&from_earbuds(BATTERY, &[81, 70, 0, 0]), &mut out);
+        assert_eq!(out.status.left, battery(81, true));
+        // A length not known, a charging byte not known: nothing changes
+        let before = out.status.clone();
+        p.received(&from_earbuds(BATTERY, &[50]), &mut out);
+        p.received(&from_earbuds(BATTERY, &[50, 50, 50]), &mut out);
+        p.received(&from_earbuds(CHARGING, &[2, 0]), &mut out);
+        assert_eq!(out.status, before);
+        // Past the scale: that one not shown
+        let mut p = Noise::new(Some(0xB3947));
+        p.received(&from_earbuds(BATTERY, &[3, 6]), &mut out);
+        assert_eq!([out.status.left, out.status.right], [battery(60, true), None]);
+        // Headphones: one byte
+        let mut p = Noise::new(Some(0xB3062));
+        let mut out = Out::default();
+        p.received(&from_earbuds(BATTERY, &[4]), &mut out);
+        assert_eq!([out.status.left, out.status.right], [battery(50, false), battery(50, false)]);
+        p.received(&from_earbuds(CHARGING, &[1, 1]), &mut out);
+        assert_eq!(out.status.left, battery(50, false));
+        // A model whose scale is not known, none known
+        for id in [Some(0xB3959), Some(0xB3999), None] {
+            let mut p = Noise::new(id);
+            let mut out = Out::default();
+            p.received(&from_earbuds(BATTERY, &[3, 3]), &mut out);
+            assert_eq!(out.status, ipc::BudsStatus::default());
+        }
+        // From the state too, also another app's
+        let mut s = model_state(0xB3957, Some("02 50 00 00 00 00 00"));
+        s[..6].copy_from_slice(&[0, 1, 4, 5, 0, 0]);
+        let mut p = Noise::new(Some(0xB3957));
+        let mut out = Out::default();
+        p.observe(&from_earbuds(STATE, &s), true, &mut out);
+        assert_eq!([out.status.left, out.status.right], [battery(50, false), battery(60, false)]);
+        p.start(&mut out);
+        p.received(&from_earbuds(STATE, &s), &mut out);
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert_eq!(out.status.left, battery(50, false));
+    }
+
+    #[test]
+    fn refusals() {
+        // Byte 4 is 0: valid, the command refused
+        let refused = one(&hex("09 ff 00 00 00 01 87 0a 00 9a"));
+        assert_eq!(refused, Packet { command: [0x01, 0x87], body: vec![], refused: true });
+        assert!(one(&hex("09 ff 00 00 00 10 85 0a 00 a7")).refused);
+        // Not taken for an answer, nor a valid one for a refusal
+        let ldac = one(&refusal(LDAC_READ));
+        assert!(ldac.refused);
+        assert_eq!(ldac_answer(&ldac), None);
+        assert!(Packets::default().feed(&hex("09 ff 00 00 00 01 87 0a 00 9b")).is_empty());
+        // Among others
+        let mut stream = hex("09 ff 00 00 00 01 87 0a 00 9a");
+        stream.extend(hex("09 ff 00 00 01 01 ff 0a 00 13"));
+        assert_eq!(Packets::default().feed(&stream).iter().map(|p| p.refused).collect::<Vec<_>>(), [true, false]);
+    }
+
+    fn refusal(command: [u8; 2]) -> Vec<u8> {
+        let mut p = from_earbuds(command, &[]);
+        p[4] = 0;
+        let last = p.len() - 1;
+        p[last] = checksum(&p[..last]);
+        p
+    }
+
+    #[test]
+    fn a_refused_write_is_not_offered_again() {
+        // Multipoint refused: no longer shown, never written again
+        let (mut p, mut out) = space_one();
+        p.set_multipoint(true, &mut out);
+        assert_eq!(out.take_sent(), [packet(MULTIPOINT_WRITE, &[1])]);
+        p.received(&refusal(MULTIPOINT_WRITE), &mut out);
+        assert_eq!(out.status.multipoint, None);
+        assert_eq!(p.deadline(), None);
+        assert!(out.take_sent().is_empty());
+        p.set_multipoint(false, &mut out);
+        p.received(&from_earbuds(STATE, &space_one_state(1)), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert_eq!(out.status.multipoint, None);
+        // A sound mode refused: no longer offered, the others still
+        p.set_noise(NoiseMode::Transparency, &mut out);
+        assert_eq!(out.take_sent(), [packet(NOISE_WRITE, &hex("01 50 02 00 01 03"))]);
+        p.received(&refusal(NOISE_WRITE), &mut out);
+        assert!(!out.status.noise_modes.contains(&NoiseMode::Transparency));
+        assert!(out.status.noise_modes.contains(&NoiseMode::NoiseCancellation));
+        assert_eq!(out.status.noise, Some(NoiseMode::Off));
+        assert_eq!(p.deadline(), None);
+        // The equalizer refused
+        let (mut p, mut out) = q20i();
+        p.set_eq_preset(2, &mut out);
+        out.take_sent();
+        p.received(&refusal(EQ_WRITE_DRC), &mut out);
+        assert_eq!(out.status.eq, None);
+        p.received(&from_earbuds(STATE, &q20i_state([0, 0], &[0x78; 8], [0x78, 0x00])), &mut out);
+        assert_eq!(out.status.eq, None);
+        p.set_eq_preset(1, &mut out);
+        assert!(out.take_sent().is_empty());
+        // The state refused: nothing to control, the channel no use
+        let mut p = Noise::new(Some(0xB3035));
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        p.received(&refusal(STATE), &mut out);
+        assert!(p.wrong_place());
+        assert_eq!(p.deadline(), None);
+        assert!(out.take_sent().is_empty());
+        // Another app's refused write changes nothing shown
+        let mut p = Noise::new(Some(0xB3035));
+        let mut out = Out::default();
+        p.observe(&from_earbuds(STATE, &space_one_state(1)), true, &mut out);
+        p.observe(&refusal(MULTIPOINT_WRITE), true, &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+    }
+
+    #[test]
+    fn denied_commands_are_never_sent() {
+        for command in DENIED {
+            assert!(!SENT.contains(&command));
+            assert!(!allowed(&packet(command, &[])));
+            assert!(!allowed(&packet(command, &[1])));
+        }
+        // Firmware, reset or anything else not sent: neither
+        for command in
+            [[0x01, 0x05], [0x01, 0x87], [0x10, 0x85], [0x0B, 0x81], [0x0B, 0x82], [0x0B, 0x85], [0x41, 0x88]]
+        {
+            assert!(!allowed(&packet(command, &[])), "{command:02X?}");
+        }
+        assert!(!allowed(&[0x08, 0xEE]));
+        for command in SENT {
+            assert!(allowed(&packet(command, &[])));
+        }
+        // The session drops one
+        let mut p = Noise::new(Some(0xB3035));
+        let mut out = Out::default();
+        for command in DENIED {
+            p.send(packet(command, &[]), &mut out);
+        }
+        assert!(out.take_sent().is_empty());
+        assert!(p.waiting.is_none());
+        // Everything a session sends is of SENT
+        let (mut p, mut out) = space_one();
+        p.set_multipoint(true, &mut out);
+        p.received(&from_earbuds(MULTIPOINT_WRITE, &[]), &mut out);
+        p.set_noise(NoiseMode::Adaptive, &mut out);
+        while let Some(at) = p.deadline() {
+            p.timer(at, &mut out);
+        }
+        let sent = out.take_sent();
+        assert!(!sent.is_empty());
+        assert!(sent.iter().all(|b| SENT.contains(&[b[5], b[6]])));
+    }
+
+    #[test]
+    fn an_ldac_change_reads_multipoint_again() {
+        let (mut p, mut out) = space_one();
+        p.received(&from_earbuds(LDAC_READ, &[1]), &mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        // Once: not while the read waits
+        p.received(&from_earbuds(LDAC_READ, &[1]), &mut out);
+        assert!(out.take_sent().is_empty());
+        p.received(&from_earbuds(STATE, &space_one_state(0)), &mut out);
+        assert_eq!(out.status.multipoint, Some(false));
+        // A model without multipoint, or a state not read yet: nothing read
+        let mut p = Noise::new(Some(0xB3949));
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.received(&from_earbuds(STATE, &model_state(0xB3949, None)), &mut out);
+        out.take_sent();
+        p.received(&from_earbuds(LDAC_READ, &[1]), &mut out);
+        assert!(out.take_sent().is_empty());
+        let mut p = Noise::new(Some(0xB3035));
+        p.received(&from_earbuds(LDAC_READ, &[1]), &mut out);
+        assert!(out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn writes_of_the_models_added() {
+        let write = |model: u32, current: &str, mode: NoiseMode| {
+            let l = Layout::of(Some(model)).unwrap();
+            packet(NOISE_WRITE, &l.next_write(&hex(current), mode).unwrap())
+        };
+        // Liberty 4: the wind byte's lowest bit
+        assert_eq!(
+            write(0xB3953, "02 11 00 00 03 01", NoiseMode::NoiseCancellation),
+            hex("08 ee 00 00 00 06 81 10 00 00 11 00 00 01 01 a0")
+        );
+        assert_eq!(Layout::of(Some(0xB3953)).unwrap().modes().len(), 3);
+        // Sport X20: the last byte FF
+        assert_eq!(
+            write(0xB3968, "02 32 01 00 00 00", NoiseMode::Transparency),
+            hex("08 ee 00 00 00 06 81 10 00 01 32 01 00 00 ff c0")
+        );
+        assert_eq!(Layout::of(Some(0xB3968)).unwrap().modes().len(), 4);
+    }
+
+    #[test]
+    fn equalizer_of_the_newer_models() {
+        // P30i: one channel of ten, the derived curve after it
+        let p30i = EqLayout::of(Some(0xB3959)).unwrap();
+        let gains = [-19, 0, 41, 51, 51, 32, 13, -35];
+        assert_eq!(
+            packet(p30i.write(), &p30i.body(EQ_CUSTOM, &gains, &[[0x78, 0x78]])),
+            hex("08 ee 00 00 00 02 83 20 00 fe fe 65 78 a1 ab ab 98 85 55 78 78 \
+                 76 77 7c 7b 7c 79 7b 72 78 00 0b")
+        );
+        // Read from a state that checks out as the model's
+        let mut state = model_state(0xB3959, None);
+        state[32..44].copy_from_slice(&hex("11 00 96 8c 6e 6e 82 96 a0 aa 78 00"));
+        let eq = p30i.read(&state).unwrap();
+        assert_eq!(eq.preset, [0x11, 0]);
+        assert_eq!(eq.gains, p30i.curve(0x11).unwrap());
+        // Its Rock is the newer one
+        assert_eq!(p30i.curve(EQ_ROCK).unwrap(), [30, 20, -10, -10, 10, 30, 40, 50]);
+        assert_eq!(preset_gains(EQ_ROCK).unwrap(), [30, 20, -10, -10, 10, 30, 30, 30]);
+        assert_eq!(p30i.curve(2), preset_gains(2));
+        let status = p30i.status(&eq);
+        assert_eq!((status.preset, status.bands.len()), (Some(0x11), 8));
+        // Not as the model's: not read
+        let mut moved = state.clone();
+        moved[54] = 0x0b;
+        assert_eq!(p30i.read(&moved), None);
+        assert_eq!(p30i.read(&state[..90]), None);
+        // P20i: presets only
+        let p20i = EqLayout::of(Some(0xB3949)).unwrap();
+        let mut state = model_state(0xB3949, None);
+        state[32..44].copy_from_slice(&hex("02 00 a0 96 82 78 78 78 78 78 78 00"));
+        let eq = p20i.read(&state).unwrap();
+        let status = p20i.status(&eq);
+        assert_eq!(status.preset, Some(2));
+        assert!(status.bands.is_empty() && status.gains.is_empty());
+        let mut p = Noise::new(Some(0xB3949));
+        let mut out = Out::default();
+        p.start(&mut out);
+        assert_eq!(out.take_sent(), [packet(STATE, &[])]);
+        p.received(&from_earbuds(STATE, &state), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        p.set_eq_gains(&[0; 8], &mut out);
+        assert!(out.take_sent().is_empty());
+        p.set_eq_preset(EQ_ROCK, &mut out);
+        let rock = p20i.body([0x11, 0], &p20i.curve(EQ_ROCK).unwrap(), &[[0x78, 0x00]]);
+        assert_eq!(out.take_sent(), [packet(EQ_WRITE_DRC, &rock)]);
+        assert_eq!(rock.len(), 22);
     }
 }

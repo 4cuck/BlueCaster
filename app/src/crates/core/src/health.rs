@@ -39,6 +39,9 @@ const VERBOSE_FOR: Duration = Duration::from_secs(60);
 const QUIET_EVERY: u32 = 6;
 /// A gap this long in what goes out is audible on most sinks
 const GAP_WARN: Duration = Duration::from_millis(150);
+/// The start of a stream gets a line of its own after this long: drops
+/// then come from the stream start, not from the radio (#897)
+const STARTUP: Duration = Duration::from_secs(2);
 
 /// Developer mode: every interval is logged for the whole stream
 static EVERY_INTERVAL: AtomicBool = AtomicBool::new(false);
@@ -67,6 +70,8 @@ struct Counters {
     packets: u64,
     bytes: u64,
     drops: u64,
+    /// Of drops, those the controller dropped after the flush timeout
+    flushes: u64,
     send_errors: u64,
     capture_frames: u64,
     capture_dropped: u64,
@@ -135,6 +140,8 @@ pub(crate) struct StreamHealth {
     session: Peaks,
     worst_cpu: f64,
     first_threads: Option<u32>,
+    /// The line for the stream's first [`STARTUP`] is logged
+    startup_logged: bool,
 }
 
 impl StreamHealth {
@@ -166,6 +173,7 @@ impl StreamHealth {
             session: Peaks::default(),
             worst_cpu: 0.0,
             first_threads: p.threads,
+            startup_logged: false,
         }
     }
 
@@ -173,6 +181,10 @@ impl StreamHealth {
     /// `capture` is read only then (it takes the capture's packet gap).
     pub fn tick(&mut self, capture: impl FnOnce() -> CaptureReading) {
         let now = Instant::now();
+        if !self.startup_logged && now - self.started >= STARTUP {
+            self.startup_logged = true;
+            self.log_startup(now - self.started);
+        }
         let elapsed = now - self.interval_start;
         if elapsed < INTERVAL {
             return;
@@ -238,6 +250,29 @@ impl StreamHealth {
         tracing::info!("stream health {} summary: {line}{link} | process: {}", self.stream, process.join(", "));
     }
 
+    /// The stream's first seconds: what was lost while it started. The
+    /// interval lines mix these drops with those of the radio.
+    fn log_startup(&self, elapsed: Duration) {
+        let capture = CaptureReading { filled_frames: self.first.filled_frames, ..Default::default() };
+        let d = Delta::between(&self.first, &counters(&self.stats, capture));
+        let r = Ordering::Relaxed;
+        let line = format!(
+            "first {:.1} s: {} pkt, drops {}{}, queue now {}/{}, controller backlog <= {} ACL packets so far",
+            elapsed.as_secs_f64(),
+            d.packets,
+            d.drops,
+            drop_split(&d),
+            self.stats.queue_depth.load(r),
+            MEDIA_QUEUE_PACKETS,
+            self.stats.controller_backlog_stream_max.load(r),
+        );
+        if d.drops > 0 {
+            tracing::warn!("stream health {}: {line}", self.stream);
+        } else {
+            tracing::info!("stream health {}: {line}", self.stream);
+        }
+    }
+
     fn line(&self, elapsed: Duration, d: &Delta, p: &Peaks, process: Option<&Process>) -> String {
         let secs = elapsed.as_secs_f64().max(0.001);
         let expected = self.sample_rate as f64 * secs;
@@ -247,7 +282,7 @@ impl StreamHealth {
         let mut s = format!(
             "{secs:.1} s | capture: audio {audio_pct:.1}%, silence {silence_pct:.1}% (filled {} frames), \
              packet gaps <= {} ms, discontinuities {} ({} ms lost), behind {} frames | encode: gaps <= {} ms, queue <= {}/{}, \
-             drops {} | send: {} pkt ({:.1}/s, {:.0} kbps), gaps <= {} ms, can-send waits <= {} ms, errors {} | \
+             drops {}{} | send: {} pkt ({:.1}/s, {:.0} kbps), gaps <= {} ms, can-send waits <= {} ms, errors {} | \
              air: completed gaps <= {} ms ({} events), controller backlog <= {} ACL packets, USB writes <= {} ms \
              ({} in flight)",
             d.filled_frames,
@@ -259,6 +294,7 @@ impl StreamHealth {
             p.queue_depth,
             MEDIA_QUEUE_PACKETS,
             d.drops,
+            drop_split(d),
             d.packets,
             d.packets as f64 / secs,
             d.bytes as f64 * 8.0 / secs / 1000.0,
@@ -298,6 +334,16 @@ impl StreamHealth {
     }
 }
 
+/// Where the drops of `d` happened: " (queue n, controller m)", empty
+/// without drops
+fn drop_split(d: &Delta) -> String {
+    if d.drops == 0 {
+        return String::new();
+    }
+    let controller = d.flushes.min(d.drops);
+    format!(" (queue {}, controller {controller})", d.drops - controller)
+}
+
 fn process_text(p: &Process) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(c) = p.cpu_percent {
@@ -324,6 +370,7 @@ fn counters(s: &LinkStats, capture: CaptureReading) -> Counters {
         bytes: s.bytes_sent.load(r),
         // The controller's flushes too: lost on the link all the same
         drops: s.queue_drops.load(r) + s.controller_flushes.load(r),
+        flushes: s.controller_flushes.load(r),
         send_errors: s.send_errors.load(r),
         capture_frames: s.capture_frames.load(r),
         capture_dropped: s.capture_dropped_frames.load(r),
@@ -358,6 +405,7 @@ struct Delta {
     packets: u64,
     bytes: u64,
     drops: u64,
+    flushes: u64,
     send_errors: u64,
     capture_frames: u64,
     capture_dropped: u64,
@@ -374,6 +422,7 @@ impl Delta {
             packets: b.packets.saturating_sub(a.packets),
             bytes: b.bytes.saturating_sub(a.bytes),
             drops: b.drops.saturating_sub(a.drops),
+            flushes: b.flushes.saturating_sub(a.flushes),
             send_errors: b.send_errors.saturating_sub(a.send_errors),
             capture_frames: b.capture_frames.saturating_sub(a.capture_frames),
             capture_dropped: b.capture_dropped.saturating_sub(a.capture_dropped),
@@ -429,6 +478,13 @@ mod tests {
         let gap = Peaks { completed_gap: Duration::from_millis(200), ..Default::default() };
         assert!(playing.unusual(&gap));
         assert!(!Delta { packets: 0, ..playing }.unusual(&gap));
+    }
+
+    #[test]
+    fn drops_split_into_queue_and_controller() {
+        assert_eq!(drop_split(&Delta::default()), "");
+        assert_eq!(drop_split(&Delta { drops: 12, flushes: 8, ..Default::default() }), " (queue 4, controller 8)");
+        assert_eq!(drop_split(&Delta { drops: 3, ..Default::default() }), " (queue 3, controller 0)");
     }
 
     #[test]

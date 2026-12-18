@@ -322,6 +322,12 @@ Development / testing:
                         lists) in a second process, the session agent
                         (--capture-agent: the same)
   --duration <seconds>  stop after this time (default: Ctrl+C)
+  --rate-test <step>[:<long>[:<v>,<v>...]]
+                        2 s into the stream, run the bit rate test (issue
+                        #897): each step for <step> s, the best two for
+                        <long> s (default 0), the steps given (kbps or
+                        bitpools; default the plan's); prints the table and
+                        ends when it ends
   --sessions <n>        stream n times in a row with --duration each, as
                         Disconnect / Connect in the app (A2DP)
   --wait-off            headphones turned off: wait for them, as the app does
@@ -431,6 +437,8 @@ struct Args {
     /// the session agent (agent.rs)
     session_agent: bool,
     duration: Option<u64>,
+    /// --rate-test: the bit rate test once streaming
+    rate_test: Option<RateTestArgs>,
     /// --sessions: streams one after the other in this process (Connect,
     /// --duration, Disconnect), as the UI's Disconnect / Connect (issue #84)
     sessions: u32,
@@ -662,6 +670,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         session_agent: false,
         eq: Vec::new(),
         duration: None,
+        rate_test: None,
         sessions: 1,
         restart: false,
         listen_idle: false,
@@ -910,6 +919,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--session-agent" | "--capture-agent" => a.session_agent = true,
             "--duration" => a.duration = Some(value(&mut it, "--duration")?.parse().map_err(|_| "bad --duration")?),
+            "--rate-test" => a.rate_test = Some(RateTestArgs::parse(&value(&mut it, "--rate-test")?)?),
             "--sessions" => {
                 a.sessions = value(&mut it, "--sessions")?.parse().map_err(|_| "bad --sessions")?;
                 if a.sessions == 0 {
@@ -1668,6 +1678,20 @@ fn device_back(rx: &mpsc::Receiver<ServiceEvent>, device: [u8; 6], running: &Ato
     false
 }
 
+/// --listen-idle with LE Audio: [`Service::watch_le_returning`] saw one of
+/// `devices` ask to connect; false after [`LISTEN_IDLE_WAIT`] or Ctrl+C
+fn le_device_asks(service: &Service, devices: &[[u8; 6]], running: &AtomicBool) -> bool {
+    let until = Instant::now() + LISTEN_IDLE_WAIT;
+    while Instant::now() < until && running.load(Ordering::Acquire) {
+        let left = until.saturating_duration_since(Instant::now()).min(Duration::from_secs(5));
+        if service.watch_le_returning(devices, left).is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
 /// --sessions: the pause between Disconnect and the next Connect
 const SESSION_PAUSE: Duration = Duration::from_secs(3);
 
@@ -1745,6 +1769,77 @@ impl AlsoRun {
     }
 }
 
+/// --rate-test's values
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RateTestArgs {
+    step_secs: u32,
+    long_secs: u32,
+    steps: Option<Vec<u32>>,
+}
+
+impl RateTestArgs {
+    /// <step>[:<long>[:<v>,<v>...]]
+    fn parse(v: &str) -> Result<RateTestArgs, String> {
+        let bad = || format!("bad --rate-test {v:?}");
+        let mut parts = v.split(':');
+        let step_secs = parts.next().and_then(|p| p.parse().ok()).ok_or_else(bad)?;
+        let long_secs = match parts.next() {
+            Some(p) => p.parse().map_err(|_| bad())?,
+            None => 0,
+        };
+        let steps = match parts.next() {
+            Some(p) => Some(p.split(',').map(|x| x.trim().parse().map_err(|_| bad())).collect::<Result<_, _>>()?),
+            None => None,
+        };
+        if parts.next().is_some() {
+            return Err(bad());
+        }
+        Ok(RateTestArgs { step_secs, long_secs, steps })
+    }
+}
+
+/// --rate-test while the stream runs: what was printed
+#[derive(Default)]
+struct RateTestRun {
+    started: bool,
+    rows_shown: usize,
+}
+
+impl RateTestRun {
+    /// Prints the steps done since the last call, and the table at the end;
+    /// true then
+    fn show(&mut self, service: &Service) -> bool {
+        let Some(s) = service.rate_test_status() else { return false };
+        let done = if s.running() { s.rows.len().saturating_sub(1) } else { s.rows.len() };
+        for r in s.rows.iter().take(done).skip(self.rows_shown) {
+            outln!(
+                "Bit rate test step: {} {:?}{}: encoder {} kbps, {:?} frames/packet, {:.1} packets/s, {} kbps sent, \
+                 startup drops {}/{}/{}, steady drops {}/{}/{}{}",
+                r.value,
+                s.unit,
+                if r.long { " (long)" } else { "" },
+                r.kbps,
+                r.frames_per_packet,
+                r.packets_per_sec,
+                r.sent_kbps,
+                r.startup.queue,
+                r.startup.controller,
+                r.startup.errors,
+                r.steady.queue,
+                r.steady.controller,
+                r.steady.errors,
+                if r.complete { "" } else { " (cut short)" }
+            );
+        }
+        self.rows_shown = self.rows_shown.max(done);
+        if s.running() {
+            return false;
+        }
+        outln!("Bit rate test: {:?}{}\n{}", s.phase, s.end.map(|e| format!(" ({e})")).unwrap_or_default(), s.text);
+        true
+    }
+}
+
 /// One stream until --duration, Ctrl+C, an error or the end of the
 /// session; true when --duration ended it
 #[allow(clippy::too_many_arguments)]
@@ -1763,6 +1858,7 @@ fn stream_session(
     let mut restart_at = a.restart_streaming.filter(|_| restart.is_some());
     let mut last_summary = Instant::now();
     let mut noise_asked = false;
+    let mut rate_test = RateTestRun::default();
     // --headset-mic-toggle: the steps still to take
     let mut toggles: Vec<(u64, HeadsetMic)> = a
         .headset_mic_toggle
@@ -1791,6 +1887,23 @@ fn stream_session(
         }
         if let Some(since) = streaming_since {
             also.tick(a, service, since);
+            if let Some(r) = &a.rate_test
+                && !rate_test.started
+                && since.elapsed() >= Duration::from_secs(2)
+            {
+                rate_test.started = true;
+                match service.rate_test_plan() {
+                    Ok(p) => {
+                        outln!("Bit rate test plan: {} {:?} {:?} ({}..={})", p.codec, p.unit, p.steps, p.min, p.max)
+                    }
+                    Err(e) => outln!("Bit rate test plan: {e}"),
+                }
+                match service.rate_test_start(r.steps.clone(), r.step_secs, r.long_secs) {
+                    Ok(_) => outln!("Bit rate test: started"),
+                    // Streams on until --duration
+                    Err(e) => outln!("Bit rate test: refused ({e})"),
+                }
+            }
         }
         if a.remote_sink.is_some() && streaming_since.is_some() && last_summary.elapsed() >= Duration::from_secs(5) {
             last_summary = Instant::now();
@@ -1882,6 +1995,12 @@ fn stream_session(
                 | ServiceEvent::Outputs
                 | ServiceEvent::PcLink,
             ) => {}
+            // --rate-test: each step once done, the table at the end
+            Ok(ServiceEvent::RateTest) => {
+                if rate_test.show(service) {
+                    return true;
+                }
+            }
             // --ipc: the clients get the button
             Ok(ServiceEvent::Button(b)) => {
                 outln!("Headphone button: {:?} {}", b.button, if b.pressed { "pressed" } else { "released" });
@@ -3041,6 +3160,17 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
     if devices.is_empty() {
         eoutln!("No LE Audio device given (-d <address>; --le-scan lists them)");
         return 1;
+    }
+    // --listen-idle: the idle watch, until one of the devices asks to
+    // connect (Discussion #834)
+    if a.listen_idle {
+        let addrs: Vec<[u8; 6]> = devices.iter().filter_map(|d| parse_device_address(d)).collect();
+        outln!("Listening while idle: {:?}", service.listen_while_idle());
+        if !le_device_asks(service, &addrs, running) {
+            outln!("The device did not ask to connect");
+            return 1;
+        }
+        outln!("The device asked to connect, connecting");
     }
 
     // The headset microphone (--headset-mic): its output resolved and
