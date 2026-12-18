@@ -206,6 +206,7 @@
   "settings.include_prereleases": "Vorabversionen bei der Updatesuche einbeziehen",
   "settings.media_keys": "Wiedergabe über die Tasten des Audiogeräts steuern",
   "settings.auto_reconnect": "Automatisch wieder verbinden",
+  "settings.connect_at_startup": "Beim Start mit dem zuletzt verwendeten Gerät verbinden",
   "advanced.max_packet": "Max. Mediapaketgröße (Bytes)",
   "advanced.max_packet_recommended": "Empfohlen (%d)",
   "advanced.max_packet_help": "Größtes Audiopaket (%d-%d). %d passt in ein Bluetooth-Paket. Gilt ab der nächsten Verbindung.",

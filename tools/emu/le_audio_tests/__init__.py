@@ -17,10 +17,10 @@ mic.py the headset microphone (source ASE) cases, game_mode.py Game Mode
 (vendor codec, experimental).
 """
 
-from . import bas, ccp, core, csip, game_mode, gatt_cache, mcp, mic, privacy, tmap_gmap, vcp
+from . import bas, ccp, core, csip, game_mode, gatt_cache, idle_watch, mcp, mic, privacy, tmap_gmap, vcp
 from .case import MONO_TONES, STEREO_TONES, Case  # noqa: F401  (for the modules)
 
-MODULES = [core, csip, vcp, mcp, ccp, tmap_gmap, bas, privacy, mic, gatt_cache, game_mode]
+MODULES = [core, csip, vcp, mcp, ccp, tmap_gmap, bas, privacy, mic, gatt_cache, game_mode, idle_watch]
 
 
 def cases():

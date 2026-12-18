@@ -206,6 +206,7 @@
   "settings.include_prereleases": "업데이트 확인 시 시험판 포함",
   "settings.media_keys": "오디오 장치 버튼으로 재생 제어",
   "settings.auto_reconnect": "자동으로 다시 연결",
+  "settings.connect_at_startup": "시작할 때 마지막으로 사용한 장치에 연결",
   "advanced.max_packet": "최대 미디어 패킷 크기(바이트)",
   "advanced.max_packet_recommended": "권장(%d)",
   "advanced.max_packet_help": "가장 큰 오디오 패킷 크기(%d-%d)입니다. %d바이트는 Bluetooth 패킷 하나에 들어갑니다. 다음 연결부터 적용됩니다.",

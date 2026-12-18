@@ -206,6 +206,7 @@
   "settings.include_prereleases": "Güncelleştirme denetimine ön sürümleri dahil et",
   "settings.media_keys": "Çalmayı ses cihazının düğmeleriyle denetle",
   "settings.auto_reconnect": "Otomatik olarak yeniden bağlan",
+  "settings.connect_at_startup": "Başlangıçta son kullanılan cihaza bağlan",
   "advanced.max_packet": "En büyük medya paketi boyutu (bayt)",
   "advanced.max_packet_recommended": "Önerilen (%d)",
   "advanced.max_packet_help": "En büyük ses paketi (%d-%d). %d, tek bir Bluetooth paketine sığar. Bir sonraki bağlantıda geçerli olur.",

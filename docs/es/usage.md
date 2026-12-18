@@ -268,6 +268,7 @@ Advertencias bajo **Origen de entrada**:
 - **Sincronizar volumen de Windows** (consulte [Volumen](#volume))
 - **Controlar la reproducción con los botones del dispositivo de audio** (consulte [Botones de los auriculares](#headphone-buttons))
 - **Reconectar automáticamente** (consulte [Tiempos de espera de conexión](#connection-timeouts))
+- **Conectar al último dispositivo usado al iniciar** (consulte [Reconexión](#reconnecting))
 
 ### Diagnóstico
 
@@ -933,4 +934,6 @@ En el registro, `signaling connection failed (0x66)` significa que los auricular
 
 - BlueCaster restablece automáticamente una conexión perdida, hasta 10 intentos, y también al reanudarse el PC tras la suspensión.
 - BlueCaster vuelve a conectar los auriculares al iniciar sesión en Windows si seguían conectados al apagar o reiniciar el PC. Esto no ocurre después de **Desconectar** o **Salir**.
+- Para que BlueCaster conecte los últimos auriculares usados cada vez que se inicia, incluso después de **Desconectar** o **Salir**, active **Dispositivos de audio > Conectar al último dispositivo usado al iniciar**.
+- Los auriculares guardados que encienda mientras no se reproduce nada se conectan automáticamente. Los auriculares LE Audio también se conectan en cuanto solicitan la conexión al PC. Los auriculares que se están usando con un teléfono se quedan con el teléfono.
 - Desactive **Dispositivos de audio > Reconectar automáticamente** si cambia los auriculares entre el PC y un teléfono apagándolos y encendiéndolos. BlueCaster libera entonces el adaptador tras una conexión perdida. Vuelva a conectar los auriculares con **Conectar** en Inicio.
