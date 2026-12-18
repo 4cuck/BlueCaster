@@ -634,8 +634,10 @@ pub fn of(d: DeviceId) -> Option<&'static Vendor> {
     VENDORS.iter().find(|v| v.made(d))
 }
 
-pub fn of_vendor_codecs(unknown_vendor_ids: &[u32]) -> Option<&'static Vendor> {
-    VENDORS.iter().find(|v| v.owns_vendor_codec(unknown_vendor_ids))
+/// The vendor whose own codec is among these company IDs
+/// ([`codec::caps::RemoteCaps::vendor_codec_ids`])
+pub fn of_vendor_codecs(vendor_codec_ids: &[u32]) -> Option<&'static Vendor> {
+    VENDORS.iter().find(|v| v.owns_vendor_codec(vendor_codec_ids))
 }
 
 /// What makes a device a vendor's, or not ([`Vendor::claim`])
@@ -651,11 +653,13 @@ pub enum Claim {
     /// vendor that lists the same service as its own
     ServiceOverDeviceId,
     /// It gives no Device ID this time and lists no service of the
-    /// vendor's, and an earlier connection gave the vendor's Device ID:
-    /// Huawei FreeClip 2 leave their Device ID record out now and then
-    /// (issue #842)
+    /// vendor's, and an earlier connection gave the vendor's Device ID (or
+    /// listed the vendor's own codec): Huawei FreeClip 2 leave their Device
+    /// ID record out now and then (issue #842)
     EarlierDeviceId,
-    /// It lists a codec specific to this maker.
+    /// It lists a codec of the vendor's own ([`VENDOR_CODEC_IDS`]) and gives
+    /// no Device ID or a chip maker's: FreeBuds Pro 5 leave their Device ID
+    /// record out now and then too
     VendorCodec,
     /// Its classic address is in a block the IEEE registered to the vendor
     /// ([`ADDRESS_BLOCKS`]), and nothing else tells
@@ -671,8 +675,9 @@ pub enum Claim {
 /// Device ID and list no service of their own.
 const ADDRESS_BLOCKS: &[(&str, [u8; 3])] = &[(TOZO, [0x94, 0x4B, 0xF8]), (TOZO, [0x58, 0xFC, 0xC6])];
 
-/// Bluetooth SIG company IDs of maker-specific A2DP codecs. FreeBuds Pro 5
-/// list Huawei's codecs even when they omit their Device ID.
+/// The company ID (Bluetooth SIG) of a vendor's own A2DP codecs, by vendor
+/// id. Only codecs no other maker's earbuds carry: not LDAC (Sony's id, in
+/// earbuds of many makers).
 const VENDOR_CODEC_IDS: &[(&str, u32)] = &[(HUAWEI, 0x027D)];
 
 impl Claim {
@@ -718,21 +723,27 @@ impl Vendor {
         self.claim_with(addr, d, lists_own_service, gave_before.then_some(self.id), &[])
     }
 
-    pub fn owns_vendor_codec(&self, unknown_vendor_ids: &[u32]) -> bool {
-        VENDOR_CODEC_IDS.iter().any(|&(id, vid)| id == self.id && unknown_vendor_ids.contains(&vid))
+    /// Whether one of these codec company IDs is the vendor's own
+    /// ([`VENDOR_CODEC_IDS`])
+    pub fn owns_vendor_codec(&self, vendor_codec_ids: &[u32]) -> bool {
+        VENDOR_CODEC_IDS.iter().any(|&(id, vid)| id == self.id && vendor_codec_ids.contains(&vid))
     }
 
+    /// [`Vendor::claim_at`], with `kept` the vendor an earlier connection
+    /// gave ([`crate::stream::KnownCodecs::vendor`]); when nothing else
+    /// tells and no other vendor was kept, [`Claim::VendorCodec`] for a
+    /// device that lists the vendor's own codec (`vendor_codec_ids`)
     pub fn claim_with(
         &self,
         addr: [u8; 6],
         d: Option<DeviceId>,
         lists_own_service: bool,
         kept: Option<&str>,
-        unknown_vendor_ids: &[u32],
+        vendor_codec_ids: &[u32],
     ) -> Claim {
         let other_kept = kept.is_some_and(|k| k != self.id);
         match self.claim(d, lists_own_service, kept == Some(self.id)) {
-            Claim::Neither if probe::no_maker(d) && !other_kept && self.owns_vendor_codec(unknown_vendor_ids) => {
+            Claim::Neither if probe::no_maker(d) && !other_kept && self.owns_vendor_codec(vendor_codec_ids) => {
                 Claim::VendorCodec
             }
             Claim::Neither if probe::no_maker(d) && self.owns_address(addr) => Claim::AddressBlock,

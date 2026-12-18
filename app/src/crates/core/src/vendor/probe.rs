@@ -108,9 +108,9 @@ pub fn candidates(
     addr: [u8; 6],
     records: &[SdpRecord],
     kept: Option<&str>,
-    unknown_vendor_ids: &[u32],
+    vendor_codec_ids: &[u32],
 ) -> Vec<&'static str> {
-    candidates_in(addr, records, kept, unknown_vendor_ids, super::mode)
+    candidates_in(addr, records, kept, vendor_codec_ids, super::mode)
 }
 
 /// [`candidates`], each maker's mode as `mode` gives it
@@ -118,7 +118,7 @@ fn candidates_in(
     addr: [u8; 6],
     records: &[SdpRecord],
     kept: Option<&str>,
-    unknown_vendor_ids: &[u32],
+    vendor_codec_ids: &[u32],
     mode: impl Fn(&str) -> super::Mode,
 ) -> Vec<&'static str> {
     let d = bt_host::device_id(records);
@@ -127,7 +127,7 @@ fn candidates_in(
     }
     let claimed = super::VENDORS
         .iter()
-        .any(|v| v.claim_with(addr, d, v.lists_own_service(records), kept, unknown_vendor_ids).theirs());
+        .any(|v| v.claim_with(addr, d, v.lists_own_service(records), kept, vendor_codec_ids).theirs());
     if claimed {
         return Vec::new();
     }
