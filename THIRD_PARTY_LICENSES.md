@@ -473,7 +473,8 @@ interoperability feature.
   `Cargo.lock`; BlueCaster's own crates (`app/src/crates/*`, `app/src/core`,
   `app/src/ui`, `app/src/driver`) are `Apache-2.0 OR MIT` (§13),
   except the vendored `app/src/crates/aptx-adaptive` (§19),
-  `app/src/crates/nusb` and `app/src/crates/gpui-pre-windows` (below)
+  `app/src/crates/nusb`, `app/src/crates/gpui-pre-windows` and
+  `app/src/crates/accesskit-windows` (below)
 - **License texts**: `licenses/third-party/rust-crates.txt`, generated for each release by
   [cargo-about](https://github.com/EmbarkStudios/cargo-about)
   (`installer/build-release.ps1` with `about.toml` and `installer/about.hbs`):
@@ -499,7 +500,14 @@ license files are unchanged. GPUI's Windows backend, `gpui-pre-windows` 0.3.14
 `app/src/crates/gpui-pre-windows`, with one change (the drawing area matches the
 window's size after a restore from the taskbar);
 `app/src/crates/gpui-pre-windows/SOURCE.txt` says what was changed, and the crate's
-license file is unchanged. Crates under other licenses:
+license file is unchanged. AccessKit's Windows adapter, `accesskit_windows` 0.34.0
+(MIT OR Apache-2.0, the AccessKit contributors, with parts derived from Chromium
+under a BSD-3-Clause license), is built from a vendored copy,
+`app/src/crates/accesskit-windows`, with one change (a panic in a UI Automation
+request fails that request instead of ending the window's process);
+`app/src/crates/accesskit-windows/SOURCE.txt` says what was changed, and the
+license files beside it (`LICENSE-APACHE`, `LICENSE-MIT`, `LICENSE.chromium`)
+are the AccessKit repository's, unchanged. Crates under other licenses:
 
 | License | Crates (at the time of writing) | Note |
 |---------|----------------------------------|------|
