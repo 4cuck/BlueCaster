@@ -67,6 +67,8 @@ pub struct Flyout {
     /// While an Auracast broadcast runs: its receivers (auracast.receivers)
     receivers: Vec<ipc::AuracastReceiverStatus>,
     rx_list: Entity<crate::ui::receivers::ReceiverList>,
+    /// More headphones' TWS pair, while there is one
+    tws: Entity<crate::ui::tws_pair::TwsPairControls>,
     _poll: gpui_kit::Task<()>,
 }
 
@@ -148,6 +150,7 @@ impl Flyout {
             seen,
             receivers: Vec::new(),
             rx_list: cx.new(|_| crate::ui::receivers::ReceiverList::new("fly-rx", true)),
+            tws: cx.new(|cx| crate::ui::tws_pair::TwsPairControls::new("fly-tws", cx)),
             _poll: poll,
         }
     }
@@ -462,6 +465,18 @@ impl Render for Flyout {
                     body.push(self.volume.clone().into_any_element());
                 }
                 body.push(self.actions(cx).into_any_element());
+                // More headphones' TWS pair: its two sides, their volumes
+                if self.core.read(cx).snap().and_then(crate::ui::tws_pair::pair_output).is_some() {
+                    body.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(theme::S2)
+                            .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(t("ui.dev.multi_tws")))
+                            .child(self.tws.clone())
+                            .into_any_element(),
+                    );
+                }
                 // A broadcast's receivers: what each does, its channels, Reconnect
                 if !self.receivers.is_empty() && broadcasting(self.core.read(cx)) {
                     let rows = self.receivers.iter().map(|r| crate::ui::receivers::RxRow::live(r, None)).collect();

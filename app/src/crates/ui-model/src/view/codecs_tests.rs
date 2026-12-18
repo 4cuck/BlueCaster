@@ -117,6 +117,7 @@ fn snapshot() -> Snapshot {
         hid_health: None,
         sink: None,
         outputs: Vec::new(),
+        outputs_channel: String::new(),
         pc_link: None,
         gaia: None,
         rate_test: None,

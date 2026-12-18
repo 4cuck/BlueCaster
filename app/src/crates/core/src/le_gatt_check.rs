@@ -12,6 +12,12 @@
 //! set up is connected again, a few times within one look (issue #814: an
 //! Intel AX211 lost 3 of 4 links to vivo earbuds that way).
 //!
+//! A device that lists the Broadcast Audio Scan service without PACS and
+//! ASCS (Avantree Harmony A2: classic for playing, BASS for joining a
+//! broadcast) is an Auracast receiver only: the record keeps that it has
+//! BASS ([`Record::bass`]), and the Auracast assistant lists it
+//! ([`crate::auracast_assist::candidates`]).
+//!
 //! Never without stored keys, and never a pairing: a connection without keys
 //! would pair over LE, and the link key derived from that pairing could
 //! replace the classic one (issues #710, #767).
@@ -44,6 +50,7 @@ pub const NO_KEYS: u32 = u32::MAX;
 // GATT services that tell LE Audio
 const PACS: u16 = 0x1850;
 const ASCS: u16 = 0x184E;
+const BASS: u16 = 0x184F;
 
 /// What came of a look
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +59,9 @@ pub enum Outcome {
     LeAudio,
     /// Its services were read, without them
     NoLeAudio,
+    /// Its services were read, without PACS and ASCS but with BASS: an
+    /// Auracast receiver only
+    BroadcastSink,
     /// No services read: counted as a try
     Failed,
     /// Not tried (a stop, another LE connection being set up): not counted
@@ -73,6 +83,15 @@ pub struct Record {
     /// again. Never anything of the keys: this file goes into diagnostics.
     #[serde(default)]
     pub bond: u32,
+    /// Its services list BASS; None: not read (failed tries, records of
+    /// older versions)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bass: Option<bool>,
+    /// Kept by a version that looks for BASS too: the LE scan looks again
+    /// at a device whose older record read its services without it
+    /// ([`due_for_bass`])
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bass_looked: bool,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -84,10 +103,16 @@ impl Record {
     pub fn after(record: Option<&Record>, bond: u32, outcome: Outcome) -> Option<Record> {
         let tries = record.filter(|r| r.bond == bond).map_or(0, |r| r.tries);
         match outcome {
-            Outcome::LeAudio | Outcome::NoLeAudio => Some(Record { done: true, tries, bond }),
+            Outcome::LeAudio | Outcome::NoLeAudio | Outcome::BroadcastSink => Some(Record {
+                done: true,
+                tries,
+                bond,
+                bass: Some(outcome == Outcome::BroadcastSink),
+                bass_looked: true,
+            }),
             Outcome::Failed => {
                 let tries = tries.saturating_add(1);
-                Some(Record { done: tries >= MAX_TRIES, tries, bond })
+                Some(Record { done: tries >= MAX_TRIES, tries, bond, bass: None, bass_looked: true })
             }
             Outcome::Skipped => None,
         }
@@ -98,6 +123,14 @@ impl Record {
 /// at, or with another bond, or fewer than [`MAX_TRIES`] failed tries
 pub fn due(record: Option<&Record>, bond: u32) -> bool {
     record.is_none_or(|r| r.bond != bond || !r.done)
+}
+
+/// [`due`], or its services were read by a version that did not look for
+/// BASS (the LE scan's look only: the look before a classic stream does
+/// not run again for every saved device, and devices whose tries ran out
+/// stay done)
+pub fn due_for_bass(record: Option<&Record>, bond: u32) -> bool {
+    due(record, bond) || record.is_some_and(|r| !r.bass_looked && r.tries < MAX_TRIES)
 }
 
 /// What decides whether a look runs
@@ -195,6 +228,8 @@ pub fn outcome_of(services: &[u16]) -> Outcome {
         Outcome::Failed
     } else if services.contains(&PACS) && services.contains(&ASCS) {
         Outcome::LeAudio
+    } else if services.contains(&BASS) {
+        Outcome::BroadcastSink
     } else {
         Outcome::NoLeAudio
     }
@@ -275,7 +310,7 @@ mod tests {
 
     #[test]
     fn found_or_not_ends_the_looks() {
-        for o in [Outcome::LeAudio, Outcome::NoLeAudio] {
+        for o in [Outcome::LeAudio, Outcome::NoLeAudio, Outcome::BroadcastSink] {
             let r = Record::after(None, 7, o).unwrap();
             assert!(r.done);
             assert!(!due(Some(&r), 7));
@@ -301,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_new_bond_looks_again_from_the_start() {
-        let done = Record { done: true, tries: 2, bond: 1 };
+        let done = Record { done: true, tries: 2, bond: 1, bass: Some(false), bass_looked: true };
         assert!(due(Some(&done), 2));
         assert_eq!(Record::after(Some(&done), 2, Outcome::Failed).unwrap().tries, 1);
     }
@@ -312,6 +347,34 @@ mod tests {
         assert_eq!(outcome_of(&[0x1800, 0x1850]), Outcome::NoLeAudio);
         assert_eq!(outcome_of(&[0x1800, 0x184E]), Outcome::NoLeAudio);
         assert_eq!(outcome_of(&[]), Outcome::Failed);
+    }
+
+    #[test]
+    fn bass_without_pacs_and_ascs_is_a_broadcast_sink() {
+        assert_eq!(outcome_of(&[0x1800, 0x1801, 0x184F]), Outcome::BroadcastSink);
+        // LE Audio earbuds with BASS too stay LE Audio
+        assert_eq!(outcome_of(&[0x1850, 0x184E, 0x184F]), Outcome::LeAudio);
+        let r = Record::after(None, 7, Outcome::BroadcastSink).unwrap();
+        assert_eq!(r.bass, Some(true));
+        assert!(!due(Some(&r), 7));
+        assert_eq!(Record::after(None, 7, Outcome::NoLeAudio).unwrap().bass, Some(false));
+    }
+
+    #[test]
+    fn a_record_of_an_older_version_is_looked_at_again_for_bass_from_the_scan_only() {
+        let old: Record = serde_json::from_str(r#"{"done":true,"bond":5}"#).unwrap();
+        assert!(!due(Some(&old), 5));
+        assert!(due_for_bass(Some(&old), 5));
+        // Its tries ran out: done for both
+        let failed: Record = serde_json::from_str(r#"{"done":true,"tries":3,"bond":5}"#).unwrap();
+        assert!(!due(Some(&failed), 5));
+        assert!(!due_for_bass(Some(&failed), 5));
+        // A failed try of the scan's look counts on
+        let r = Record::after(Some(&old), 5, Outcome::Failed).unwrap();
+        assert_eq!((r.tries, r.done, r.bass_looked), (1, false, true));
+        // Looked at once: done for the scan too
+        let r = Record::after(Some(&old), 5, Outcome::NoLeAudio).unwrap();
+        assert!(!due_for_bass(Some(&r), 5));
     }
 
     #[test]
@@ -382,12 +445,12 @@ mod tests {
 
     #[test]
     fn the_record_reads_back_and_old_files_have_none() {
-        let r = Record { done: true, tries: 0, bond: 5 };
+        let r = Record { done: true, tries: 0, bond: 5, bass: Some(true), bass_looked: true };
         let text = serde_json::to_string(&r).unwrap();
-        assert_eq!(text, r#"{"done":true,"bond":5}"#);
+        assert_eq!(text, r#"{"done":true,"bond":5,"bass":true,"bass_looked":true}"#);
         assert_eq!(serde_json::from_str::<Record>(&text).unwrap(), r);
         // A test build's mark of the keys is not read
         let old: Record = serde_json::from_str(r#"{"done":true,"keys":12345}"#).unwrap();
-        assert_eq!(old, Record { done: true, tries: 0, bond: 0 });
+        assert_eq!(old, Record { done: true, tries: 0, bond: 0, bass: None, bass_looked: false });
     }
 }

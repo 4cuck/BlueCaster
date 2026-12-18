@@ -1044,6 +1044,8 @@ pub(crate) struct HeadsetMode {
     /// Given up for this request (refused, failed): tried again on the next
     /// change only (not on Auto's own on and off)
     held_off: bool,
+    /// Headset mode waits for More headphones' TWS pair to go (logged once)
+    pair_held: bool,
     /// Auto: whether an application records
     auto: AutoWatch,
     /// Auto: the headphones closed the audio connection; opened again only
@@ -1068,6 +1070,7 @@ impl HeadsetMode {
             mic_output,
             voice_codec,
             held_off: false,
+            pair_held: false,
             auto: AutoWatch::default(),
             hung_up: false,
             slc_deadline: None,
@@ -1223,8 +1226,17 @@ impl HeadsetMode {
             }
         }
         self.poll_auto(inner.pc_link.remote_mic().wanted());
+        // More headphones' TWS pair: the voice link would take the stream's
+        // headphones off the pair (one mono side); headset mode waits
+        let paired = inner.multi_out.has_pair() && self.link.is_none() && self.wanted();
+        if paired != self.pair_held {
+            self.pair_held = paired;
+            if paired {
+                tracing::info!("voice: headset mode held off: a TWS pair of More headphones plays");
+            }
+        }
         match (self.wanted(), self.link.is_some()) {
-            (true, false) if !self.held_off => self.enter(inner, host, source, a2dp),
+            (true, false) if !self.held_off && !paired => self.enter(inner, host, source, a2dp),
             (false, true) => {
                 if self.link.as_ref().is_some_and(|l| l.target == MicTarget::Test) {
                     tracing::info!("voice: the microphone test ended, back to A2DP");

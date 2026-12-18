@@ -19,8 +19,12 @@
 //! stream's handling. The A2DP sink tool's rule (a connection a device
 //! opens is the tool's) leaves these alone: BlueCaster opens them.
 //!
-//! No AVRCP or HFP of their own: the headphones keep their own volume, and
-//! the stream's headphones keep the buttons, the battery and the voice link.
+//! No HFP of their own: the stream's headphones keep the battery and the
+//! voice link. AVRCP only where the core asks for control (a TWS pair's
+//! second): its absolute volume ([`BtHost::output_set_volume`],
+//! [`OutputLink::volume`]) and its buttons, which act as the stream's
+//! headphones' do; elsewhere its AVRCP is closed and it keeps its own
+//! volume.
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -69,6 +73,24 @@ pub struct OutputLink {
     pub streaming: bool,
     /// The connection closed after it was up (released, or the link lost)
     pub closed: bool,
+    /// Its AVRCP is up (control asked for)
+    pub avrcp: bool,
+    /// Its absolute volume (0..127) as set or reported; None: unknown
+    pub volume: Option<u8>,
+    /// A volume to send once AVRCP is free
+    volume_request: Option<u8>,
+}
+
+/// What a further headphone's AVRCP event asks of the stream's handling
+pub(crate) enum AvrcpTaken {
+    /// Not one of theirs
+    No,
+    /// Handled here
+    Yes,
+    /// A button: as the stream's headphones' (op, pressed)
+    Button(u8, bool),
+    /// GetPlayStatus: answered as for the stream's headphones (its cid)
+    PlayStatus(u16),
 }
 
 /// What the core and the BTstack thread share of the slots
@@ -115,6 +137,9 @@ struct Output {
     addr: [u8; 6],
     a2dp_cid: u16,
     avrcp_cid: u16,
+    /// Its AVRCP is kept: volume and buttons
+    control: bool,
+    volume_in_flight: Option<Instant>,
     acl: Option<u16>,
     local_seid: u8,
     /// The endpoint slot listed for it, while one is
@@ -124,6 +149,9 @@ struct Output {
     sep_sinks_in_use: u8,
     streaming: bool,
     can_send_requested: bool,
+    /// When the last can-send-now was asked for: asked again when no answer
+    /// came (lost while another link took the radio)
+    can_send_asked: Option<Instant>,
     /// The link goes down once the connection is released (removed)
     drop_link: bool,
     media: rtrb::Consumer<MediaPacket>,
@@ -160,6 +188,9 @@ pub(crate) struct Outputs {
     /// Each slot's endpoints by codec (local SEID, endpoint slot), once
     /// created in this stack
     endpoints: [HashMap<CodecKind, (u8, usize)>; MAX_OUTPUTS],
+    /// The stream's AVRCP playback status, which a TWS pair's second
+    /// reports too: some headphones stay silent while it says stopped
+    playback: u8,
 }
 
 impl Outputs {
@@ -169,6 +200,18 @@ impl Outputs {
 
     fn index_of_cid(&self, cid: u16) -> Option<usize> {
         (cid != 0).then(|| self.slots.iter().position(|o| o.as_ref().is_some_and(|o| o.a2dp_cid == cid))).flatten()
+    }
+
+    /// The stream's playback status, for the further headphones that keep
+    /// their AVRCP (a TWS pair's second)
+    pub fn set_playback_status(&mut self, stack: &Stack, status: u8) {
+        if status == self.playback {
+            return;
+        }
+        self.playback = status;
+        for o in self.slots.iter().flatten().filter(|o| o.avrcp_cid != 0) {
+            stack.avrcp_target_set_playback_status(o.avrcp_cid, status);
+        }
     }
 
     /// The A2DP / AVDTP connection `cid` is a further headphone's
@@ -203,11 +246,13 @@ impl Outputs {
     }
 
     /// Opens the A2DP connection of slot `i` to `addr`
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         &mut self,
         stack: &Stack,
         i: usize,
         addr: [u8; 6],
+        control: bool,
         media: rtrb::Consumer<MediaPacket>,
         media_streaming: StreamingFlag,
         stats: Arc<LinkStats>,
@@ -224,6 +269,8 @@ impl Outputs {
                     addr,
                     a2dp_cid: cid,
                     avrcp_cid: 0,
+                    control,
+                    volume_in_flight: None,
                     acl: None,
                     local_seid: 0,
                     listed: None,
@@ -232,6 +279,7 @@ impl Outputs {
                     sep_sinks_in_use: 0,
                     streaming: false,
                     can_send_requested: false,
+                    can_send_asked: None,
                     drop_link: false,
                     media,
                     media_streaming,
@@ -446,6 +494,14 @@ impl Outputs {
                 let remote_mtu = stack.a2dp_max_media_payload_size(o.a2dp_cid, o.local_seid).unwrap_or(679);
                 let mtu = remote_mtu.min(limit);
                 tracing::info!("more headphones: output {n} stream established (mtu {remote_mtu}, used {mtu})");
+                // Control asked for and the headphones opened no AVRCP of
+                // their own: ours
+                if o.control && o.avrcp_cid == 0 {
+                    match stack.avrcp_connect(&o.addr) {
+                        Ok(cid) => tracing::info!("more headphones: output {n} AVRCP connecting (cid 0x{cid:04x})"),
+                        Err(e) => tracing::debug!("more headphones: output {n} AVRCP not connecting (0x{e:02x})"),
+                    }
+                }
                 self.shared.update(i, |s| {
                     s.mtu = mtu;
                     s.stream_done = Some(true);
@@ -504,26 +560,95 @@ impl Outputs {
         true
     }
 
-    /// AVRCP of a further headphone (one it opened itself): kept apart from
-    /// the stream's and closed. True if the event was one of theirs.
-    pub fn on_avrcp(&mut self, stack: &Stack, p: &[u8]) -> bool {
+    /// AVRCP of a further headphone: kept apart from the stream's; closed
+    /// unless control was asked for, then its volume and buttons
+    pub fn on_avrcp(&mut self, stack: &Stack, p: &[u8]) -> AvrcpTaken {
         if subevent(p) == Some(AVRCP_SUBEVENT_CONNECTION_ESTABLISHED) {
             // 112B2: status, cid, address, handle
-            let (Some(cid), Some(addr)) = (le16(p, 4), addr_at(p, 6)) else { return false };
-            let Some(o) = self.slots.iter_mut().flatten().find(|o| o.addr == addr) else { return false };
-            if u8_at(p, 3) == Some(ERROR_CODE_SUCCESS) {
-                o.avrcp_cid = cid;
+            let (Some(cid), Some(addr)) = (le16(p, 4), addr_at(p, 6)) else { return AvrcpTaken::No };
+            let Some(i) = self.slots.iter().position(|o| o.as_ref().is_some_and(|o| o.addr == addr)) else {
+                return AvrcpTaken::No;
+            };
+            let Some(o) = self.slots[i].as_mut() else { return AvrcpTaken::No };
+            if u8_at(p, 3) != Some(ERROR_CODE_SUCCESS) {
+                tracing::info!("more headphones: output {} AVRCP failed (0x{:02x})", i + 1, u8_at(p, 3).unwrap_or(0));
+                return AvrcpTaken::Yes;
+            }
+            o.avrcp_cid = cid;
+            if !o.control {
                 tracing::debug!("more headphones: AVRCP of a further headphone, closed (cid 0x{cid:04x})");
                 stack.avrcp_disconnect(cid);
+                return AvrcpTaken::Yes;
             }
-            return true;
+            tracing::info!("more headphones: output {} AVRCP connected (cid 0x{cid:04x}): volume and buttons", i + 1);
+            o.volume_in_flight = None;
+            stack.avrcp_enable_notification(cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
+            stack.avrcp_target_support_event(cid, AVRCP_NOTIFICATION_EVENT_PLAYBACK_STATUS_CHANGED);
+            stack.avrcp_target_set_playback_status(cid, self.playback);
+            self.shared.update(i, |s| s.avrcp = true);
+            self.send_volume(stack, i);
+            return AvrcpTaken::Yes;
         }
         let cid = le16(p, 3).unwrap_or(0);
-        let Some(o) = self.slots.iter_mut().flatten().find(|o| cid != 0 && o.avrcp_cid == cid) else { return false };
-        if subevent(p) == Some(AVRCP_SUBEVENT_CONNECTION_RELEASED) {
-            o.avrcp_cid = 0;
+        let Some(i) = self.slots.iter().position(|o| o.as_ref().is_some_and(|o| cid != 0 && o.avrcp_cid == cid)) else {
+            return AvrcpTaken::No;
+        };
+        let n = i + 1;
+        match subevent(p) {
+            Some(AVRCP_SUBEVENT_CONNECTION_RELEASED) => {
+                if let Some(o) = self.slots[i].as_mut() {
+                    o.avrcp_cid = 0;
+                }
+                self.shared.update(i, |s| s.avrcp = false);
+            }
+            Some(AVRCP_SUBEVENT_NOTIFICATION_VOLUME_CHANGED) => {
+                let vol = u8_at(p, 6).unwrap_or(0);
+                tracing::info!("more headphones: output {n} volume changed to {vol} ({}%)", u32::from(vol) * 100 / 127);
+                self.shared.update(i, |s| s.volume = Some(vol));
+                // A new registration after each notification
+                stack.avrcp_enable_notification(cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
+                self.send_volume(stack, i);
+            }
+            Some(AVRCP_SUBEVENT_SET_ABSOLUTE_VOLUME_RESPONSE) => {
+                let vol = u8_at(p, 6).unwrap_or(0);
+                tracing::debug!("more headphones: output {n} absolute volume confirmed: {vol}");
+                if let Some(o) = self.slots[i].as_mut() {
+                    o.volume_in_flight = None;
+                }
+                self.shared.update(i, |s| s.volume = Some(vol));
+                self.send_volume(stack, i);
+            }
+            Some(AVRCP_SUBEVENT_OPERATION) => {
+                let (Some(op), Some(pressed)) = (u8_at(p, 5), u8_at(p, 6)) else { return AvrcpTaken::Yes };
+                tracing::debug!(
+                    "more headphones: output {n} button 0x{op:02X} {}",
+                    if pressed != 0 { "pressed" } else { "released" }
+                );
+                return AvrcpTaken::Button(op, pressed != 0);
+            }
+            Some(AVRCP_SUBEVENT_PLAY_STATUS_QUERY) => return AvrcpTaken::PlayStatus(cid),
+            _ => {}
         }
-        true
+        AvrcpTaken::Yes
+    }
+
+    /// Sends slot `i`'s queued volume if its AVRCP is free
+    pub fn send_volume(&mut self, stack: &Stack, i: usize) {
+        let Some(o) = self.slots.get_mut(i).and_then(Option::as_mut) else { return };
+        if o.avrcp_cid == 0 || o.volume_in_flight.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+            return;
+        }
+        let cid = o.avrcp_cid;
+        let Some(v) = self.shared.lock()[i].volume_request.take() else { return };
+        let status = stack.avrcp_set_absolute_volume(cid, v);
+        if status != ERROR_CODE_SUCCESS {
+            // Busy: kept unless a newer one came
+            self.shared.lock()[i].volume_request.get_or_insert(v);
+            return;
+        }
+        tracing::debug!("more headphones: output {} absolute volume {v} sent", i + 1);
+        o.volume_in_flight = Some(Instant::now());
+        self.shared.update(i, |s| s.volume = Some(v));
     }
 
     /// Drops what waited too long in each queue
@@ -542,8 +667,13 @@ impl Outputs {
 
     fn kick(&mut self, stack: &Stack, i: usize) {
         let Some(o) = self.slots[i].as_mut() else { return };
-        if o.streaming && !o.can_send_requested && o.a2dp_cid != 0 && !o.media.is_empty() {
+        let lost = o.can_send_requested && o.can_send_asked.is_some_and(|t| t.elapsed() > Duration::from_millis(500));
+        if lost {
+            tracing::debug!("more headphones: output {} no can-send-now in 500 ms, asked again", i + 1);
+        }
+        if o.streaming && (!o.can_send_requested || lost) && o.a2dp_cid != 0 && !o.media.is_empty() {
             o.can_send_requested = true;
+            o.can_send_asked = Some(Instant::now());
             stack.a2dp_request_can_send_now(o.a2dp_cid, o.local_seid);
         }
     }
@@ -628,7 +758,9 @@ impl BtHost {
     /// Connects a further headphone (developer mode, [`crate::outputs`])
     /// beside the stream: its A2DP connection and capability discovery.
     /// The first free slot; its queue and statistics are new.
-    pub fn output_connect(&self, addr: [u8; 6]) -> Result<OutputStream, ConnectFailure> {
+    /// `control`: its AVRCP is kept for its volume and buttons (a TWS
+    /// pair's second).
+    pub fn output_connect(&self, addr: [u8; 6], control: bool) -> Result<OutputStream, ConnectFailure> {
         let shared = self.outputs.clone();
         let slot = {
             let mut slots = shared.lock();
@@ -642,7 +774,8 @@ impl BtHost {
         };
         let stats = Arc::new(LinkStats::default());
         let (media, consumer, flag) = crate::media::queue(stats.clone(), Remote::default());
-        let opened = self.call(JOB_TIMEOUT, move |app, s| app.outputs.open(s, slot, addr, consumer, flag, stats));
+        let opened =
+            self.call(JOB_TIMEOUT, move |app, s| app.outputs.open(s, slot, addr, control, consumer, flag, stats));
         let stats = media.stats().clone();
         if !matches!(opened, Some(Ok(()))) {
             shared.update(slot, |s| *s = OutputLink::default());
@@ -690,6 +823,16 @@ impl BtHost {
         }
         self.outputs.wait(slot, STREAM_TIMEOUT, |s| s.start_done.is_some())
             && self.outputs.get(slot).start_done == Some(true)
+    }
+
+    /// Sets the slot's absolute volume (0..127) over its AVRCP (control
+    /// asked for); a newer value replaces one not sent yet
+    pub fn output_set_volume(&self, slot: usize, volume: u8) {
+        if slot >= MAX_OUTPUTS {
+            return;
+        }
+        self.outputs.update(slot, |s| s.volume_request = Some(volume.min(127)));
+        self.post(move |app, s| app.outputs.send_volume(s, slot));
     }
 
     /// The slot's connection now

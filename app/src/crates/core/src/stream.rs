@@ -1626,8 +1626,56 @@ fn le_gatt_checked(inner: &Inner, addr: &str, name: &str, bond: u32, outcome: cr
         tracing::info!("LE Audio check: {} of {MAX_TRIES} tries failed", record.tries);
     }
     inner.set_le_gatt_record(addr, record);
-    if outcome == Outcome::LeAudio {
-        inner.add_le_side(addr, name);
+    match outcome {
+        Outcome::LeAudio => inner.add_le_side(addr, name),
+        Outcome::BroadcastSink => tracing::info!(
+            "LE Audio check: BASS without LE Audio streaming: an Auracast receiver only, listed for the assistant"
+        ),
+        _ => {}
+    }
+}
+
+/// A saved classic device a scan saw advertising over LE (connectable, no
+/// LE Audio service in its adverts): its LE side looked at now, with the
+/// keys of its classic pairing, when its record says so. Some speakers
+/// (Avantree Harmony A2: BASS only) advertise over LE only while no classic
+/// link is up, so the look before a classic stream does not find them.
+/// Runs on a thread of its own; never a pairing ([`crate::le_gatt_check`]).
+pub(crate) fn look_from_scan(
+    inner: &Arc<Inner>,
+    host: &Arc<BtHost>,
+    seen: &bt_host::LeScanResult,
+    saved: &[crate::devices::SavedDevice],
+) {
+    use crate::le_gatt_check::{due_for_bass, look};
+    if !seen.connectable || !host.le_ready() {
+        return;
+    }
+    let id = seen.identity.unwrap_or(seen.addr).addr;
+    let Some(d) = saved.iter().find(|d| bt_host::parse_addr(&d.address) == Some(id)) else { return };
+    let addr = d.address.to_uppercase();
+    if inner.le_side_saved(&addr) {
+        return;
+    }
+    let keys = match host.le_keys(id) {
+        Some(Ok(k)) if k.ltk.is_some() && k.identity_addr == id => k,
+        _ => return,
+    };
+    if !due_for_bass(inner.le_gatt_record(&addr).as_ref(), keys.generation) {
+        return;
+    }
+    if host.le_devices().iter().any(|d| d.connected) || host.le_broadcast_streaming() {
+        tracing::info!("LE scan: {addr}'s LE side not looked at: another LE link is in use");
+        return;
+    }
+    let (inner, host, name, at) = (inner.clone(), host.clone(), d.name.clone(), seen.addr);
+    let spawned = std::thread::Builder::new().name("le-side-look".into()).spawn(move || {
+        tracing::info!("LE scan: {} seen over LE, its LE side looked at", crate::diag::quoted(&name));
+        let outcome = look(&host, &keys, Some(at), &|| false);
+        le_gatt_checked(&inner, &addr, &name, keys.generation, outcome);
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("LE scan: cannot start the look at an LE side: {e}");
     }
 }
 
@@ -2325,6 +2373,8 @@ fn start_pipeline_from(
             crossfeed: Some(crate::crossfeed::handle()),
             // The profile's Swap L/R, as on LE Audio (one stream at a time)
             swap: Some(crate::le_channels::handle()),
+            // More headphones: one side of the sound, or the mix
+            pick: Some(crate::multi_out::primary_pick()),
             mix,
             channel_mask: mask,
         },
@@ -3471,7 +3521,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // each on its own connection, fed from this capture. Not set up unless
     // its tool is on in developer mode or one was added (the command line).
     let _more_headphones = (inner.multi_output() || inner.multi_out.allowed())
-        .then(|| inner.multi_out.attach(host.clone(), &req, kind, format, inner.event_sender()));
+        .then(|| inner.multi_out.attach(host.clone(), &req, kind, format, mask, inner.event_sender()));
     // What the status says of the hearing aid (None: to be said), and
     // until when another status of this stream stays before it
     let mut shown_beside = None;

@@ -3043,6 +3043,7 @@ impl HostApp {
     }
 
     fn set_playback_status(&mut self, stack: &Stack, status: u8, why: &str) {
+        self.outputs.set_playback_status(stack, status);
         if self.avrcp_cid == 0 || status == self.playback_status {
             return;
         }
@@ -3438,9 +3439,20 @@ impl App for HostApp {
             Source::Rfcomm | Source::Sco | Source::L2capCbm | Source::L2capClassic | Source::SinkMedia => {}
             Source::Avrcp | Source::AvrcpController | Source::AvrcpTarget => {
                 if event_type(packet) == Some(HCI_EVENT_AVRCP_META) {
-                    if self.outputs.on_avrcp(stack, packet) {
-                        // A further headphone's, closed
-                    } else if self.sink.takes_avrcp(packet, self.remote_addr) {
+                    match self.outputs.on_avrcp(stack, packet) {
+                        crate::outputs::AvrcpTaken::No => {}
+                        crate::outputs::AvrcpTaken::Yes => return,
+                        // A TWS pair's second: its buttons as the stream's
+                        crate::outputs::AvrcpTaken::Button(op, pressed) => {
+                            self.on_button(stack, op, pressed);
+                            return;
+                        }
+                        crate::outputs::AvrcpTaken::PlayStatus(cid) => {
+                            stack.avrcp_target_play_status(cid, 0xFFFF_FFFF, 0xFFFF_FFFF, self.playback_status);
+                            return;
+                        }
+                    }
+                    if self.sink.takes_avrcp(packet, self.remote_addr) {
                         self.sink.on_avrcp(stack, source, packet)
                     } else {
                         self.handle_avrcp(stack, packet)

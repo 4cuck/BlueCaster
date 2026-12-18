@@ -5,12 +5,19 @@
 //! own first (its codec and reported delay, the reference for the others),
 //! then one per saved device with a classic side
 //! (`ui_model::view::multi::candidates`). Each one added shows its state,
-//! a codec list and its delays (Snapshot.outputs).
+//! a codec list and its delays (Snapshot.outputs). Once one is added, each
+//! card has a channel list (outputs.channel): stereo, left, right or mono,
+//! so two speakers can play as a pair, each one side.
+//!
+//! Add TWS: the stream's headphones and the one added as one TWS pair, in
+//! one block (OutputState.tws): left and right, Swap, the stream's codec
+//! for both, and the shift between them with Mono as on Developer > TWS
+//! ([`ChannelShift`] for the pair).
 
 use gpui_kit::component::Disableable as _;
 use gpui_kit::{
-    AnyElement, App, AsyncApp, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, AsyncApp, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, WeakEntity, Window, div, px,
 };
 use ipc::{Method, OutputState, Snapshot};
 use ui_model::i18n::t;
@@ -22,6 +29,8 @@ use ui_model::view::stream::{codec_details, codec_name, pill_state_text};
 use crate::app;
 use crate::core::{self, Core, CoreEvent, WantKind};
 use crate::theme::{self, ActivePalette as _};
+use crate::ui::channel_shift::{ChannelShift, Target};
+use crate::ui::tws_pair::TwsPairControls;
 use crate::ui::{self, ButtonKind, Choice};
 
 /// The developer offsets offered (ms)
@@ -37,6 +46,9 @@ const LABEL_W: f32 = 170.;
 
 pub struct MoreHeadphones {
     core: Entity<Core>,
+    /// The TWS pair's shift and controls (shown while there is one)
+    shift: Entity<ChannelShift>,
+    pair: Entity<TwsPairControls>,
     /// A request is under way
     busy: bool,
 }
@@ -53,6 +65,22 @@ struct HeadphoneCard {
     output: Option<OutputState>,
     /// The stream's own headphones: no button
     stream: bool,
+    /// What it plays of the sound ("stereo", ...), once a headphone is
+    /// added; None: no channel list
+    channel: Option<String>,
+}
+
+/// The channel choices (outputs.channel keys)
+fn channel_choices() -> Vec<Choice<String>> {
+    [
+        ("stereo", "ui.dev.auracast_slot_stereo"),
+        ("left", "ui.dev.auracast_slot_left"),
+        ("right", "ui.dev.auracast_slot_right"),
+        ("mono", "ui.dev.auracast_slot_mono"),
+    ]
+    .into_iter()
+    .map(|(k, label)| Choice::new(k.to_string(), t(label)))
+    .collect()
 }
 
 impl MoreHeadphones {
@@ -67,7 +95,9 @@ impl MoreHeadphones {
             }
         })
         .detach();
-        MoreHeadphones { core, busy: false }
+        let shift = cx.new(|cx| ChannelShift::for_target(Target::Pair, cx));
+        let pair = cx.new(|cx| TwsPairControls::new("multi-tws", cx));
+        MoreHeadphones { core, shift, pair, busy: false }
     }
 
     fn call(&mut self, method: Method, cx: &mut Context<Self>) {
@@ -89,14 +119,20 @@ impl MoreHeadphones {
     fn cards(&self, cx: &App) -> Vec<HeadphoneCard> {
         let core = self.core.read(cx);
         let Some(snap) = core.snap() else { return Vec::new() };
-        let mut cards: Vec<HeadphoneCard> =
-            stream_card(snap, sink_delay_text(core.store.link().back())).into_iter().collect();
+        let paired = snap.outputs.iter().find(|o| o.tws.is_some()).map(|o| o.address.clone());
+        let is_pair = |a: &str| paired.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(a));
+        // A pair's two are in its block
+        let mut cards: Vec<HeadphoneCard> = if paired.is_some() {
+            Vec::new()
+        } else {
+            stream_card(snap, sink_delay_text(core.store.link().back())).into_iter().collect()
+        };
         let candidates = multi::candidates(snap);
-        for d in &candidates {
+        for d in candidates.iter().filter(|d| !is_pair(&d.address)) {
             let name = if d.name.is_empty() { d.address.clone() } else { d.name.clone() };
             cards.push(headphone_card(d.address.clone(), name, multi::output(snap, &d.address)));
         }
-        for o in multi::added(snap) {
+        for o in multi::added(snap).into_iter().filter(|o| o.tws.is_none()) {
             if !candidates.iter().any(|d| d.address.eq_ignore_ascii_case(&o.address)) {
                 cards.push(headphone_card(o.address.clone(), o.address.clone(), Some(o)));
             }
@@ -128,26 +164,60 @@ impl MoreHeadphones {
             .collect()
     }
 
-    fn render_card(&self, card: HeadphoneCard, full: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// A button that sends `method` for `address`
+    fn action(
+        &self,
+        id: String,
+        label: String,
+        disabled: bool,
+        address: String,
+        method: fn(String) -> Method,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let this = cx.weak_entity();
+        ui::button(SharedString::from(id), label, ButtonKind::Default)
+            .disabled(disabled)
+            .on_click(move |_, _, cx| {
+                let address = address.clone();
+                let _ = this.update(cx, |this, cx| this.call(method(address), cx));
+            })
+            .into_any_element()
+    }
+
+    fn render_card(&self, card: HeadphoneCard, full: bool, paired: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = *cx.palette();
-        let button = if card.stream {
-            None
+        let a = card.address.clone();
+        let buttons: Vec<AnyElement> = if card.stream {
+            Vec::new()
+        } else if card.output.is_some() {
+            vec![self.action(
+                format!("multi-remove-{a}"),
+                t("ui.dev.multi_remove"),
+                self.busy,
+                a,
+                |address| Method::OutputsRemove { address },
+                cx,
+            )]
         } else {
-            let (id, label, method): (String, String, fn(String) -> Method) = if card.output.is_some() {
-                (format!("multi-remove-{}", card.address), t("ui.dev.multi_remove"), |address| Method::OutputsRemove {
-                    address,
-                })
-            } else {
-                (format!("multi-add-{}", card.address), t("ui.dev.multi_add"), |address| Method::OutputsAdd { address })
-            };
-            let disabled = self.busy || (card.output.is_none() && full);
-            let (this, address) = (cx.weak_entity(), card.address.clone());
-            Some(ui::button(SharedString::from(id), label, ButtonKind::Default).disabled(disabled).on_click(
-                move |_, _, cx| {
-                    let address = address.clone();
-                    let _ = this.update(cx, |this, cx| this.call(method(address), cx));
-                },
-            ))
+            vec![
+                self.action(
+                    format!("multi-add-{a}"),
+                    t("ui.dev.multi_add"),
+                    self.busy || full,
+                    a.clone(),
+                    |address| Method::OutputsAdd { address, tws: false },
+                    cx,
+                ),
+                // One pair at a time, with the stream's headphones
+                self.action(
+                    format!("multi-add-tws-{a}"),
+                    t("ui.dev.multi_add_tws"),
+                    self.busy || full || paired,
+                    a,
+                    |address| Method::OutputsAdd { address, tws: true },
+                    cx,
+                ),
+            ]
         };
         // Name and state, the button at the end of the line
         let head = div()
@@ -166,7 +236,7 @@ impl MoreHeadphones {
                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(card.name.clone()))
                     .children(card.status.clone().map(|s| ui::hint(s, cx))),
             )
-            .children(button.map(|b| div().flex_none().child(b)));
+            .child(div().flex_none().flex().gap(theme::S2).children(buttons));
         // A label with its value right beside it
         let line = |label: String, value: AnyElement| {
             div()
@@ -194,6 +264,21 @@ impl MoreHeadphones {
                 },
             );
             body = body.child(line(t("quality.codec"), div().flex().child(codec).into_any_element()));
+        }
+        if let Some(channel) = &card.channel {
+            let (address, this) = (card.address.clone(), cx.weak_entity());
+            // One id per headphone: lists that share one open together
+            let list = ui::select(
+                SharedString::from(format!("multi-channel-{address}")),
+                channel,
+                channel_choices(),
+                self.busy,
+                move |k, _, cx| {
+                    let (channel, address) = (k.clone(), address.clone());
+                    let _ = this.update(cx, |this, cx| this.call(Method::OutputsChannel { address, channel }, cx));
+                },
+            );
+            body = body.child(line(t("ui.dev.auracast_channels"), div().flex().child(list).into_any_element()));
         }
         for (label, value) in card.rows {
             body = body.child(line(label, ui::mono(value).into_any_element()));
@@ -228,6 +313,78 @@ impl MoreHeadphones {
     }
 }
 
+impl MoreHeadphones {
+    /// The TWS pair: the stream's headphones and `o`, left and right, in
+    /// one block
+    fn render_pair(&self, o: &OutputState, cx: &mut Context<Self>) -> AnyElement {
+        let p = *cx.palette();
+        let core = self.core.read(cx);
+        let Some(snap) = core.snap() else { return div().into_any_element() };
+        let dash = || "\u{2013}".to_string();
+        // The same codec for both (the second takes the stream's): once, the
+        // other only where it differs; the same for the delays
+        let info = snap.stream.info.as_ref();
+        let stream_codec = info.map_or_else(dash, |i| format!("{} {}", codec_name(i), codec_details(i).join(" ")));
+        let same_codec = match (info, o.codec.as_deref()) {
+            (Some(i), Some(c)) => c.split(',').next().is_some_and(|k| k.trim() == codec_name(i)),
+            _ => true,
+        };
+        let codec = if same_codec {
+            stream_codec
+        } else {
+            format!("{stream_codec} / {}", o.codec.clone().unwrap_or_else(dash))
+        };
+        let own = core.store.link().back().and_then(|l| l.sink_delay_ms).map(|d| d.round() as u32);
+        let delay = match (own, o.reported_ms) {
+            (Some(a), Some(b)) if a == b => format!("{a} ms"),
+            (a, b) => format!(
+                "{} / {}",
+                a.map_or_else(dash, |ms| format!("{ms} ms")),
+                b.map_or_else(dash, |ms| format!("{ms} ms"))
+            ),
+        };
+        let rows = [(t("quality.codec"), codec), (t("quality.sink_delay"), delay)];
+        let line = |label: String, value: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::S3)
+                .min_h(px(28.))
+                .child(div().flex_none().w(px(LABEL_W)).text_color(p.text_2).child(label))
+                .child(div().flex_1().min_w_0().child(value))
+        };
+        let remove = self.action(
+            format!("multi-remove-{}", o.address),
+            t("ui.dev.multi_remove"),
+            self.busy,
+            o.address.clone(),
+            |address| Method::OutputsRemove { address },
+            cx,
+        );
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(theme::S3)
+            .min_h(px(32.))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_x(theme::S3)
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t("ui.dev.multi_tws")))
+                    .child(ui::hint(multi::output_status(o), cx)),
+            )
+            .child(div().flex_none().child(remove));
+        let mut body = ui::card(cx).gap(theme::S2).min_w_0().child(head);
+        for (label, value) in rows {
+            body = body.child(line(label, ui::mono(value).into_any_element()));
+        }
+        body.child(self.pair.clone()).child(self.shift.clone()).into_any_element()
+    }
+}
+
 /// The stream's own headphones while a stream runs: its state, codec and
 /// reported delay (`delay`, from the latest link sample)
 fn stream_card(snap: &Snapshot, delay: String) -> Option<HeadphoneCard> {
@@ -250,14 +407,29 @@ fn stream_card(snap: &Snapshot, delay: String) -> Option<HeadphoneCard> {
         rows: vec![(t("quality.codec"), codec), (t("quality.sink_delay"), delay)],
         output: None,
         stream: true,
+        // Its own channel matters once another one plays
+        channel: (!snap.outputs.is_empty()).then(|| channel_key(&snap.outputs_channel)),
     })
+}
+
+/// A channel key as sent ("" is stereo)
+fn channel_key(k: &str) -> String {
+    if k.is_empty() { "stereo".into() } else { k.into() }
 }
 
 /// A saved headphone: added (its state and delays; its codec list comes
 /// from `output`) or not
 fn headphone_card(address: String, name: String, output: Option<&OutputState>) -> HeadphoneCard {
     let Some(o) = output else {
-        return HeadphoneCard { address, name, status: None, rows: Vec::new(), output: None, stream: false };
+        return HeadphoneCard {
+            address,
+            name,
+            status: None,
+            rows: Vec::new(),
+            output: None,
+            stream: false,
+            channel: None,
+        };
     };
     let dash = || "\u{2013}".to_string();
     HeadphoneCard {
@@ -271,18 +443,25 @@ fn headphone_card(address: String, name: String, output: Option<&OutputState>) -
         ],
         output: Some(o.clone()),
         stream: false,
+        channel: Some(channel_key(&o.channel)),
     }
 }
 
 impl Render for MoreHeadphones {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let full = self.core.read(cx).snap().is_some_and(|s| s.outputs.len() >= MAX_OUTPUTS);
-        let cards: Vec<AnyElement> = self.cards(cx).into_iter().map(|card| self.render_card(card, full, cx)).collect();
+        let snap = self.core.read(cx).snap();
+        let full = snap.is_some_and(|s| s.outputs.len() >= MAX_OUTPUTS);
+        let pair = snap.and_then(|s| s.outputs.iter().find(|o| o.tws.is_some()).cloned());
+        let paired = pair.is_some();
+        let cards: Vec<AnyElement> =
+            self.cards(cx).into_iter().map(|card| self.render_card(card, full, paired, cx)).collect();
+        let pair = pair.map(|o| self.render_pair(&o, cx));
         div()
             .flex()
             .flex_col()
             .gap(theme::S4)
             .child(ui::hint(t("ui.dev.multi_hint"), cx))
+            .children(pair)
             .child(div().flex().flex_wrap().gap(theme::S4).children(cards))
     }
 }
@@ -290,7 +469,7 @@ impl Render for MoreHeadphones {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
+    use gpui_kit::{AnyWindowHandle, TestAppContext};
     use serde_json::{Value, json};
 
     use super::*;
@@ -384,6 +563,52 @@ mod tests {
         // The other one's list opens alone as well
         h.on(cx, w, |window, cx| window.click(SharedString::from(format!("multi-offset-{FIVE}")), cx));
         assert_eq!(h.on(cx, w, |window, _| window.find_all("choice").len()), OFFSETS.len());
+    }
+
+    #[gpui_kit::test]
+    fn each_headphone_plays_the_channel_chosen_once_one_is_added(cx: &mut TestAppContext) {
+        let (mut h, w, _) = open(cx, json!([]));
+        // Nothing added: no channel lists
+        assert_eq!(shown(&mut h, cx, w, format!("multi-channel-{STREAM}")), 0);
+        h.edit(cx, |s| s["outputs"] = json!([output(FIVE, "playing")]));
+        assert_eq!(shown(&mut h, cx, w, format!("multi-channel-{STREAM}")), 1);
+        assert_eq!(shown(&mut h, cx, w, format!("multi-channel-{FIVE}")), 1);
+        assert_eq!(shown(&mut h, cx, w, format!("multi-channel-{SIX}")), 0);
+        for (address, at, key) in [(STREAM, 1, "left"), (FIVE, 2, "right")] {
+            h.on(cx, w, move |window, cx| window.click(SharedString::from(format!("multi-channel-{address}")), cx));
+            let labels: Vec<String> = h.on(cx, w, |window, _| {
+                window.find_all("choice").into_iter().map(|e| e.label().unwrap_or_default().to_owned()).collect()
+            });
+            assert_eq!(labels, ["Stereo", "Left", "Right", "Mono"]);
+            let center = h.on(cx, w, move |window, _| window.find_all("choice")[at].bounds().center());
+            h.on(cx, w, |window, cx| click_at(window, center, cx));
+            h.settle(cx);
+            let call = h.calls("outputs.channel").last().unwrap().clone();
+            assert_eq!((call["address"].as_str(), call["channel"].as_str()), (Some(address), Some(key)));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_tws_pair_is_added_and_shown_in_one_block(cx: &mut TestAppContext) {
+        let (mut h, w, more) = open(cx, json!([]));
+        assert_eq!(shown(&mut h, cx, w, "multi-tws-swap".into()), 0);
+        h.on(cx, w, |window, cx| window.click(SharedString::from(format!("multi-add-tws-{FIVE}")), cx));
+        h.settle(cx);
+        let call = h.calls("outputs.add").last().unwrap().clone();
+        assert_eq!((call["address"].as_str(), call["tws"].as_bool()), (Some(FIVE), Some(true)));
+        let mut five = output(FIVE, "playing");
+        five["tws"] = json!({"swap": false, "mono": false, "shift_us": 0});
+        h.edit(cx, |s| s["outputs"] = json!([five]));
+        // One block: no cards of their own, no second pair
+        let names: Vec<String> = cx.read(|cx| more.read(cx).cards(cx)).into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["Six"]);
+        assert_eq!(shown(&mut h, cx, w, "multi-tws-swap".into()), 1);
+        assert_eq!(shown(&mut h, cx, w, format!("multi-remove-{FIVE}")), 1);
+        let id = SharedString::from(format!("multi-add-tws-{SIX}"));
+        assert_eq!(h.on(cx, w, move |window, _| window.find(id).disabled()), Some(true));
+        h.on(cx, w, |window, cx| window.click(SharedString::from("multi-tws-swap"), cx));
+        h.settle(cx);
+        assert_eq!(h.calls("outputs.tws").last().unwrap()["swap"], true);
     }
 
     #[gpui_kit::test]

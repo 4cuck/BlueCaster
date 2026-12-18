@@ -31,6 +31,7 @@ pub mod quick_chips;
 pub mod receivers;
 pub mod signal_chain;
 pub mod stream;
+pub mod tws_pair;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

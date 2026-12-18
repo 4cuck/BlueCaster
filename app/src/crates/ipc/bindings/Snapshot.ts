@@ -108,6 +108,11 @@ sink: SinkState | null,
  */
 outputs: Array<OutputState>, 
 /**
+ * More headphones: what the stream's own headphones play of the sound
+ * ("stereo", "left", "right", "mono"; empty: stereo)
+ */
+outputs_channel: string, 
+/**
  * PC audio link (developer mode), while its role is not "off"
  */
 pc_link: PcLinkState | null, 
