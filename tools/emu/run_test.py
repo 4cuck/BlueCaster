@@ -514,6 +514,11 @@ NEGOTIATION = {
     'huawei-low-latency-kept': ('aac', HUAWEI_SINK + ['--huawei', 'off'], 'aac', HUAWEI_NAME),
     'huawei-low-latency-developer-off': ('aac', HUAWEI_SINK + ['--huawei', 'off'], 'aac',
                                          HUAWEI_NAME + ['--earbuds-ll']),
+    # Their other settings over the same channel (developer mode): read once
+    # the stream runs, after the connection's low latency read closed its
+    # channel; noise cancelling asked for
+    'huawei-control': ('aac', HUAWEI_SINK + ['--huawei', 'off', '--huawei-control'], 'aac',
+                       HUAWEI_NAME + ['--noise-control', 'anc']),
     # Enco Free4 earbuds that cap LHDC V5 until asked for Hi-Res (issue #237):
     # one new connection for the write gives the first stream 1000 kbps, the
     # second goes by what they list, with no write; with the mode off or on
@@ -536,6 +541,9 @@ NEGOTIATION = {
     'oppo-no-write': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-no-write'], 'lhdcv5', OPPO_NAME),
     'oppo-spatial': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-spatial'], 'lhdcv5', OPPO_NAME),
     'oppo-other-vendor': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'] + OTHER_VENDOR, 'lhdcv5', OPPO_NAME),
+    # OPPO's noise control, batteries and presets while the stream runs
+    # (developer mode only for now): read after Hi-Res, nothing written
+    'oppo-control': ('lhdcv5', OPPO_SINK + ['--oppo', 'on', '--oppo-control'], 'lhdcv5', OPPO_TWICE),
     # Auto picks LHDC V5: asked the same way
     'oppo-auto': ('auto', OPPO_SINK + ['--oppo', 'off'], 'lhdcv5', OPPO_NAME),
     # vivo earbuds that advertise no LE Audio (issue #814): game mode turned
@@ -544,6 +552,10 @@ NEGOTIATION = {
     # stream unchanged, also when they end the link at the write
     'vivo-game-mode': ('sbc', VIVO_SINK + ['--vivo', 'off'], 'sbc', VIVO_NAME + ['--sessions', '2']),
     'vivo-game-mode-on': ('sbc', VIVO_SINK + ['--vivo', 'on'], 'sbc', VIVO_NAME),
+    # Their noise control, batteries and presets while the stream runs
+    # (developer mode only for now): read on the channel game mode used
+    # before, nothing written, game mode as above
+    'vivo-control': ('sbc', VIVO_SINK + ['--vivo', 'off'], 'sbc', VIVO_NAME),
     'vivo-drop': ('sbc', VIVO_SINK + ['--vivo', 'off', '--vivo-drop'], 'sbc', VIVO_NAME),
     # The TWS 5 Pro's Device ID names their chip's maker (Bestechnic):
     # vivo's own service tells them
@@ -603,6 +615,11 @@ NEGOTIATION = {
                               SOUNDCORE_NAME),
     'soundcore-ldac-no-device-id': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--device-id', 'none'], 'ldac',
                                     SOUNDCORE_NAME),
+    # A model without LDAC, and earbuds that refuse the setting's own read:
+    # nothing written, so LDAC never comes
+    'soundcore-model-without-ldac': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-model', 'b3959'],
+                                     'aac', SOUNDCORE_NAME),
+    'soundcore-refused': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-refuse'], 'aac', SOUNDCORE_NAME),
     'soundcore-ldac-mode-on': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'on'], 'ldac', SOUNDCORE_NAME),
     'soundcore-restart': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-restart'], 'ldac', SOUNDCORE_NAME),
     'soundcore-no-mode': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-silent'], 'aac', SOUNDCORE_NAME),
@@ -766,8 +783,11 @@ DEV_SETTINGS = {
     'oppo-always': {'debug_mode': True, 'dev_vendors': {'oppo': {'mode': 'always'}}},
     'oppo-never': {'debug_mode': True, 'dev_vendors': {'oppo': {'mode': 'never'}}},
     'oppo-every-connection': {'debug_mode': True, 'dev_vendors': {'oppo': {'options': ['every_connection']}}},
+    'oppo-control': {'debug_mode': True},
+    'vivo-control': {'debug_mode': True},
     'huawei-low-latency': {'debug_mode': True},
     'huawei-low-latency-kept': {'debug_mode': True},
+    'huawei-control': {'debug_mode': True},
     'ctkd': CTKD_ON,
     'ctkd-next-connection': CTKD_ON,
     'ctkd-unlisted': CTKD_ON,
@@ -790,7 +810,8 @@ DEV_SETTINGS = {
     **{case: {'debug_mode': True} for case in ('soundcore-ldac', 'soundcore-ldac-state', 'soundcore-ldac-unread',
                                                 'soundcore-ldac-no-device-id', 'soundcore-ldac-mode-on',
                                                 'soundcore-restart', 'soundcore-no-mode', 'soundcore-no-ldac',
-                                                'soundcore-already-set', 'soundcore-chip-device-id')},
+                                                'soundcore-already-set', 'soundcore-chip-device-id',
+                                                'soundcore-model-without-ldac', 'soundcore-refused')},
     **{case: {'debug_mode': True} for case in ('earfun-ldac', 'earfun-aptx', 'earfun-ldac-mode-on', 'earfun-restart',
                                                 'earfun-no-mode', 'earfun-no-ldac', 'earfun-already-set',
                                                 'earfun-other-vendor')},
@@ -856,9 +877,17 @@ LOG_CHECKS = {
     'huawei-no-ldac-drop': [('sink.log', QUALITY_ON, True), ('sink.log', QUALITY_OFF, True)],
     'huawei-no-ldac-mode-on': [('sink.log', QUALITY_ON, True), ('sink.log', QUALITY_OFF, False)],
     'huawei-low-latency': [('sink.log', LOW_LATENCY_ON, 1), ('bluecaster.log', 'Huawei: low latency set on', 1)],
-    'huawei-low-latency-kept': [('sink.log', 'Huawei control: 2B6C 0200', 1), ('sink.log', LOW_LATENCY_ON, False),
+    # The control session reads low latency again on its own channel
+    'huawei-low-latency-kept': [('sink.log', 'Huawei control: 2B6C 0200', True), ('sink.log', LOW_LATENCY_ON, False),
                                 ('bluecaster.log', 'Huawei: low latency is off', 1)],
     'huawei-low-latency-developer-off': [('sink.log', 'Huawei control', False)],
+    'huawei-control': [('sink.log', 'Huawei control: 0107 02000a000f00', 1),
+                       ('sink.log', 'Huawei control: noise control mode 1 level 0', 1),
+                       ('sink.log', 'Huawei control: 2B6C 01', False),
+                       ('bluecaster.log', 'Huawei: control channel open for noise control', True),
+                       ('bluecaster.log', 'Buds: left 80%, right 60% (charging), case 40%', True),
+                       ('bluecaster.log', 'Huawei: NoiseCancellation in force', 1),
+                       ('bluecaster.log', 'multipoint on', True)],
     'oppo-hi-res': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2),
                     ('sink.log', 'AVDTP connection', 3)],
     'oppo-hi-res-on': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2)],
@@ -875,10 +904,24 @@ LOG_CHECKS = {
     'oppo-no-write': [('sink.log', 'OPPO control: 0403', False), ('bluecaster.log', ENCODED_400, True)],
     'oppo-spatial': [('sink.log', 'OPPO control: 0403', False), ('bluecaster.log', ENCODED_400, True)],
     'oppo-other-vendor': [('sink.log', 'OPPO control', False), ('bluecaster.log', ENCODED_400, True)],
+    'oppo-control': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, 2),
+                     ('sink.log', 'OPPO control: 010C 0101', True), ('sink.log', 'OPPO control: 0106', True),
+                     ('sink.log', 'OPPO control: 010F', True), ('sink.log', 'OPPO control: 010D 0111', True),
+                     ('sink.log', 'OPPO control: 0404', False), ('sink.log', 'OPPO control: 0406', False),
+                     ('sink.log', 'OPPO control: 0403 11', False),
+                     ('bluecaster.log', "OPPO: product 068C10 (OPPO's or OnePlus')", True),
+                     ('bluecaster.log', 'OPPO: noise mode Off', True), ('bluecaster.log', 'OPPO: equalizer preset Some(0)', True)],
     'oppo-auto': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, 1), ('bluecaster.log', ENCODED_400, False)],
     'vivo-game-mode': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('sink.log', 'vivo control: 000A/0300', 2),
                        ('bluecaster.log', 'vivo: game mode is 0', 1)],
     'vivo-game-mode-on': [('sink.log', 'vivo control: 001B/0151', False), ('bluecaster.log', 'vivo: game mode is 1', 1)],
+    'vivo-control': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('bluecaster.log', 'vivo: game mode is 0', 1),
+                     ('sink.log', 'vivo control: 001B/021B', True), ('sink.log', 'vivo control: 001B/0230', True),
+                     ('sink.log', 'vivo control: 001B/0207', True), ('sink.log', 'vivo control: 001B/0218', True),
+                     ('sink.log', 'vivo control: 001B/0130', False), ('sink.log', 'vivo control: 001B/0118', False),
+                     ('bluecaster.log', 'vivo: model DPD2327A, noise control', True),
+                     ('bluecaster.log', 'vivo: noise mode Some(NoiseCancellation)', True),
+                     ('bluecaster.log', 'vivo: equalizer preset Some(2)', True)],
     'vivo-drop': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('bluecaster.log', 'vivo: connecting again', 2)],
     'vivo-chip-device-id': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1),
                             ('bluecaster.log', "vivo: Device ID 1:02B0:0000 (another maker's, their own service listed)", 1)],
@@ -940,7 +983,11 @@ LOG_CHECKS = {
                                          ('bluecaster.log', 'Soundcore: LDAC set on', 1),
                                          ('bluecaster.log', SOUNDCORE_HINT, False)],
     'soundcore-ldac-state': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', 'Soundcore control: 017f', False),
-                                               ('bluecaster.log', 'Soundcore: LDAC is off (state of 83 bytes)', 1)],
+                                               ('bluecaster.log', 'Soundcore: LDAC is off (state of 95 bytes)', 1)],
+    'soundcore-model-without-ldac': [('sink.log', 'Soundcore control: 01ff', False),
+                                     ('bluecaster.log', 'Soundcore: this model has no LDAC', 1)],
+    'soundcore-refused': [('sink.log', 'Soundcore control: 01ff', False), ('sink.log', 'Soundcore control: 017f', 1),
+                          ('bluecaster.log', 'Soundcore: the LDAC read refused, no such setting', 1)],
     'soundcore-ldac-unread': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
                                                 ('bluecaster.log', 'Soundcore: LDAC taken as off', 1)],
     'soundcore-ldac-no-device-id': SOUNDCORE_CLEAN + [
@@ -2280,7 +2327,7 @@ LINK_CASES = {
     # and its noise control works. Nothing of SoundPEATS' but that read.
     'earfun-probe': (EARFUN_SINK + ['--earfun', 'aptx', '--earfun-nc', '--device-id', '1:000A:FFFF'],
                      ['--duration', '20', '--ipc'], [
-        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop \(3 by a probe\)', True),
+        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop, Baseus, QCY \(4 by a probe\)', True),
         ('bluecaster.log', r'SoundPEATS: model code TW600-3091 is EarFun.s, nothing written.*'
                            r'SoundPEATS: no answer of theirs to the probe, trying EarFun instead', True),
         ('bluecaster.log', r'EarFun: the earbuds answered its probe as theirs', True),

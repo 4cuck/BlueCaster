@@ -11,7 +11,8 @@ BlueCaster 直接驱动蓝牙适配器（通过 WinUSB），因此必须自己�
 
 | 厂商 | 已支持 | 尚未在实际硬件上测试 | 尚无加载程序 |
 |:--|:--|:--|:--|
-| Realtek、Intel、Broadcom、CSR | 全部 | | |
+| Intel、Broadcom、CSR | 全部 | | |
+| Realtek | 其他全部 | | RTL8922D |
 | MediaTek | MT7925、MT7921 | MT7927、MT7922、MT7902、MT7663 | 其他（较早的）MediaTek 芯片 |
 | Qualcomm | | QCA61x4、QCA9377、WCN6855、WCN785x、AR30xx | QCA6290 |
 

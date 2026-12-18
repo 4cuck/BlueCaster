@@ -11,7 +11,8 @@ BlueCaster, Bluetooth bağdaştırıcısını doğrudan (WinUSB üzerinden) yön
 
 | Üretici | Desteklenen | Henüz donanımda test edilmedi | Henüz yükleyici yok |
 |:--|:--|:--|:--|
-| Realtek, Intel, Broadcom, CSR | Tümü | | |
+| Intel, Broadcom, CSR | Tümü | | |
+| Realtek | Diğerlerinin tümü | | RTL8922D |
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Diğer (eski) MediaTek yongaları |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 

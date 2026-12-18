@@ -1136,6 +1136,10 @@ fn vendor_note(vendor: ChipVendor, vid: u16, pid: u16) -> Option<Msg> {
         ChipVendor::Realtek => match bt_host::realtek_btnic::adapter_chip(vid, pid) {
             Some(("RTL8852BD", _)) => "firmware.vendor_realtek_driver",
             Some(_) => "firmware.vendor_realtek_driver_other",
+            // A chip with its firmware in flash (RTL8761C)
+            None if chips::realtek_other_chip(vid, pid).is_some_and(|c| c.built_in_firmware) => {
+                "firmware.vendor_realtek_builtin"
+            }
             None => return None,
         },
         ChipVendor::Unknown => return None,
@@ -9266,7 +9270,7 @@ mod tests {
         // The maker its Device ID record gives, once read
         assert_eq!(remote_chip(&d).unwrap().device_id, None);
         d.device_id = Some(bt_host::DeviceId { source: 1, vendor: 0x0094, product: 0x0107 });
-        assert_eq!(remote_chip(&d).unwrap().device_id.as_deref(), Some("Airoha (0x0094), product 0x0107"));
+        assert_eq!(remote_chip(&d).unwrap().device_id.as_deref(), Some("Airoha (0x0094), product 0x0107, chip maker"));
         let only_id = bt_host::LinkDetails { device_id: d.device_id, ..Default::default() };
         assert!(remote_chip(&only_id).is_some_and(|c| c.company.is_none() && c.device_id.is_some()));
         d.central = Some(true);
@@ -9435,6 +9439,9 @@ mod tests {
             vendor_note(ChipVendor::Realtek, 0x13D3, 0x3618).unwrap().key,
             "firmware.vendor_realtek_driver_other"
         );
+        // RTL8761C: built-in firmware; RTL8922D: no loader yet
+        assert_eq!(vendor_note(ChipVendor::Realtek, 0x0B05, 0x1D70).unwrap().key, "firmware.vendor_realtek_builtin");
+        assert_eq!(vendor_note(ChipVendor::Realtek, 0x0BDA, 0x88F1).unwrap().key, "firmware.vendor_unsupported");
         // ROM dongles and Wi-Fi-loaded combos: a note, never "unsupported"
         assert_eq!(vendor_note(ChipVendor::Barrot, 0x33FA, 0x0010).unwrap().key, "firmware.vendor_barrot");
         assert_eq!(vendor_note(ChipVendor::Marvell, 0x1286, 0x204C).unwrap().key, "firmware.vendor_marvell");

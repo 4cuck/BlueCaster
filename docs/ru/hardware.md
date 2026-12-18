@@ -34,10 +34,10 @@ nav_order: 2.5
 | Безымянный адаптер на RTL8761B | Realtek RTL8761BU | 0BDA:A729 | USB-адаптер | ✅ | Прошивка `rtl8761bu`. Нет LE Audio | [#66](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/66), [#86](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/86) |
 | Realtek RTL8852BE (ноутбук) | Realtek RTL8852BU | 0BDA:4853 | Встроенный | ✅ | Прошивка `rtl8852bu` | [#81](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/81) |
 | ASUS BT400 | Broadcom BCM20702 | 0B05:17CB | USB-адаптер | ✅ | Файлы прошивки не нужны | [#18](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/18), [#27](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/27), [#30](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/30) |
-| ASUS USB-BT600 | Realtek | 0B05:1D70 | USB-адаптер | ✅ | LE Audio и Auracast (до двух трансляций одновременно) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
-| ASUS USB-BT540 | Realtek | 0B05:1BEF | USB-адаптер | ✅ | LE Audio, включая микрофон | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
-| Адаптер «Realtek Bluetooth 6.0» | Realtek RTL8761B | 0BDA:A760 | USB-адаптер | ✅ | Пока не определяется автоматически. Нет LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
-| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | USB-адаптер | ✅ | Файлы прошивки не нужны. LE Audio и Auracast (проверены только открытые трансляции) | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| ASUS USB-BT600 | Realtek RTL8761C | 0B05:1D70 | USB-адаптер | ✅ | LE Audio и Auracast (до двух трансляций одновременно) | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
+| ASUS USB-BT540 | Realtek RTL8761C | 0B05:1BEF | USB-адаптер | ✅ | LE Audio, включая микрофон | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
+| Адаптер «Realtek Bluetooth 6.0» | Realtek RTL8761B | 0BDA:A760 | USB-адаптер | ✅ | Нет LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek RTL8761C | 7392:F611 | USB-адаптер | ✅ | Файлы прошивки не нужны. LE Audio и Auracast (проверены только открытые трансляции) | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | Адаптер CSR8510 A10 | CSR8510 | 0A12:0001 | USB-адаптер | ✅ | Файлы прошивки не нужны | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | Встроенный | ✅ | AAC и LDAC. Прошивка `ibt-0180-0041` или `ibt-1040-0041` из папки `intel/` пакета linux-firmware (нужный файл указан в журнале) | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261), [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | Встроенный | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |

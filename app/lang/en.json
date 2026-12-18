@@ -152,6 +152,7 @@
   "firmware.vendor_broadcom": "Broadcom adapter: no Realtek files needed.",
   "firmware.vendor_csr": "CSR adapter: no firmware files needed.",
   "firmware.vendor_barrot": "Barrot adapter: no firmware files needed.",
+  "firmware.vendor_realtek_builtin": "Realtek adapter with built-in firmware: no firmware files needed.",
   "firmware.vendor_marvell": "Marvell adapter. The Wi-Fi driver loads the firmware, so keep Wi-Fi on.",
   "firmware.vendor_actions": "Actions adapter: no firmware files needed.",
   "firmware.intel_files": "Put Intel's firmware files in the firmware folder.",

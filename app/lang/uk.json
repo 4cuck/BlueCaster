@@ -152,6 +152,7 @@
   "firmware.vendor_broadcom": "Адаптер Broadcom: файли Realtek не потрібні.",
   "firmware.vendor_csr": "Адаптер CSR: файли мікропрограми не потрібні.",
   "firmware.vendor_barrot": "Адаптер Barrot: файли мікропрограми не потрібні.",
+  "firmware.vendor_realtek_builtin": "Адаптер Realtek із вбудованою мікропрограмою: файли мікропрограми не потрібні.",
   "firmware.vendor_marvell": "Адаптер Marvell. Мікропрограму завантажує драйвер Wi-Fi, тому не вимикайте Wi-Fi.",
   "firmware.vendor_actions": "Адаптер Actions: файли мікропрограми не потрібні.",
   "firmware.intel_files": "Покладіть файли мікропрограми Intel у папку мікропрограм.",

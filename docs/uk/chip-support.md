@@ -11,7 +11,8 @@ BlueCaster керує Bluetooth-адаптером напряму (WinUSB). То
 
 | Виробник | Підтримуються | Ще не перевірено на обладнанні | Ще без завантажувача |
 |:--|:--|:--|:--|
-| Realtek, Intel, Broadcom, CSR | Усі | | |
+| Intel, Broadcom, CSR | Усі | | |
+| Realtek | Усі інші | | RTL8922D |
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Інші (старіші) мікросхеми MediaTek |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 
