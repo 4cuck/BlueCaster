@@ -206,6 +206,15 @@ impl LeScanResult {
     pub fn advert_kind(&self) -> String {
         core::advert_kind(self)
     }
+
+    /// The device asks a central it knows to connect: connectable, with
+    /// an ASCS / CAS targeted announcement or advertising directed at the
+    /// PC (legacy ADV_DIRECT_IND, or an extended report's directed bit)
+    pub fn asks_to_connect(&self) -> bool {
+        let directed =
+            self.advert.is_some_and(|a| if a.extended { a.event_type & 0x04 != 0 } else { a.event_type == 1 });
+        self.connectable && (self.targeted || directed)
+    }
 }
 
 /// One advertiser seen by [`crate::BtHost::le_scan`] /

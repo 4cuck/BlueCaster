@@ -42,8 +42,9 @@ Home shows a card for each saved audio device, with its state and battery. The c
     - **Noise control**: each click switches to the next mode your model supports (**Off**, **Noise cancellation**, **Transparency**, **Adaptive**), like the button on the earbuds.
     - **Multipoint connection** (connect to two devices at once): turns the setting on or off. Some earbuds restart when this setting changes. The stream then reconnects automatically. The same switch is in **More settings** on Audio Devices.
   - The earbuds' own equalizer is in the [Equalizer](#equalizer) dialog.
-  - Supported makers: Apple (AirPods), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, and newer OnePlus and OPPO models. The details shown depend on what each model reports.
-  - BlueCaster can recognize SoundPEATS, EarFun, UGREEN, 1MORE and Moondrop earbuds by how they respond. If noise control doesn't appear, set the maker to **Always** under [Vendors](advanced#developer-vendors), then reconnect the earbuds.
+  - Supported makers: Apple (AirPods, Beats), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, Audio-Technica, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, JBL, Bowers & Wilkins, Huawei, Technics, Baseus, Haylou, QCY, Shokz, vivo, Xiaomi (Redmi, POCO), and newer OnePlus and OPPO models. The details shown depend on what each model reports.
+  - BlueCaster can recognize SoundPEATS, EarFun, UGREEN, 1MORE, Moondrop, Technics, Shokz, Baseus and Haylou earbuds by how they respond. If noise control doesn't appear, set the maker to **Always** under [Vendors](advanced#developer-vendors), then reconnect the earbuds.
+  - BlueCaster finds QCY earbuds over Bluetooth LE, so LE Audio or hearing aids must be turned on.
   - When another app on this PC controls the earbuds through BlueCaster, these settings show the values set in that app. To change them, use that app. BlueCaster takes over again when that app closes.
 - **Errors** show their cause and, where one exists, a button that fixes the problem (**Replace with WinUSB driver**, **Restart Bluetooth**, **Try again**, ...).
 - **Notices** above the cards, shown until you close them: another Bluetooth adapter is active in Windows, or OPPO earbuds turned Hi-Res on (see [OPPO Hi-Res](#oppo-hi-res)).
@@ -266,6 +267,7 @@ Warnings under **Input Source**:
 - **Windows Volume Sync** (see [Volume](#volume))
 - **Control playback with the audio device's buttons** (see [Headphone buttons](#headphone-buttons))
 - **Reconnect automatically** (see [Connection Timeouts](#connection-timeouts))
+- **Connect to the last used device at startup** (see [Reconnecting](#reconnecting))
 
 ### Diagnostics
 
@@ -931,4 +933,6 @@ In the log, `signaling connection failed (0x66)` means the headphones kept the k
 
 - BlueCaster reconnects a lost connection automatically, up to 10 attempts, and after the PC wakes from sleep.
 - BlueCaster reconnects the headphones when you sign in to Windows if they were still connected at shutdown or restart. This doesn't happen after **Disconnect** or **Exit**.
+- To connect the last used headphones every time BlueCaster starts, also after **Disconnect** or **Exit**, turn on **Audio Devices > Connect to the last used device at startup**.
+- Saved headphones that you turn on while nothing is playing connect automatically. LE Audio headphones connect too, as soon as they ask the PC to connect. Headphones that are in use with a phone stay with the phone.
 - Turn off **Audio Devices > Reconnect automatically** if you switch the headphones between the PC and a phone by turning them off and on. BlueCaster then releases the adapter after a lost connection. Reconnect with **Connect** on Home.

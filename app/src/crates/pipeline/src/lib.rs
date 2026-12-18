@@ -125,6 +125,9 @@ impl CaptureInput {
     /// Captured audio (whole frames of the pipeline's input format). Dropped
     /// and counted when the encoder fell behind and the ring is full.
     pub fn push(&mut self, data: &[u8]) {
+        if !data.is_empty() && self.control.idle.load(Ordering::Acquire) {
+            self.control.returning.store(true, Ordering::Release);
+        }
         let frames = (data.len() / self.frame_bytes) as u64;
         self.stats.capture_frames.fetch_add(frames, Ordering::Relaxed);
         if !self.write(data) {
@@ -143,6 +146,9 @@ impl CaptureInput {
     /// Silence the capture inserted while nothing played: encoded like
     /// audio, but not counted as audio (AVRCP playback status)
     pub fn push_silence(&mut self, frames: usize) {
+        if self.control.idle.load(Ordering::Acquire) && !self.control.returning.load(Ordering::Acquire) {
+            return;
+        }
         let mut left = frames * self.frame_bytes;
         self.stats.silence_frames.fetch_add(frames as u64, Ordering::Relaxed);
         while left > 0 {
@@ -179,16 +185,29 @@ impl CaptureInput {
 
 struct Control {
     stop: AtomicBool,
+    /// While suspended, keep the first returning samples in the capture
+    /// ring until AVDTP Start is acknowledged.
+    idle: AtomicBool,
+    returning: AtomicBool,
     /// Drop buffered audio and restart timestamps (after a reconnect)
     reset: AtomicBool,
     /// Captured buffers dropped because the ring was full, since the
     /// encode thread last reported them
     overflows: AtomicU32,
+    /// Where the stream's packets were when the encode thread stopped
+    stopped_at: std::sync::Mutex<Option<packetizer::Continuation>>,
 }
 
 impl Control {
     fn new() -> Arc<Control> {
-        Arc::new(Control { stop: AtomicBool::new(false), reset: AtomicBool::new(false), overflows: AtomicU32::new(0) })
+        Arc::new(Control {
+            stop: AtomicBool::new(false),
+            idle: AtomicBool::new(false),
+            returning: AtomicBool::new(false),
+            reset: AtomicBool::new(false),
+            overflows: AtomicU32::new(0),
+            stopped_at: std::sync::Mutex::new(None),
+        })
     }
 
     /// Logs the capture ring overflows every [`OVERFLOW_REPORT_INTERVAL`]
@@ -215,6 +234,18 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn start(config: PipelineConfig, sink: MediaSink, stats: Arc<LinkStats>) -> (Pipeline, CaptureInput) {
+        Pipeline::start_from(config, sink, stats, None)
+    }
+
+    /// [`Pipeline::start`] going on from where another pipeline of the same
+    /// stream stopped ([`Pipeline::stop_at`]): a new encoder on the same
+    /// stream, its RTP timestamps and sequence going on
+    pub fn start_from(
+        config: PipelineConfig,
+        sink: MediaSink,
+        stats: Arc<LinkStats>,
+        from: Option<packetizer::Continuation>,
+    ) -> (Pipeline, CaptureInput) {
         let mut ring = config.buffer.ring_bytes(&config.input);
         if config.hold {
             // Room for the longest wait developer mode can set, so audio held
@@ -245,7 +276,7 @@ impl Pipeline {
             let control = control.clone();
             std::thread::Builder::new()
                 .name("encode".into())
-                .spawn(move || encode_thread(config, consumer, sink, &control))
+                .spawn(move || encode_thread(config, consumer, sink, &control, from))
                 .expect("spawning the encode thread")
         };
         let input = CaptureInput {
@@ -266,6 +297,22 @@ impl Pipeline {
         self.bitrate_kbps
     }
 
+    /// Hold the encoder during an idle suspend, without stopping capture.
+    pub fn hold_for_idle(&self, hold: bool) {
+        if hold {
+            self.control.returning.store(false, Ordering::Release);
+        }
+        self.control.idle.store(hold, Ordering::Release);
+        if let Some(t) = &self.thread {
+            t.thread().unpark();
+        }
+    }
+
+    /// A fresh pipeline (e.g. after a source change) also needs a Start.
+    pub fn waiting_for_audio(&self) -> bool {
+        self.control.idle.load(Ordering::Acquire) && !self.control.returning.load(Ordering::Acquire)
+    }
+
     /// Drops audio buffered for the old stream, restarts the timestamps and
     /// puts ABR back to where a new stream starts
     pub fn reset(&self) {
@@ -279,6 +326,14 @@ impl Pipeline {
     /// Stops and joins the encode thread
     pub fn stop(mut self) -> Option<MediaSink> {
         self.stop_thread()
+    }
+
+    /// [`Pipeline::stop`], and where the stream's packets were, for the next
+    /// pipeline of the same stream ([`Pipeline::start_from`])
+    pub fn stop_at(mut self) -> Option<(MediaSink, packetizer::Continuation)> {
+        let sink = self.stop_thread()?;
+        let at = self.control.stopped_at.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+        Some((sink, at))
     }
 
     fn stop_thread(&mut self) -> Option<MediaSink> {
@@ -411,6 +466,7 @@ fn encode_thread(
     mut ring: rtrb::Consumer<u8>,
     mut sink: MediaSink,
     control: &Control,
+    from: Option<packetizer::Continuation>,
 ) -> MediaSink {
     let PipelineConfig {
         mut encoder,
@@ -462,6 +518,11 @@ fn encode_thread(
     let mut xf_was_on = false;
     let mut packetizer = Packetizer::new(kind, mtu, input.sample_rate);
     let mut timestamp: u32 = 0;
+    if let Some(c) = from {
+        tracing::debug!("encode thread: going on from timestamp {}", c.timestamp);
+        packetizer.resume(c);
+        timestamp = c.timestamp;
+    }
     let mut abr_last = Instant::now();
     let mut encode_errors = 0u64;
     let mut overflow_report = Instant::now();
@@ -550,6 +611,10 @@ fn encode_thread(
         }
         if window.since.elapsed() >= SUMMARY_INTERVAL {
             window.report(encoder.as_ref(), &sink, encode_errors, timestamp);
+        }
+        if control.idle.load(Ordering::Acquire) {
+            std::thread::park();
+            continue;
         }
         let mut available = ring.slots() / frame_bytes;
         // The audio waiting unencoded counted as the packets it will take
@@ -728,6 +793,7 @@ fn encode_thread(
     }
     sink.stats().held_ms.store(0, Ordering::Relaxed);
     tracing::debug!("encode thread: stopped at timestamp {timestamp}, {encode_errors} encode errors");
+    *control.stopped_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(packetizer.continuation(timestamp));
     sink.stats().set_live_codec(None);
     sink
 }

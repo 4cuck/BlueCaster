@@ -728,13 +728,18 @@ class HuaweiEarbuds:
     drop: the earbuds end the link at the write. silent: nothing answered.
     no_ldac: the write is taken, and LDAC is never listed. channel: the
     protocol is served there, and SDP does not list it. Low latency starts
-    off and is reported as written (issue #842)."""
+    off and is reported as written (issue #842). control: the model, the
+    batteries, noise control, the equalizer's presets and dual connection
+    are answered too, and writes of them taken (a FreeBuds Pro 3's model id,
+    noise control off)."""
 
-    def __init__(self, device, mode_on, drop, silent, no_ldac, channel):
+    def __init__(self, device, mode_on, drop, silent, no_ldac, channel, control=False):
         self.device, self.mode, self.drop, self.silent = device, int(mode_on), drop, silent
-        self.no_ldac = no_ldac
+        self.no_ldac, self.control = no_ldac, control
         self.ldac = False
         self.low_latency = 0
+        # Noise control [level, mode], the preset in force, dual connection
+        self.noise, self.preset, self.dual = [1, 0], 5, 1
         self.connection = None
         device.on('connection', self.on_connection)
         served = Server(device).listen(self.on_dlc, channel or 0)
@@ -754,10 +759,12 @@ class HuaweiEarbuds:
         log.info('Huawei control: %04X %s', command, params.hex())
         if self.silent:
             return
+        if self.control and self.on_control(dlc, command, params):
+            return
         if command == 0x2BA3:
             dlc.write(huawei_packet(command, [(2, bytes([self.mode]))]))
         elif command == 0x2B2F:
-            dlc.write(huawei_packet(command, [(1, b'\x01')]))
+            dlc.write(huawei_packet(command, [(1, bytes([self.dual]))]))
         elif command == 0x2B6C and params[:1] == b'\x01':
             self.low_latency = params[2]
             dlc.write(huawei_packet(command, [(2, bytes([self.low_latency]))]))
@@ -775,6 +782,33 @@ class HuaweiEarbuds:
             if self.drop:
                 asyncio.ensure_future(self.connection.disconnect())
 
+    def on_control(self, dlc, command, params):
+        """The settings of --huawei-control; False: not one of them."""
+        done = [(0x7F, (100000).to_bytes(4, 'big'))]
+        if command == 0x0107:
+            dlc.write(huawei_packet(command, [(2, b'\x01\x49'), (15, b'EMU00001')]))
+        elif command == 0x0108:
+            dlc.write(huawei_packet(command, [(1, b'\x46'), (2, bytes([80, 60, 40])), (3, b'\x00\x01\x00')]))
+        elif command == 0x2B2A:
+            dlc.write(huawei_packet(command, [(1, bytes(self.noise))]))
+        elif command == 0x2B04:
+            mode, level = params[2], params[3]
+            self.noise = [self.noise[0] if level == 0xFF else level, mode]
+            log.info('Huawei control: noise control mode %d level %d', mode, self.noise[0])
+            dlc.write(huawei_packet(command, [(2, b'\x00')]))
+        elif command == 0x2B4A:
+            dlc.write(huawei_packet(command, [(1, b'\x01'), (2, bytes([self.preset])),
+                                              (3, b'\x02\x03\x05\x09\xFF')]))
+        elif command == 0x2B49:
+            self.preset = params[2]
+            dlc.write(huawei_packet(command, done))
+        elif command == 0x2B2E:
+            self.dual = params[2]
+            dlc.write(huawei_packet(command, done))
+        else:
+            return False
+        return True
+
 
 def oppo_packet(command, sequence, payload):
     """A packet of the earbuds' protocol (app/src/crates/core/src/vendor/oppo.rs)."""
@@ -788,16 +822,19 @@ class OppoEarbuds:
     issue #237's earbuds). drop: the earbuds end the link at the write.
     product: what they report. no_change: the write is taken, and the limit
     stays. spatial: spatial audio is on. no_write: the capabilities list
-    no feature write."""
+    no feature write. control: the capabilities list the battery, noise
+    control and equalizer reads too, answered (noise off, preset 0)."""
 
     PRODUCT = 0x068C10
     # Writing features and reading the codec, and with codec_write the codec
     CAPABILITIES = 1 << 7 | 1 << 17
 
-    def __init__(self, device, hi_res, drop, product, no_change, spatial, codec_write, no_write):
+    def __init__(self, device, hi_res, drop, product, no_change, spatial, codec_write, no_write, control=False):
         self.hi_res, self.drop, self.no_change = int(hi_res), drop, no_change
         self.spatial, self.product = int(spatial), product or self.PRODUCT
         self.capabilities = self.CAPABILITIES | (1 << 37 if codec_write else 0)
+        if control:
+            self.capabilities |= 1 << 1 | 1 << 8 | 1 << 10
         if no_write:
             self.capabilities &= ~(1 << 7)
         self.unlimited = False
@@ -827,6 +864,12 @@ class OppoEarbuds:
             reply(bytes([0, 3, 0x11, 1, 0x18, self.hi_res, 0x1B, self.spatial]))
         elif command == 0x0114:
             reply(bytes([0, 8]))
+        elif command == 0x0106 and self.capabilities & 1 << 1:
+            reply(bytes([0, 2, 1, 0x50, 2, 0x52]))
+        elif command == 0x010C and self.capabilities & 1 << 8:
+            reply(bytes([0, 1, 1, 0x08, 0x00]))
+        elif command == 0x010F and self.capabilities & 1 << 10:
+            reply(bytes([0, 0]))
         elif command in (0x0403, 0x041A):
             on = command == 0x041A or payload[1] == 1
             self.hi_res = int(on)
@@ -846,10 +889,13 @@ class VivoEarbuds:
     """The control service of vivo TWS earbuds: game mode as given. They ask
     for the time after the handshake, as real ones do. drop: the earbuds end
     the link at a write. on_game: called with each game mode written.
-    game_lost: game mode goes off when the classic link ends (issue #947)."""
+    game_lost: game mode goes off when the classic link ends (issue #947).
+    They report a TWS 4's model, its noise payload (noise cancellation), the
+    batteries and a preset when asked."""
 
     def __init__(self, device, game, drop, on_game=None, game_lost=False):
         self.game, self.drop, self.on_game, self.game_lost = int(game), drop, on_game, game_lost
+        self.noise = 0
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -888,6 +934,14 @@ class VivoEarbuds:
                 dlc.write(vivo_packet(3, 0x001B, 0x8509, b''))
             elif command == 0x0251:
                 dlc.write(vivo_packet(3, 0x001B, 0x8251, bytes([0, self.game])))
+            elif command == 0x021B:
+                dlc.write(vivo_packet(3, 0x001B, 0x821B, b'\0\x08DPD2327A\x07QCC3081'))
+            elif command == 0x0230:
+                dlc.write(vivo_packet(3, 0x001B, 0x8230, bytes([0, self.noise, 3, 1])))
+            elif command == 0x0207:
+                dlc.write(vivo_packet(3, 0x001B, 0x8207, bytes([0, 0x53, 0x52, 0x5F, 0])))
+            elif command == 0x0218:
+                dlc.write(vivo_packet(3, 0x001B, 0x8218, bytes([0, 2])))
             elif command == 0x0151:
                 self.game = payload[0]
                 if self.on_game:
@@ -1192,16 +1246,17 @@ class SoundcoreEarbuds:
     """The control service of Soundcore earbuds: LDAC is listed while its
     setting is on. The service UUID ends in the model's digits. model b3947
     answers the setting's own read and sends the change after a write;
-    b3035 reports the setting only in its state (byte 81); b3999 in neither.
-    silent: nothing answered. no_ldac: the setting changes, LDAC is never
+    b3035 reports the setting only in its state (byte 81); b3959 is a model
+    without LDAC; b3999 reports it in neither. refuse: the setting's own
+    read is refused. silent: nothing answered. no_ldac: the setting changes, LDAC is never
     listed. restart: the earbuds drop the link at a write, without an
     answer, and answer no page for RESTART_SECONDS."""
 
     PREFIX = '0CF12D31-FAC3-4553-BD80-D6832E7'
 
-    def __init__(self, device, ldac_on, model, silent, no_ldac, restart):
+    def __init__(self, device, ldac_on, model, silent, no_ldac, restart, refuse=False):
         self.device, self.setting, self.model = device, int(ldac_on), model
-        self.silent, self.no_ldac, self.restart = silent, no_ldac, restart
+        self.silent, self.no_ldac, self.restart, self.refuse = silent, no_ldac, restart, refuse
         self.connection = None
         self.buf = b''
         device.on('connection', self.on_connection)
@@ -1224,9 +1279,16 @@ class SoundcoreEarbuds:
     def state(self):
         serial = self.model[1:].upper().encode() + b'ABCDEF012345'
         if self.model == 'b3035':
-            body = bytes([4, 0xFF]) + b'01.23' + serial
-            # LDAC at 81, multipoint (off) at 82, as in a real body
-            return body + bytes(81 - len(body)) + bytes([self.setting, 0])
+            body = bytearray(bytes([4, 0xFF]) + b'01.23' + serial + bytes(95 - 23))
+            # 95 bytes: the length byte at 65 leads to the sound mode at 69,
+            # LDAC at 81, multipoint (off) at 82
+            body[65], body[81] = 4, self.setting
+            return bytes(body)
+        if self.model == 'b3959':
+            body = bytearray(bytes([0, 1, 3, 4, 0, 0]) + b'01.2301.23' + serial + bytes(91 - 32))
+            # 91 bytes: the length byte at 54 leads to the sound mode at 64
+            body[54] = 10
+            return bytes(body)
         return bytes([0, 1, 3, 4, 0, 0]) + b'01.2301.23' + serial + bytes(20)
 
     def on_data(self, dlc, data):
@@ -1251,6 +1313,9 @@ class SoundcoreEarbuds:
     def on_command(self, dlc, command, body):
         if command == b'\x01\x01':
             dlc.write(soundcore_packet(command, self.state()))
+        elif command == b'\x01\x7f' and self.refuse:
+            refused = b'\x09\xff\x00\x00\x00' + command + struct.pack('<H', 10)
+            dlc.write(refused + bytes([sum(refused) & 0xFF]))
         elif command == b'\x01\x7f' and self.model == 'b3947':
             dlc.write(soundcore_packet(command, bytes([self.setting])))
         elif command == b'\x01\xff' and len(body) == 1:
@@ -1743,13 +1808,13 @@ async def main(args):
     huawei = None
     if args.huawei:
         huawei = HuaweiEarbuds(device, args.huawei == 'on', args.huawei_drop, args.huawei_silent,
-                               args.huawei_no_ldac, args.huawei_channel)
+                               args.huawei_no_ldac, args.huawei_channel, args.huawei_control)
     if args.echo:
         EchoService(device)
     oppo = None
     if args.oppo:
         oppo = OppoEarbuds(device, args.oppo == 'on', args.oppo_drop, args.oppo_product, args.oppo_no_change,
-                           args.oppo_spatial, args.oppo_codec_write, args.oppo_no_write)
+                           args.oppo_spatial, args.oppo_codec_write, args.oppo_no_write, args.oppo_control)
     if args.vivo:
         on_game = None
         if args.vivo_le_audio_adv:
@@ -1769,7 +1834,7 @@ async def main(args):
     soundcore = None
     if args.soundcore:
         soundcore = SoundcoreEarbuds(device, args.soundcore == 'on', args.soundcore_model, args.soundcore_silent,
-                                     args.soundcore_no_ldac, args.soundcore_restart)
+                                     args.soundcore_no_ldac, args.soundcore_restart, args.soundcore_refuse)
     earfun = None
     if args.earfun:
         earfun = EarfunEarbuds(device, args.earfun, args.earfun_silent, args.earfun_no_ldac, args.earfun_restart,
@@ -2429,6 +2494,8 @@ if __name__ == '__main__':
                         help='sound quality first is taken, and LDAC is never listed')
     parser.add_argument('--huawei-channel', type=int,
                         help='serve the control channel on this RFCOMM channel, not listed in SDP')
+    parser.add_argument('--huawei-control', action='store_true',
+                        help='also answer the batteries, noise control, the equalizer and dual connection')
     parser.add_argument('--echo', action='store_true',
                         help=f'serve an echo service on RFCOMM ({EchoService.UUID})')
     parser.add_argument('--oppo', choices=['off', 'on'],
@@ -2440,6 +2507,8 @@ if __name__ == '__main__':
     parser.add_argument('--oppo-spatial', action='store_true', help='report spatial audio on')
     parser.add_argument('--oppo-codec-write', action='store_true', help='advertise the codec write')
     parser.add_argument('--oppo-no-write', action='store_true', help='advertise no feature write')
+    parser.add_argument('--oppo-control', action='store_true',
+                        help='advertise and answer the battery, noise control and equalizer reads')
     parser.add_argument('--vivo', choices=['off', 'on'],
                         help='serve the control channel of vivo TWS earbuds, game mode as given')
     parser.add_argument('--vivo-drop', action='store_true', help='end the link at a game mode write')
@@ -2468,9 +2537,11 @@ if __name__ == '__main__':
                         help='with --nothing, drop the link after a write and answer no page for 8 s')
     parser.add_argument('--soundcore', choices=['off', 'on'],
                         help='serve the control channel of Soundcore earbuds, LDAC setting as given')
-    parser.add_argument('--soundcore-model', choices=['b3947', 'b3035', 'b3999'], default='b3947',
+    parser.add_argument('--soundcore-model', choices=['b3947', 'b3035', 'b3959', 'b3999'], default='b3947',
                         help="the model's digits in the service UUID: how the setting is reported")
     parser.add_argument('--soundcore-silent', action='store_true', help='with --soundcore, answer nothing')
+    parser.add_argument('--soundcore-refuse', action='store_true',
+                        help="with --soundcore, refuse the LDAC setting's own read")
     parser.add_argument('--soundcore-no-ldac', action='store_true', help='with --soundcore, never list LDAC')
     parser.add_argument('--soundcore-restart', action='store_true',
                         help='with --soundcore, drop the link after a write and answer no page for 8 s')

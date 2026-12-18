@@ -11,7 +11,8 @@ BlueCaster 直接驅動藍牙介面卡（WinUSB）。因此 BlueCaster 必須完
 
 | 廠商 | 已支援 | 尚未在實際硬體上測試 | 尚無載入程式 |
 |:--|:--|:--|:--|
-| Realtek、Intel、Broadcom、CSR | 全部 | | |
+| Intel、Broadcom、CSR | 全部 | | |
+| Realtek | 其他全部 | | RTL8922D |
 | MediaTek | MT7925、MT7921 | MT7927、MT7922、MT7902、MT7663 | 其他（較舊的）MediaTek 晶片 |
 | Qualcomm | | QCA61x4、QCA9377、WCN6855、WCN785x、AR30xx | QCA6290 |
 

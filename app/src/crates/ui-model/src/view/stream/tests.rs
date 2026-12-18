@@ -383,6 +383,7 @@ fn snapshot() -> Snapshot {
         outputs_channel: String::new(),
         pc_link: None,
         gaia: None,
+        rate_test: None,
         service_mode: false,
         hotkeys_failed: Vec::new(),
     }

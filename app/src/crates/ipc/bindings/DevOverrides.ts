@@ -50,6 +50,10 @@ controller_media_max: number,
  */
 silence_behind: boolean, 
 /**
+ * Seconds of continuous silence before suspending A2DP (0 = off)
+ */
+idle_suspend_secs: number, 
+/**
  * LHDC V5's encoder bit rate (kbps, 64..=1000, any rate); 0 = the
  * quality's. ABR is off while it is set
  */
@@ -61,4 +65,9 @@ opus_bitrate_kbps: number,
 /**
  * Opus 05's, as Opus'
  */
-opus05_bitrate_kbps: number, };
+opus05_bitrate_kbps: number, 
+/**
+ * The controller sends A2DP audio late instead of dropping it.
+ * Applies the next time the headphones connect
+ */
+media_flush_off: boolean, };

@@ -73,6 +73,11 @@ const SMP_NEEDS_MORE_THAN_JUST_WORKS: [u8; 3] = [0x01, 0x03, 0x05];
 /// SMP Pairing Failed reason Pairing Not Supported: a device that keeps a
 /// pairing of its own turns ours down with it (HomeBuddy speakers)
 const SMP_PAIRING_NOT_SUPPORTED: u8 = 0x05;
+/// SMP Pairing Failed reasons asked again in vain: Pairing
+/// Not Supported (earbuds out of pairing mode: Xiaomi Buds 5 kept the link
+/// and left the second request unanswered until the connect timed out, 20 s
+/// each time beside a broadcast), Repeated Attempts
+const SMP_NOT_ASKED_AGAIN: [u8; 2] = [0x05, 0x09];
 /// The connection interval range of a connection attempt that asks for
 /// none (BTstack's: 10 to 30 ms, 1.25 ms units)
 const CONNECT_INTERVAL_MIN: u16 = 0x0008;
@@ -619,6 +624,23 @@ impl<'a> LeCtx<'a> {
     /// The running stream, None when idle
     pub fn stream_status(&self) -> Option<LeStreamStatus> {
         self.core.status.clone()
+    }
+
+    /// The device on `con` when it is a receiver of the broadcast whose
+    /// media commands are ignored ([`crate::receiver_silenced`]): its
+    /// address, or the identity its address resolves to
+    pub(crate) fn silenced_peer(&self, con: u16) -> Option<[u8; 6]> {
+        let d = self.device_by_handle(con)?;
+        let addr = d.addr.addr;
+        let identity = self.resolved_identity(&addr).map(|a| a.addr);
+        [Some(addr), identity].into_iter().flatten().find(super::broadcast::receiver_silenced)
+    }
+
+    /// The device on `con`: the identity its address resolves to, else
+    /// its address
+    pub(crate) fn peer_identity(&self, con: u16) -> Option<[u8; 6]> {
+        let addr = self.device_by_handle(con)?.addr.addr;
+        Some(self.resolved_identity(&addr).map_or(addr, |a| a.addr))
     }
 
     /// The "media keys" setting (MCP refuses commands while it is off, as
@@ -2343,7 +2365,7 @@ impl<'a> LeCtx<'a> {
                         self.core.hid_blocked.push(a);
                         end_adding(self);
                         self.fail_connect(id, format!("pairing refused (reason 0x{:02x})", c.reason));
-                    } else if d.pair_attempts < 2 {
+                    } else if d.pair_attempts < 2 && !SMP_NOT_ASKED_AGAIN.contains(&c.reason) {
                         tracing::warn!(
                             "LE Audio: {addr}: pairing failed (0x{:02x}, reason 0x{:02x}), trying again",
                             c.status,
@@ -3581,6 +3603,20 @@ mod tests {
         take_report(&mut r, &report(0x0000, true));
         assert_eq!(advert_kind(&r), "extended 0x0000 (not connectable), PHY 1M / none");
         assert_eq!(advert_kind(&at([0; 6])), "unknown (scan response only)");
+    }
+
+    #[test]
+    fn only_a_targeted_or_directed_advert_asks_to_connect() {
+        let adv =
+            |extended, event_type| Some(super::super::LeAdvertType { extended, event_type, ..Default::default() });
+        let general = LeScanResult { connectable: true, advert: adv(false, 0), ..LeScanResult::default() };
+        assert!(!general.asks_to_connect());
+        assert!(LeScanResult { targeted: true, ..general.clone() }.asks_to_connect());
+        assert!(LeScanResult { advert: adv(false, 1), ..general.clone() }.asks_to_connect());
+        assert!(LeScanResult { advert: adv(true, 0x0005), ..general.clone() }.asks_to_connect());
+        assert!(!LeScanResult { advert: adv(true, 0x0001), ..general.clone() }.asks_to_connect());
+        // Not connectable: nothing to connect to
+        assert!(!LeScanResult { connectable: false, targeted: true, ..general }.asks_to_connect());
     }
 
     #[test]

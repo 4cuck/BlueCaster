@@ -16,6 +16,7 @@
 //! Panics and crashes in native code leave crash reports in `logs\crash\`
 //! (win_sys::crash).
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use tracing_appender::non_blocking::WorkerGuard;
@@ -34,6 +35,8 @@ pub mod paths;
 /// setting's maximum), so a longer retention set while this process runs
 /// is not cut short by it
 const KEEP_DAYS: usize = 365;
+/// Panics caught in UI Automation requests that get a log line, per run
+const CAUGHT_PANICS_LOGGED: u32 = 10;
 
 /// Local wall-clock timestamps, "2026-10-21 23:11:18.502" (as the core's)
 #[derive(Clone, Copy)]
@@ -118,6 +121,21 @@ pub fn init() -> Option<WorkerGuard> {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let reason = format!("panic in thread {}: {info}", std::thread::current().name().unwrap_or("unnamed"));
+        // A panic while a screen reader, an input method or another program
+        // reads the window through UI Automation: that request fails and the
+        // window keeps running, so a log line and no crash report (#954)
+        if accesskit_windows::is_catching_panic() {
+            // The same program usually repeats the request: the first few only
+            static LOGGED: AtomicU32 = AtomicU32::new(0);
+            match LOGGED.fetch_add(1, Ordering::Relaxed) {
+                n if n < CAUGHT_PANICS_LOGGED => {
+                    tracing::error!("{reason} (in a UI Automation request, which failed; the window keeps running)")
+                }
+                CAUGHT_PANICS_LOGGED => tracing::error!("more panics in UI Automation requests: not logged"),
+                _ => {}
+            }
+            return;
+        }
         tracing::error!("{reason}");
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
         if let Some(p) = win_sys::crash::write(&reason, &backtrace) {

@@ -191,7 +191,9 @@ impl Flyout {
         // the title's place, no battery, codec or microphone. While it runs
         // or starts only: one that ended in an error keeps its name until
         // the next stream, and Connect is for the device again
-        let broadcast = s.broadcast.as_ref().filter(|_| stream_active(s.state));
+        // Or the last one, to start again (nothing ran after it)
+        let again = crate::ui::stream::idle_broadcast(snap);
+        let broadcast = s.broadcast.as_ref().filter(|_| stream_active(s.state)).or(again.as_ref());
         let parts = if broadcast.is_some() { FlyoutParts { battery: false, ..parts } } else { parts };
         let entry = entry.filter(|_| broadcast.is_none());
 
@@ -478,7 +480,22 @@ impl Render for Flyout {
                 // A broadcast's receivers: what each does, its channels, Reconnect
                 if !self.receivers.is_empty() && broadcasting(self.core.read(cx)) {
                     let rows = self.receivers.iter().map(|r| crate::ui::receivers::RxRow::live(r, None)).collect();
-                    self.rx_list.update(cx, |l, cx| l.set(rows, true, cx));
+                    let (allowed, apart) = self
+                        .core
+                        .read(cx)
+                        .snap()
+                        .map(|s| {
+                            (
+                                s.settings.dev_debug.auracast_control_receivers.clone(),
+                                s.settings.dev_debug.auracast_set_volume_apart,
+                            )
+                        })
+                        .unwrap_or_default();
+                    self.rx_list.update(cx, |l, cx| {
+                        l.set_apart(apart, cx);
+                        l.set(rows, true, cx);
+                        l.set_allowed(&allowed, cx);
+                    });
                     body.push(self.rx_list.clone().into_any_element());
                 }
             } else {

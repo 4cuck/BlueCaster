@@ -271,6 +271,7 @@ impl Store {
             Event::OutputsChannel(v) => snap.outputs_channel = v,
             Event::PcLink(v) => snap.pc_link = v,
             Event::Gaia(v) => snap.gaia = v,
+            Event::RateTest(v) => snap.rate_test = v,
             Event::HotkeysFailed(v) => snap.hotkeys_failed = v,
             _ => return false,
         }
