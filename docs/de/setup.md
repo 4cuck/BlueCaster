@@ -219,7 +219,7 @@ Bei anderen Herstellern zeigt ein Etikett, woher die Firmware kommt:
 | **Aus dem WLAN-Treiber** | Marvell | WLAN eingeschaltet lassen |
 | **Aus dem Firmware-Ordner** | Intel | Siehe [Details zu Intel](#intel-details) |
 | **Optional** | Broadcom | Siehe [Details zu Broadcom](#broadcom-details) |
-| **Nicht nötig** | CSR, Barrot, Actions | |
+| **Nicht nötig** | CSR, Barrot, Actions, Realtek RTL8761C | |
 
 Nach dem Laden steht auf dem Etikett **Geladen** oder **Nicht geladen**.
 
@@ -247,8 +247,11 @@ USB-Bluetooth-Adapter ab Bluetooth 5.0 eignen sich am besten für hohe Bitraten 
 |:---------|:-----------------|:---------|:---------|
 | Realtek | TP-Link UB500, RTL8761BU | Aus dem Treiber von Realtek, oder [herunterladen](#firmware) | Am besten getestet |
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | Aus dem Windows-Treiber von Realtek, oder die im Protokoll genannte Datei | Noch nicht auf der Hardware getestet |
+| Realtek | RTL8761C-Dongles (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | Keine nötig | Funktioniert sofort |
+| Realtek | RTL8922D | – | Nicht unterstützt ([beim Hinzufügen helfen](chip-support)) |
 | CSR | CSR8510-Dongles | Keine nötig | Funktioniert sofort |
 | Barrot | Dongles mit Bluetooth 5.3 / 5.4 / 6.0 (`33FA:0001`, `33FA:0010`, `33FA:0012`) | Keine nötig | Bisher zwei Nutzerberichte |
+| Barrot | Dongles mit Bluetooth 6.0 (`33FA:0013`, `33FA:0014`) | Keine nötig | Noch nicht auf der Hardware getestet |
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | Aus dem WLAN-Treiber: WLAN eingeschaltet lassen | Noch nicht auf der Hardware getestet |
 | Actions | ATS2851-Dongles (`10D7:B012`) | Keine nötig | Noch nicht auf der Hardware getestet |
 | Broadcom | ASUS BT400 (BCM20702), andere BCM20702 / BCM20703 / BCM43142 | Optionaler Patch ([Details](#broadcom-details)) | Funktioniert ohne den Patch |
@@ -257,7 +260,7 @@ USB-Bluetooth-Adapter ab Bluetooth 5.0 eignen sich am besten für hohe Bitraten 
 | MediaTek | MT7663 | Patch-Datei aus dem Treiber von MediaTek, oder die im Protokoll genannte Datei | Noch nicht auf der Hardware getestet |
 | Qualcomm | QCA61x4, QCA9377, WCN6855 (FastConnect 6900), WCN785x (FastConnect 7800) | Aus dem Treiber von Qualcomm, oder aus linux-firmware `qca/` | Noch nicht auf der Hardware getestet |
 | Qualcomm Atheros | AR3012 und andere AR30xx (ältere Laptops) | Aus dem Treiber von Qualcomm Atheros, oder die im Protokoll genannten Dateien | Noch nicht auf der Hardware getestet |
-| MediaTek, Qualcomm | MT7630, MT7650, QCA6290 | – | Nicht unterstützt ([beim Hinzufügen helfen](chip-support)) |
+| MediaTek, Qualcomm | MT7935, MT7630, MT7650, QCA6290 | – | Nicht unterstützt ([beim Hinzufügen helfen](chip-support)) |
 
 Dateien aus linux-firmware oder aus dem Protokoll gehören in den Firmware-Ordner.
 

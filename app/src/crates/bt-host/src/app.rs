@@ -920,13 +920,8 @@ impl HostApp {
         // Complete events
         stack.l2cap_init();
         // Before any link opens: the flush timeout is written when one does
-        let flush_ms = crate::stats::media_flush_ms();
-        stack.enable_media_flush(flush_ms);
-        if flush_ms > 0 {
-            tracing::info!("A2DP media: the controller drops audio it could not deliver within {flush_ms} ms");
-        } else {
-            tracing::info!("A2DP media: controller flush off (BLUECASTER_MEDIA_FLUSH_MS=0)");
-        }
+        self.flushes_seen = 0;
+        self.apply_media_flush(stack, crate::stats::configured_media_flush_ms());
         stack.sdp_init();
         stack.add_hci_event_handler();
         stack.a2dp_source_init();
@@ -1062,6 +1057,7 @@ impl HostApp {
         // Some headphones (Sony ULT WEAR) ignore L2CAP on a link that is not
         // authenticated yet and drop it after 10 s (issue #602).
         stack.secure_next_sdp(Some(&addr));
+        self.update_media_flush(stack);
         match stack.a2dp_establish_stream(&addr) {
             Ok(cid) => {
                 tracing::debug!("establish: a2dp cid 0x{cid:04X}");
@@ -1843,6 +1839,8 @@ impl HostApp {
                 // BTstack accepts it; the link that comes up is the device's own
                 let Some(addr) = addr_at(p, 2) else { return };
                 tracing::debug!("HCI connection request from {}", addr_str(&addr));
+                // Before Connection Complete, where the flush timeout is set
+                self.update_media_flush(stack);
                 self.shared.update(|s| {
                     if !s.acl_requests.contains(&addr) {
                         s.acl_requests.push(addr);
@@ -2057,6 +2055,7 @@ impl HostApp {
                     tracing::warn!("connection lost");
                     let _ = self.events.send(HostEvent::ConnectionLost);
                 }
+                self.update_media_flush(stack);
             }
             HCI_EVENT_A2DP_META if !self.outputs.owns(le16(p, 3).unwrap_or(0)) => self.handle_a2dp(stack, p),
             HCI_EVENT_AVRCP_META => self.handle_avrcp(stack, p),
@@ -3049,6 +3048,33 @@ impl HostApp {
         tracing::info!("AVRCP playback status {} -> {} ({why})", name(self.playback_status), name(status));
         self.playback_status = status;
         stack.avrcp_target_set_playback_status(self.avrcp_cid, status);
+    }
+
+    /// Sets the controller's flush timeout for the ACL links opened from now
+    /// on (0 = off)
+    fn apply_media_flush(&mut self, stack: &Stack, flush_ms: u16) {
+        stack.enable_media_flush(flush_ms);
+        crate::stats::set_media_flush_applied(flush_ms);
+        if flush_ms > 0 {
+            tracing::info!("A2DP media: the controller drops audio it could not deliver within {flush_ms} ms");
+        } else if codec::dev::overrides().media_flush_off {
+            tracing::info!("A2DP media: controller flush off (developer mode)");
+        } else {
+            tracing::info!("A2DP media: controller flush off (BLUECASTER_MEDIA_FLUSH_MS=0)");
+        }
+    }
+
+    /// The next ACL link gets the flush timeout developer mode set
+    /// meanwhile. Only while no link is open: a link set up with the flush
+    /// timeout must keep media flush's handling of a flush.
+    fn update_media_flush(&mut self, stack: &Stack) {
+        let flush_ms = crate::stats::configured_media_flush_ms();
+        if flush_ms != crate::stats::media_flush_ms() && self.shared.lock().acl_links.is_empty() {
+            // The controller's count starts again at 0
+            self.count_flushes(stack);
+            self.flushes_seen = 0;
+            self.apply_media_flush(stack, flush_ms);
+        }
     }
 
     /// Adds the media packets the controller dropped since the last call to

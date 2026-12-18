@@ -219,7 +219,7 @@ Pour les autres fabricants, une étiquette indique d'où vient le firmware :
 | **Du pilote Wi-Fi** | Marvell | Laissez le Wi-Fi activé |
 | **Du dossier du firmware** | Intel | Voir [Détails Intel](#intel-details) |
 | **Facultatif** | Broadcom | Voir [Détails Broadcom](#broadcom-details) |
-| **Inutile** | CSR, Barrot, Actions | |
+| **Inutile** | CSR, Barrot, Actions, Realtek RTL8761C | |
 
 Après le chargement, l'étiquette indique **Chargé** ou **Non chargé**.
 
@@ -247,8 +247,11 @@ Les adaptateurs Bluetooth USB 5.0+ donnent les meilleurs résultats avec les dé
 |:--------|:-----------------|:---------|:------|
 | Realtek | TP-Link UB500, RTL8761BU | Celui du pilote de Realtek, ou [téléchargez-le](#firmware) | Le mieux testé |
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | Celui du pilote Windows de Realtek, ou le fichier indiqué dans le journal | Pas encore testé sur le matériel |
+| Realtek | Dongles RTL8761C (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | Aucun | Fonctionne d'emblée |
+| Realtek | RTL8922D | – | Non pris en charge ([aider à en ajouter](chip-support)) |
 | CSR | Dongles CSR8510 | Aucun | Fonctionne d'emblée |
 | Barrot | Dongles Bluetooth 5.3 / 5.4 / 6.0 (`33FA:0001`, `33FA:0010`, `33FA:0012`) | Aucun | Deux retours d'utilisateurs pour l'instant |
+| Barrot | Dongles Bluetooth 6.0 (`33FA:0013`, `33FA:0014`) | Aucun | Pas encore testé sur le matériel |
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | Celui du pilote Wi-Fi : laissez le Wi-Fi activé | Pas encore testé sur le matériel |
 | Actions | Dongles ATS2851 (`10D7:B012`) | Aucun | Pas encore testé sur le matériel |
 | Broadcom | ASUS BT400 (BCM20702), autres BCM20702 / BCM20703 / BCM43142 | Correctif facultatif ([détails](#broadcom-details)) | Fonctionne sans le correctif |
@@ -257,7 +260,7 @@ Les adaptateurs Bluetooth USB 5.0+ donnent les meilleurs résultats avec les dé
 | MediaTek | MT7663 | Fichier de correctif du pilote de MediaTek, ou le fichier indiqué dans le journal | Pas encore testé sur le matériel |
 | Qualcomm | QCA61x4, QCA9377, WCN6855 (FastConnect 6900), WCN785x (FastConnect 7800) | Celui du pilote de Qualcomm, ou `qca/` dans linux-firmware | Pas encore testé sur le matériel |
 | Qualcomm Atheros | AR3012 et autres AR30xx (anciens portables) | Celui du pilote de Qualcomm Atheros, ou les fichiers indiqués dans le journal | Pas encore testé sur le matériel |
-| MediaTek, Qualcomm | MT7630, MT7650, QCA6290 | – | Non pris en charge ([aider à en ajouter](chip-support)) |
+| MediaTek, Qualcomm | MT7935, MT7630, MT7650, QCA6290 | – | Non pris en charge ([aider à en ajouter](chip-support)) |
 
 Les fichiers issus de linux-firmware ou indiqués dans le journal vont dans le dossier du firmware.
 

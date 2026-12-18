@@ -523,6 +523,7 @@ pub(crate) fn run_with(args: &[String], running: Option<Running>) -> i32 {
             .expect("spawning the service event thread");
     }
     state.watch_idle_listen();
+    state.watch_le_returning();
     // Service mode: when the user's agent connects (below)
     if !service_mode {
         state.resume_last_session();

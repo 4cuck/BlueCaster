@@ -105,7 +105,7 @@ On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own pro
 - Technics, Edifier, Audio-Technica, UGREEN and Cambridge Audio: when you choose LDAC, BlueCaster turns on the headphones' LDAC setting. Only some Audio-Technica models support this. This hasn't been tried with real headphones yet, so it works only in developer mode.
 - FiiO receivers (BTR series): when you choose LDAC, aptX, aptX HD or AAC and the receiver doesn't offer it, BlueCaster adds that codec to the receiver's codec list. This is needed because FiiO Control turns off every codec that isn't ticked in the app. BlueCaster never turns a codec off. If the codec still doesn't appear, BlueCaster restores the earlier codec list. BlueCaster changes only the models it knows. This hasn't been tried with real receivers yet, so it works only in developer mode.
 - SoundPEATS, QCY and Moondrop: when you choose LDAC, BlueCaster turns on the earbuds' LDAC setting. BlueCaster can't recognize these earbuds by their maker, so **Auto** never changes them. Choose **Always** for the maker instead. BlueCaster then changes only earbuds that respond the way that maker's earbuds do. SoundPEATS earbuds are left alone while multipoint is on. For QCY, turn on LE Audio or hearing aids, because BlueCaster finds QCY earbuds over Bluetooth LE. This hasn't been tried with real earbuds yet, so it works only in developer mode.
-- SoundPEATS, EarFun, UGREEN, 1MORE and Moondrop: with **Auto**, BlueCaster can recognize these earbuds for noise control by how they respond. If noise control doesn't appear, choose **Always** for the maker, then reconnect the earbuds.
+- SoundPEATS, EarFun, UGREEN, 1MORE, Moondrop, Technics, Shokz, Baseus and Haylou: with **Auto**, BlueCaster can recognize these earbuds for noise control by how they respond. If noise control doesn't appear, choose **Always** for the maker, then reconnect the earbuds.
 - If you choose **Always** for several makers, BlueCaster tries each maker in turn for noise control, starting with the maker that the earbuds report.
 - Changes take effect when the next stream starts. While any setting is changed, a banner says so, and **Turn all off** resets them.
 - These settings are not used while developer mode is off.
@@ -143,6 +143,10 @@ Plays the stream on more headphones at the same time (see [More Headphones](#mor
 ### PC audio link {#developer-pc-link}
 
 Plays other PCs' audio on this PC's headphones over your home network. The PCs pair once with a code (see [PC Audio Link](#pc-audio-link)).
+
+### Bit rate test {#developer-rate-test}
+
+Tries the stream at several bit rates and counts the dropped packets at each (see [Bit Rate Test](#rate-test)).
 
 ### TWS {#developer-tws}
 
@@ -590,6 +594,29 @@ All PCs use port 51210 unless you change **Port**. Use the same port on every PC
 - The sending PC shows whether the microphone audio is arriving. The receiving PC marks each PC that uses the microphone.
 - With the headphones' microphone set to **Auto** on the receiving PC's **Audio Devices**, the headphones switch to call quality while a sending PC uses the microphone. Music sounds worse until the sending PC stops using the microphone.
 - The receiving PC's microphone adjustments (gain, noise suppression) don't apply to the audio sent to other PCs.
+
+## Bit Rate Test {#rate-test}
+
+Finds the highest bit rate that your adapter and headphones carry without drops. Start streaming first. Then open **Tools > Choose tools**, turn on **Bit rate test**, and choose **Start** in **Tools > Bit rate test**.
+
+- **Steps**: the bit rates to try, in kbps. Leave the field empty to use the suggested steps. For frame-based codecs, they sit on both sides of each point where the number of frames per packet changes for the stream's packet size.
+- **Time per step**: how long each step plays. The first 5 seconds after each change count as **Startup**, apart from the steady playback after them.
+- **Long run of the best two**: the two steps with the fewest drops play again for this long.
+
+What each codec steps:
+
+| Codec | Steps |
+|---|---|
+| LHDC V5, AAC, Opus, Opus 05 | The encoder's bit rate, as the bit rate field in a codec's developer settings sets it |
+| LDAC | Its quality modes: 330, 660 and 990 kbps |
+| SBC, SBC XQ | The bitpool, within the range the headphones accepted |
+| aptX, aptX HD, aptX LL, aptX Adaptive, FastStream, SSC | Nothing: their bit rate can't be set |
+
+Each step changes only the encoder. The connection stays up and the sound continues, with a short gap at each change. Adaptive bit rate is off during the test. When the test ends, stops, or the stream ends, the stream's own settings come back. The test saves nothing.
+
+The drops are BlueCaster's own counters: packets dropped from the send queue, packets the adapter dropped undelivered, and send errors. They don't measure what reached your ears. **Copy results** copies the table as text for an issue report; the log has the same table.
+
+From the command line, `--rate-test <step>[:<long>[:<steps>]]` runs the test 2 seconds into the stream, for example `--rate-test 20:180:400,530,540`.
 
 ## Services and Pairing Keys {#shared-pairing}
 

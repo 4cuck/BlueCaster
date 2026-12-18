@@ -15,10 +15,14 @@
 //! of the newest (block 31, function 3: preset 0, Quiet, as noise
 //! cancellation and preset 1, Aware, as transparency; other presets and
 //! custom modes are shown as no mode). After the version read the
-//! headphones of the oldest generation need first, all three are read; the
-//! newest generation that answers is the one used, whatever the model. A
-//! read answered with an error is a generation the headphones lack; none
-//! answered: no noise control is offered. A mode whose write is refused
+//! headphones of the oldest generation need first, all three are read, with
+//! the audio modes' capabilities (block 31, function 2: how many modes of
+//! Bose's own the headphones have) and the product id. The newest
+//! generation that answers is the one used, whatever the model; the audio
+//! modes only while the capabilities, when they answer, list both Quiet and
+//! Aware. The product id is logged as the model's name. A read answered
+//! with an error is a generation the headphones lack; none answered: no
+//! noise control is offered. A mode whose write is refused
 //! twice is no longer offered. When nothing answers the reads in Bose's
 //! form, they are sent again after growing pauses (about 40 seconds in
 //! all); then the channel is given up. An audio mode's result is taken
@@ -33,9 +37,10 @@
 //!
 //! Multipoint (block 1, function 10) is read after the modes: offered only
 //! when the headphones answer that they have it, and shown once they report
-//! the new value, read back once like a mode. A refused write stops the
-//! offer. Turning multipoint off drops the second device connected, which
-//! may be this PC.
+//! the new value, read back once like a mode. It is turned off only where
+//! the headphones say that it may be. A refused write stops the offer.
+//! Turning multipoint off drops the second device connected, which may be
+//! this PC.
 //!
 //! The equalizer (block 1, function 7) is read last: custom bands only
 //! (bass, mid, treble; their frequencies are not known), each with the
@@ -87,6 +92,7 @@ const RESULT: u8 = 6;
 /// (block, function)
 type Function = (u8, u8);
 const VERSION: Function = (0, 1);
+const PRODUCT: Function = (0, 3);
 const CNC: Function = (1, 5);
 const ANR: Function = (1, 6);
 const MULTIPOINT: Function = (1, 10);
@@ -94,6 +100,8 @@ const EQ: Function = (1, 7);
 const BATTERY: Function = (2, 2);
 const NOTIFICATIONS: Function = (9, 2);
 const AUDIO_MODE: Function = (31, 3);
+/// The audio modes' capabilities: Bose's own modes, the user's, flags
+const AUDIO_CAPS: Function = (31, 2);
 
 /// Notifications of blocks 0, 1, 2, 5, 9 and 31 (bit n: block n)
 const NOTIFY_BLOCKS: u32 = 1 << 0 | 1 << 1 | 1 << 2 | 1 << 5 | 1 << 9 | 1 << 31;
@@ -109,6 +117,43 @@ const CNC_ON: u8 = 0x01;
 /// Multipoint status bits: on, and the headphones have the setting
 const MP_ON: u8 = 0x01;
 const MP_HAS: u8 = 0x02;
+/// Multipoint status bit: it may be turned off
+const MP_OFF_ALLOWED: u8 = 0x04;
+
+/// Bose's product ids and their models' names, for the log
+const MODELS: [(u16, &str); 12] = [
+    (0x400C, "QuietComfort 35"),
+    (0x4020, "QuietComfort 35 II"),
+    (0x4024, "Noise Cancelling Headphones 700"),
+    (0x4039, "QuietComfort 45"),
+    (0x402F, "QuietComfort Earbuds"),
+    (0x4064, "QuietComfort Earbuds II"),
+    (0x4072, "QuietComfort Ultra Earbuds"),
+    (0x4062, "QuietComfort Ultra Earbuds (2nd Gen)"),
+    (0x4066, "QuietComfort Ultra Headphones"),
+    (0x4082, "QuietComfort Ultra Headphones (2nd Gen)"),
+    (0x4075, "QuietComfort Headphones"),
+    (0x4068, "Ultra Open Earbuds"),
+];
+
+/// The model's name of a product id; None: not one known
+fn model(product: u16) -> Option<&'static str> {
+    MODELS.iter().find(|m| m.0 == product).map(|m| m.1)
+}
+
+/// The product id in its status: the id, then a variant
+fn product_id(payload: &[u8]) -> Option<u16> {
+    match *payload {
+        [hi, lo, _] => Some(u16::from_be_bytes([hi, lo])),
+        _ => None,
+    }
+}
+
+/// The audio modes' capabilities: (Bose's own modes, flags); None: a
+/// payload too short
+fn audio_caps(payload: &[u8]) -> Option<(u8, u8)> {
+    (payload.len() >= 6).then(|| (payload[0], payload[5]))
+}
 
 /// How long the version read is waited for before the rest is sent anyway
 const HELLO_WAIT: Duration = Duration::from_secs(1);
@@ -121,7 +166,7 @@ const CONFIRM_WAIT: Duration = Duration::from_secs(2);
 /// (about 40 seconds in all). Then the place is given up.
 const SETTLE_AGAIN: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(12)];
 /// The reads sent: a frame of one of them is an answer in Bose's form
-const READS: [Function; 7] = [VERSION, BATTERY, AUDIO_MODE, CNC, ANR, MULTIPOINT, EQ];
+const READS: [Function; 9] = [VERSION, PRODUCT, BATTERY, AUDIO_CAPS, AUDIO_MODE, CNC, ANR, MULTIPOINT, EQ];
 /// Bytes kept while no frame is whole (more: not this protocol)
 const MAX_BUFFER: usize = 1024;
 
@@ -364,6 +409,8 @@ struct Bmap {
     modes: Read,
     steps: Read,
     level: Read,
+    /// The audio modes' capabilities
+    caps: Read,
     generation: Option<Generation>,
     asked: Option<Asked>,
     /// Modes refused twice: no longer offered
@@ -382,6 +429,8 @@ struct Bmap {
     mp_asked: Option<Asked<bool>>,
     /// The headphones refused a multipoint write: no longer offered
     mp_refused: bool,
+    /// Multipoint may be turned off, as its status says
+    mp_off_allowed: bool,
     /// The equalizer's band ids, in the order of `status.eq`'s bands
     eq_ids: Vec<u8>,
     /// An equalizer write waiting for its confirmation: the gains asked for
@@ -403,6 +452,7 @@ impl Bmap {
             modes: Read::Waiting,
             steps: Read::Waiting,
             level: Read::Waiting,
+            caps: Read::Waiting,
             generation: None,
             asked: None,
             refused: Vec::new(),
@@ -413,6 +463,7 @@ impl Bmap {
             wrong_place: false,
             mp_asked: None,
             mp_refused: false,
+            mp_off_allowed: false,
             eq_ids: Vec::new(),
             eq_asked: None,
             eq_refused: false,
@@ -439,7 +490,7 @@ impl Bmap {
 
     /// The reads of the probe (sent again while nothing answers)
     fn reads(&mut self, out: &mut Out) {
-        for f in [BATTERY, AUDIO_MODE, CNC, ANR, MULTIPOINT, EQ] {
+        for f in [PRODUCT, BATTERY, AUDIO_CAPS, AUDIO_MODE, CNC, ANR, MULTIPOINT, EQ] {
             self.send(out, frame(f, GET, &[]));
         }
         self.stage = Stage::Probe(Instant::now() + PROBE_WAIT);
@@ -462,10 +513,19 @@ impl Bmap {
         }
     }
 
-    /// Chooses the generation: the newest that answered
+    /// Chooses the generation: the newest that answered; the audio modes
+    /// only while their capabilities, when they answer, list Quiet and Aware
     fn decide(&mut self) {
         self.stage = Stage::Ready;
-        self.generation = if matches!(self.modes, Read::Status(_)) {
+        let caps = match &self.caps {
+            Read::Status(p) => audio_caps(p),
+            _ => None,
+        };
+        if let Some((modes, flags)) = caps {
+            tracing::info!("Bose: {modes} audio modes of Bose's own, flags {flags:#04X}");
+        }
+        let modes_listed = caps.is_none_or(|(modes, _)| modes > AWARE);
+        self.generation = if modes_listed && matches!(self.modes, Read::Status(_)) {
             Some(Generation::Modes)
         } else if let Read::Status(p) = &self.steps
             && let Some(max) = steps_max(p)
@@ -546,6 +606,7 @@ impl Bmap {
         match f.operator {
             STATUS => {
                 self.status.multipoint = multipoint(&f.payload).filter(|_| !self.mp_refused);
+                self.mp_off_allowed = f.payload.first().is_some_and(|b| b & MP_OFF_ALLOWED != 0);
                 if self.mp_asked.is_some_and(|a| self.status.multipoint == Some(a.mode)) {
                     self.mp_asked = None;
                 }
@@ -603,7 +664,26 @@ impl Bmap {
             self.on_eq(&f);
             return;
         }
+        if f.function == AUDIO_CAPS {
+            match f.operator {
+                STATUS if audio_caps(&f.payload).is_some() => self.caps = Read::Status(f.payload),
+                STATUS | ERROR if self.caps == Read::Waiting => self.caps = Read::Lacks,
+                _ => {}
+            }
+            // Come after the generation was chosen: chosen again
+            if self.stage == Stage::Ready && matches!(self.caps, Read::Status(_)) {
+                self.decide();
+            }
+            return;
+        }
         match f.operator {
+            STATUS if f.function == PRODUCT => match product_id(&f.payload) {
+                Some(id) => match model(id) {
+                    Some(name) => tracing::info!("Bose: {name} ({id:#06X})"),
+                    None => tracing::info!("Bose: product id {id:#06X}, a model not known"),
+                },
+                None => tracing::info!("Bose: a product id of {} bytes", f.payload.len()),
+            },
             STATUS if f.function == BATTERY => self.on_battery(&f.payload),
             // A status: the value in force
             STATUS => {
@@ -726,6 +806,10 @@ impl Protocol for Bmap {
 
     fn set_multipoint(&mut self, on: bool, out: &mut Out) {
         if self.status.multipoint.is_none() || self.mp_refused {
+            return;
+        }
+        if !on && !self.mp_off_allowed {
+            tracing::info!("Bose: multipoint may not be turned off on these headphones");
             return;
         }
         self.send(out, frame(MULTIPOINT, SETGET, &[u8::from(on)]));
@@ -888,7 +972,9 @@ mod tests {
             b.sent[1..],
             [
                 hex("09 02 02 05 01 80 00 02 27"),
+                hex("00 03 01 00"),
                 hex("02 02 01 00"),
+                hex("1F 02 01 00"),
                 hex("1F 03 01 00"),
                 hex("01 05 01 00"),
                 hex("01 06 01 00"),
@@ -900,7 +986,7 @@ mod tests {
         let mut b = Bmap::new();
         b.start(&mut out);
         b.timer(Instant::now() + HELLO_WAIT, &mut out);
-        assert_eq!(b.sent.len(), 8);
+        assert_eq!(b.sent.len(), 10);
     }
 
     #[test]
@@ -1030,7 +1116,7 @@ mod tests {
             t += pause;
             b.timer(t, &mut out);
             // Reads only: no second notification write
-            assert_eq!(b.sent.len(), 7);
+            assert_eq!(b.sent.len(), 9);
             assert!(b.sent.iter().all(|f| f[2] == GET));
             t += PROBE_WAIT;
             b.timer(t, &mut out);
@@ -1055,7 +1141,7 @@ mod tests {
         assert!(out.status.noise_modes.is_empty());
         b.set_noise(NoiseMode::NoiseCancellation, &mut out);
         b.set_multipoint(true, &mut out);
-        assert_eq!(b.sent.len(), 8);
+        assert_eq!(b.sent.len(), 10);
         assert_eq!(b.deadline(), None);
         assert_eq!(out.status.multipoint, None);
     }
@@ -1349,5 +1435,181 @@ mod tests {
         let mut out = Out::default();
         watch(&mut b, &mut out, &[(true, "00 01 03 05 31 2E 31 2E 30"), (true, "FF FF FF")]);
         assert_eq!(out.status, BudsStatus::default());
+    }
+
+    #[test]
+    fn the_capabilities_choose_the_audio_modes() {
+        // QuietComfort Ultra Headphones (2nd Gen): 4 modes of Bose's own
+        let (mut b, mut out) = probed();
+        b.received(&hex("1F 02 03 07 04 07 00 00 00 7F 02"), &mut out);
+        b.received(&hex("1F 03 03 01 00 01 05 04 01 04 01 06 04 01 04"), &mut out);
+        assert_eq!(b.generation, Some(Generation::Modes));
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // QuietComfort Headphones: 2 modes of Bose's own
+        let (mut b, mut out) = probed();
+        b.received(&hex("1F 02 03 06 02 02 00 00 00 09 1F 03 03 01 03 01 05 04 01 04 01 06 04 01 04"), &mut out);
+        assert_eq!(b.generation, Some(Generation::Modes));
+        assert_eq!(out.status.noise, None);
+        // Capabilities without Aware: the steps, though the audio mode answers
+        let (mut b, mut out) = probed();
+        b.received(&hex("1F 02 03 06 01 00 00 00 00 01"), &mut out);
+        b.received(&hex("1F 03 03 01 00 01 05 03 03 0B 00 01 01 06 04 01 04"), &mut out);
+        assert_eq!(b.generation, Some(Generation::Steps { max: 10 }));
+        assert_eq!(out.status.noise, Some(NoiseMode::NoiseCancellation));
+        // The same capabilities after the generation was chosen: chosen again
+        let (mut b, mut out) = probed();
+        b.received(&hex("1F 03 03 01 00 01 05 03 03 0B 00 01 01 06 04 01 04"), &mut out);
+        assert_eq!(b.generation, Some(Generation::Modes));
+        b.received(&hex("1F 02 03 06 01 00 00 00 00 01"), &mut out);
+        assert_eq!(b.generation, Some(Generation::Steps { max: 10 }));
+        // Capabilities refused, cut short, or never answered: as before
+        for caps in [Some("1F 02 04 01 04"), Some("1F 02 03 02 04 07"), Some("1F 02 03 00"), None] {
+            let (mut b, mut out) = probed();
+            if let Some(c) = caps {
+                b.received(&hex(c), &mut out);
+            }
+            b.received(&hex("1F 03 03 01 01 01 05 03 03 0B 00 01 01 06 04 01 04"), &mut out);
+            assert_eq!(b.generation, Some(Generation::Modes), "{caps:?}");
+            assert_eq!(out.status.noise, Some(NoiseMode::Transparency), "{caps:?}");
+        }
+        // Capabilities listing the audio modes, which do not answer: the steps
+        let (mut b, mut out) = probed();
+        b.received(
+            &hex("1F 02 03 07 04 07 00 00 00 7F 02 1F 03 04 01 04 01 05 03 03 0B 0A 01 01 06 04 01 04"),
+            &mut out,
+        );
+        assert_eq!(b.generation, Some(Generation::Steps { max: 10 }));
+        assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
+    }
+
+    #[test]
+    fn product_ids() {
+        assert_eq!(frame(PRODUCT, GET, &[]), hex("00 03 01 00"));
+        assert_eq!(product_id(&hex("40 82 01")), Some(0x4082));
+        assert_eq!(model(0x4082), Some("QuietComfort Ultra Headphones (2nd Gen)"));
+        assert_eq!(model(0x4024), Some("Noise Cancelling Headphones 700"));
+        assert_eq!(model(0x4066), Some("QuietComfort Ultra Headphones"));
+        assert_eq!(model(0x4075), Some("QuietComfort Headphones"));
+        assert_eq!(model(0x4020), Some("QuietComfort 35 II"));
+        assert_eq!(model(0x1234), None);
+        assert_eq!(product_id(&hex("40 82")), None);
+        assert_eq!(product_id(&[]), None);
+        // Every id once
+        let mut ids: Vec<u16> = MODELS.iter().map(|m| m.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), MODELS.len());
+        // Its status changes nothing shown, whatever its shape
+        let (mut b, mut out) = probed();
+        b.received(&hex("00 03 03 03 40 82 01 00 03 03 01 40 00 03 04 01 04"), &mut out);
+        assert_eq!(out.status, BudsStatus::default());
+    }
+
+    #[test]
+    fn multipoint_turned_off_only_where_allowed() {
+        let (mut b, mut out) = probed();
+        // On, the setting there, turning it off not allowed
+        b.received(&hex("01 0A 03 01 03"), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        b.sent.clear();
+        b.set_multipoint(false, &mut out);
+        assert!(b.sent.is_empty());
+        assert!(b.mp_asked.is_none());
+        // Off (from elsewhere): may be turned on
+        b.received(&hex("01 0A 03 01 02"), &mut out);
+        b.set_multipoint(true, &mut out);
+        assert_eq!(b.sent, [hex("01 0A 02 01 01")]);
+        // Allowed once a status says so
+        b.received(&hex("01 0A 03 01 07"), &mut out);
+        b.set_multipoint(false, &mut out);
+        assert_eq!(b.sent[1], hex("01 0A 02 01 00"));
+    }
+
+    #[test]
+    fn examples_of_real_headphones() {
+        let (mut b, mut out) = probed();
+        // QuietComfort Ultra Headphones (2nd Gen): battery 90 %, the
+        // equalizer's bass 0, mid -2, treble -6, multipoint on
+        b.received(&hex("02 02 03 04 5A FF FF 00"), &mut out);
+        assert_eq!(out.status.left.map(|l| l.percent), Some(90));
+        assert_eq!(out.status.right.map(|l| l.percent), Some(90));
+        b.received(&hex("01 07 03 0C F6 0A 00 00 F6 0A FE 01 F6 0A FA 02"), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.gains, [0, -20, -60]);
+        assert_eq!(eq.bands[0], EqBand { hz: 0, min: -100, max: 100, step: 10 });
+        b.received(&hex("01 0A 03 01 07"), &mut out);
+        assert_eq!(out.status.multipoint, Some(true));
+        // Earbuds: right 70, left 75, case 100
+        b.received(&hex("02 02 03 0C 46 FF FF 01 4B FF FF 02 64 FF FF 03"), &mut out);
+        assert_eq!(
+            [out.status.left, out.status.right, out.status.case].map(|l| l.map(|l| l.percent)),
+            [Some(75), Some(70), Some(100)]
+        );
+        // The bass to +3 on the QuietComfort Headphones
+        b.sent.clear();
+        b.received(&hex("01 07 03 0C F6 0A 02 00 F6 0A 04 01 F6 0A 00 02"), &mut out);
+        b.set_eq_gains(&[30, 40, 0], &mut out);
+        assert_eq!(b.sent, [hex("01 07 02 02 03 00")]);
+        b.received(&hex("01 07 03 0C F6 0A 03 00 F6 0A 04 01 F6 0A 00 02"), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().gains, [30, 40, 0]);
+        assert!(b.eq_asked.is_none());
+    }
+
+    /// Never an operator 0 write (it needs authentication), and none of the
+    /// functions that power off, reset, change links, update firmware or
+    /// switch LE Audio: only the writes of the features offered
+    #[test]
+    fn writes_are_only_those_of_the_features_offered() {
+        let (mut b, mut out) = probed();
+        b.received(&hex("1F 02 03 07 04 07 00 00 00 7F 02 1F 03 03 01 00 01 05 04 01 04 01 06 04 01 04"), &mut out);
+        b.received(&hex("01 0A 03 01 07 01 07 03 0C F6 0A 00 00 F6 0A FE 01 F6 0A FA 02"), &mut out);
+        let mut t = Instant::now();
+        for m in [NoiseMode::Transparency, NoiseMode::NoiseCancellation, NoiseMode::Off, NoiseMode::Adaptive] {
+            b.set_noise(m, &mut out);
+            t += CONFIRM_WAIT * 2;
+            b.timer(t, &mut out);
+        }
+        b.set_multipoint(false, &mut out);
+        b.set_multipoint(true, &mut out);
+        b.set_eq_gains(&[100, -100, 50], &mut out);
+        for _ in 0..3 {
+            t += CONFIRM_WAIT * 2;
+            b.timer(t, &mut out);
+        }
+        // The older generations too
+        for answers in
+            ["1F 03 04 01 03 01 05 03 03 0B 00 01 01 06 04 01 04", "1F 03 04 01 03 01 05 04 01 04 01 06 03 02 01 0B"]
+        {
+            let (mut o, mut out) = probed();
+            o.received(&hex(answers), &mut out);
+            for m in [NoiseMode::Transparency, NoiseMode::NoiseCancellation, NoiseMode::Off] {
+                o.set_noise(m, &mut out);
+            }
+            b.sent.extend(o.sent);
+        }
+        let frames = Frames::default().feed(&b.sent.concat());
+        assert_eq!(frames.len(), b.sent.len());
+        let allowed: [(Function, u8); 7] = [
+            (NOTIFICATIONS, SETGET),
+            (AUDIO_MODE, START),
+            (CNC, SETGET),
+            (ANR, SETGET),
+            (MULTIPOINT, SETGET),
+            (EQ, SETGET),
+            ((0, 0), GET),
+        ];
+        for f in &frames {
+            assert_ne!(f.operator, 0, "{:?}", f.function);
+            assert!(
+                f.operator == GET || allowed.contains(&(f.function, f.operator)),
+                "{:?} operator {}",
+                f.function,
+                f.operator
+            );
+            // Power, links, firmware, debug, authentication, LE Audio
+            assert!(![3, 4, 7, 8, 12, 13, 18].contains(&f.function.0), "{:?}", f.function);
+            assert_ne!(f.function, (1, 37));
+            assert_ne!(f.function, (31, 9));
+        }
     }
 }

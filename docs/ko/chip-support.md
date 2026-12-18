@@ -11,7 +11,8 @@ BlueCaster는 Bluetooth 어댑터를 WinUSB로 직접 다룹니다. 그래서 �
 
 | 제조사 | 지원 | 아직 실제 하드웨어에서 테스트하지 않음 | 아직 로더 없음 |
 |:--|:--|:--|:--|
-| Realtek, Intel, Broadcom, CSR | 모두 | | |
+| Intel, Broadcom, CSR | 모두 | | |
+| Realtek | 그 외 모두 | | RTL8922D |
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | 그 밖의 (이전) MediaTek 칩 |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 

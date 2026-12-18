@@ -28,6 +28,9 @@ minisign-verify = "0.3"
 base64 = "0.22"
 semver = "1"
 tempfile = "3"
+# logging.rs: a panic the window's UI Automation provider catches is no crash
+# (the vendored copy, app/src/crates/accesskit-windows)
+accesskit_windows = "0.34"
 
 [lints]
 workspace = true
