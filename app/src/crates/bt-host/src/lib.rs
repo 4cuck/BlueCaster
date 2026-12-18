@@ -175,7 +175,10 @@ pub use le::bap::{
     set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,
     set_game_presentation_delay, set_realign_off, set_send_lead,
 };
-pub use le::broadcast::{set_big_interleaved, set_keep_big_with_links};
+pub use le::broadcast::{
+    big_set_up_within, broadcast_on_air, last_player_command, receiver_silenced, set_big_interleaved,
+    set_keep_big_with_links, set_silenced_receivers,
+};
 pub use le::core::LeLinkParams;
 pub use le::gatt_cache as le_gatt_cache;
 pub use le::gatt_client::{GattChar as LeGattChar, GattService as LeGattService};
@@ -2273,6 +2276,30 @@ impl BtHost {
                 Err(ConnectFailure::LinkLost)
             }
         }
+    }
+
+    /// Closes the classic link to `addr` that no stream uses, for its LE
+    /// side: JBL Tour Pro 3 (Airoha) left LE connects unanswered while the
+    /// classic link of a finished stream stayed up (HFP held it), and their
+    /// earbud stopped advertising over LE. The link of the last stream goes
+    /// as at a stream's end (profile closes confirmed first, issue #602),
+    /// another one at once. True if a link was up.
+    pub fn release_classic_link(&self, addr: [u8; 6]) -> bool {
+        let Some(handle) = self.shared.lock().acl_link_to(&addr) else {
+            return false;
+        };
+        tracing::info!("{}: closing its classic link, its LE side to connect", addr_str(&addr));
+        let ours = self.call(Duration::from_secs(2), move |app, _| app.remote_addr == Some(addr)) == Some(true);
+        if ours {
+            self.drop_acl_link(Duration::from_secs(3));
+        }
+        if self.shared.lock().acl_link_to(&addr) == Some(handle) {
+            self.call(Duration::from_secs(2), move |_, s| s.disconnect(handle));
+            if self.shared.wait(Duration::from_secs(3), true, |s| s.acl_link_to(&addr) != Some(handle)) != Wait::Done {
+                tracing::warn!("the classic link to {} did not go down", addr_str(&addr));
+            }
+        }
+        true
     }
 
     /// After a failed or timed-out connect the AVDTP connection may still be

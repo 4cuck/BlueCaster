@@ -224,6 +224,46 @@ impl BtHost {
         self.find_any(addrs, timeout, true, None, &[])
     }
 
+    /// Watches, with the quiet scan, for one of `addrs` (bonded LE Audio
+    /// devices) that asks to connect again: a targeted announcement or
+    /// advertising directed at the PC ([`LeScanResult::asks_to_connect`]).
+    /// Headphones that only advertise (in use with a phone, or in their
+    /// case) do not count. Ends early once `stop` is true. Not a user
+    /// operation: a cancel left by a stop stays.
+    pub fn le_watch_returning(
+        &self,
+        addrs: &[[u8; 6]],
+        timeout: Duration,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<(usize, LeScanResult)> {
+        if !self.le_links_ready() || addrs.is_empty() {
+            return None;
+        }
+        let wants: Vec<LeAddr> = addrs.iter().map(|&addr| LeAddr { addr, addr_type: LeAddr::RANDOM }).collect();
+        let w = wants.clone();
+        self.le_run(RUN_TIMEOUT, move |ctx| ctx.start_find(&w, true));
+        let end = Instant::now() + timeout;
+        let mut found = None;
+        while found.is_none() && Instant::now() < end && !stop() {
+            std::thread::sleep(FIND_POLL);
+            let w = wants.clone();
+            found = self
+                .le_run(RUN_TIMEOUT, move |ctx| {
+                    w.iter().enumerate().find_map(|(i, &want)| {
+                        Some((i, ctx.find_match(want, &[]).filter(LeScanResult::asks_to_connect)?))
+                    })
+                })
+                .flatten();
+        }
+        self.le_run(RUN_TIMEOUT, |ctx| {
+            ctx.stop_scan();
+        });
+        if let Some((_, r)) = &found {
+            tracing::info!("LE Audio: {} asks to connect again, advert {}", r.addr, r.advert_kind());
+        }
+        found
+    }
+
     fn find_any(
         &self,
         addrs: &[[u8; 6]],
@@ -678,6 +718,7 @@ impl BtHost {
             names.join(" + "),
             if config.code.is_some() { "encrypted" } else { "open" }
         );
+        super::broadcast::set_on_air(true);
         let status = LeStreamStatus { active: true, plan, devices: Vec::new(), summary };
         Ok(LeStreamStarted { status, sink: LeSduSink::new(queue), rx: None })
     }
@@ -844,6 +885,18 @@ impl BtHost {
 
     /// The broadcasts of the running Auracast broadcast once its BIGs are up
     /// (name, SID, Broadcast_ID, BIS); empty otherwise
+    /// Play (0x01) or Pause (0x02) on the PC's player, as a receiver's
+    /// Media Control Point write would ([`super::modules::mcp::player_command`])
+    pub fn le_player_command(&self, from: [u8; 6], op: u8) -> bool {
+        self.le_run(RUN_TIMEOUT, move |ctx| super::modules::mcp::player_command(ctx, from, op)).unwrap_or(false)
+    }
+
+    /// An Auracast receiver unmuted from the app: shown playing again if
+    /// its own Pause was kept to it (it comes back to its BIS on that)
+    pub fn le_resume_receiver(&self, from: [u8; 6]) -> bool {
+        self.le_run(RUN_TIMEOUT, move |ctx| super::modules::mcp::resume_receiver(ctx, from)).unwrap_or(false)
+    }
+
     pub fn le_broadcast_groups(&self) -> Vec<le_audio::broadcast::BroadcastGroup> {
         self.le_run(RUN_TIMEOUT, |ctx| ctx.broadcast_groups()).unwrap_or_default()
     }

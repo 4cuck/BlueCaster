@@ -43,7 +43,7 @@ Inicio muestra una tarjeta por cada dispositivo de audio guardado, con su estado
     - **Control de ruido**: cada clic pasa al siguiente modo que admite su modelo (**Desactivado**, **Cancelación de ruido**, **Modo Ambiente**, **Adaptativo**), igual que el botón de los auriculares.
     - **Conexión multipunto** (conectar a dos dispositivos a la vez): activa o desactiva la opción. Algunos auriculares se reinician cuando cambia esta opción. Después, la transmisión se vuelve a conectar automáticamente. El mismo interruptor está en **Otros ajustes**, en Dispositivos de audio.
   - El ecualizador propio de los auriculares está en el cuadro de diálogo [Ecualizador](#equalizer).
-  - Fabricantes compatibles: Apple (AirPods, Beats), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, Audio-Technica, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, JBL, Bowers & Wilkins, Huawei, Technics, Baseus, Haylou, QCY, Shokz, vivo y los modelos más recientes de OnePlus y OPPO. Los datos que se muestran dependen de lo que informe cada modelo.
+  - Fabricantes compatibles: Apple (AirPods, Beats), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, Audio-Technica, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, JBL, Bowers & Wilkins, Huawei, Technics, Baseus, Haylou, QCY, Shokz, vivo, Xiaomi (Redmi, POCO) y los modelos más recientes de OnePlus y OPPO. Los datos que se muestran dependen de lo que informe cada modelo.
   - BlueCaster puede reconocer los auriculares de SoundPEATS, EarFun, UGREEN, 1MORE, Moondrop, Technics, Shokz, Baseus y Haylou por su forma de responder. Si el control de ruido no aparece, elija **Siempre** para el fabricante en [Fabricantes](advanced#developer-vendors) y vuelva a conectar los auriculares.
   - BlueCaster encuentra los auriculares QCY mediante Bluetooth LE, así que LE Audio o los audífonos deben estar activados.
   - Cuando otra aplicación de este PC controla los auriculares a través de BlueCaster, esta configuración muestra los valores elegidos en esa aplicación. Para cambiarlos, use esa aplicación. BlueCaster vuelve a tomar el control cuando se cierra esa aplicación.
@@ -268,6 +268,7 @@ Advertencias bajo **Origen de entrada**:
 - **Sincronizar volumen de Windows** (consulte [Volumen](#volume))
 - **Controlar la reproducción con los botones del dispositivo de audio** (consulte [Botones de los auriculares](#headphone-buttons))
 - **Reconectar automáticamente** (consulte [Tiempos de espera de conexión](#connection-timeouts))
+- **Conectar al último dispositivo usado al iniciar** (consulte [Reconexión](#reconnecting))
 
 ### Diagnóstico
 
@@ -933,4 +934,6 @@ En el registro, `signaling connection failed (0x66)` significa que los auricular
 
 - BlueCaster restablece automáticamente una conexión perdida, hasta 10 intentos, y también al reanudarse el PC tras la suspensión.
 - BlueCaster vuelve a conectar los auriculares al iniciar sesión en Windows si seguían conectados al apagar o reiniciar el PC. Esto no ocurre después de **Desconectar** o **Salir**.
+- Para que BlueCaster conecte los últimos auriculares usados cada vez que se inicia, incluso después de **Desconectar** o **Salir**, active **Dispositivos de audio > Conectar al último dispositivo usado al iniciar**.
+- Los auriculares guardados que encienda mientras no se reproduce nada se conectan automáticamente. Los auriculares LE Audio también se conectan en cuanto solicitan la conexión al PC. Los auriculares que se están usando con un teléfono se quedan con el teléfono.
 - Desactive **Dispositivos de audio > Reconectar automáticamente** si cambia los auriculares entre el PC y un teléfono apagándolos y encendiéndolos. BlueCaster libera entonces el adaptador tras una conexión perdida. Vuelva a conectar los auriculares con **Conectar** en Inicio.

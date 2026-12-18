@@ -466,17 +466,35 @@ pub fn channel_label(channel: &str) -> String {
 /// A receiver's state as the list of the broadcast's receivers shows it
 pub fn receiver_status_text(r: &AuracastReceiverStatus) -> String {
     let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
+    format!("{who}: {}", receiver_status_line(r))
+}
+
+/// The receiver's state alone, without its BIS or battery: the tray's
+/// narrow rows ("playing", "synchronized (muted on it)")
+pub fn receiver_status_short(r: &AuracastReceiverStatus) -> String {
+    let phase = match r.phase.as_str() {
+        "playing" => t("ui.dev.auracast_rx_playing_short"),
+        p @ ("waiting" | "looking" | "connecting" | "ready" | "added" | "synced" | "done" | "not_found" | "no_bass"
+        | "refused" | "failed") => t(&format!("ui.dev.auracast_rx_{p}")),
+        other => other.to_owned(),
+    };
+    if r.detail.is_empty() { phase } else { format!("{phase} ({})", r.detail) }
+}
+
+/// [`receiver_status_text`] without the receiver's name (an earbud shown
+/// under its set's name)
+pub fn receiver_status_line(r: &AuracastReceiverStatus) -> String {
     let bis = |v: &[u8]| v.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(", ");
     let phase = match r.phase.as_str() {
         "playing" => t!("ui.dev.auracast_rx_playing", bis(&r.bis)),
         p @ ("waiting" | "looking" | "connecting" | "ready" | "added" | "synced" | "done" | "not_found" | "no_bass"
-        | "failed") => t(&format!("ui.dev.auracast_rx_{p}")),
+        | "refused" | "failed") => t(&format!("ui.dev.auracast_rx_{p}")),
         other => other.to_owned(),
     };
     let asked = if r.asked.is_empty() { String::new() } else { t!("ui.dev.auracast_rx_asked", bis(&r.asked)) };
     let detail = if r.detail.is_empty() { String::new() } else { format!(" ({})", r.detail) };
     let battery = r.battery.map_or(String::new(), |b| t!("ui.dev.auracast_rx_battery", b));
-    format!("{who}: {phase}{detail}{asked}{battery}")
+    format!("{phase}{detail}{asked}{battery}")
 }
 
 /// How a pair of matrix outputs is sent (le_audio::broadcast::PairMode)

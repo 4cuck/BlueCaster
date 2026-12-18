@@ -1,0 +1,40 @@
+accesskit_windows 0.34.0, vendored for BlueCaster
+=================================================
+
+Source: the crates.io package accesskit_windows 0.34.0
+(https://crates.io/crates/accesskit_windows/0.34.0, repository
+https://github.com/AccessKit/accesskit, path platforms/windows, git commit
+c88605b96d04431f9c3c792464a0f2f253480e94 per the package's
+.cargo_vcs_info.json).
+License: MIT OR Apache-2.0, by the AccessKit contributors (AUTHORS). Parts
+are derived from Chromium (LICENSE.chromium). The package ships no license
+files: LICENSE-APACHE, LICENSE-MIT, LICENSE.chromium and AUTHORS are the
+repository's files at that commit, unchanged.
+
+Wired in with [patch.crates-io] in the root Cargo.toml and kept out of the
+workspace (exclude), so it builds with its own settings, as from crates.io.
+gpui-pre-windows uses it for the window's UI Automation provider.
+
+Copied: src/, examples/, Cargo.toml (the normalized one of the package),
+Cargo.toml.orig, README.md. Left out: CHANGELOG.md, Cargo.lock,
+.cargo_vcs_info.json, .cargo-ok.
+
+Changed (the only change, marked "BlueCaster, #954"):
+- src/util.rs: catch_panic() runs a closure and turns a panic in it into
+  E_FAIL; is_catching_panic() tells a panic hook that the panic is caught.
+  The providers' COM methods are extern "system" functions, which cannot
+  unwind: before this, a panic in one ended the window's process ("panic
+  in a function that cannot unwind", issue #954), whichever outside
+  program (a screen reader, an input method) made the call.
+- src/node.rs: with_tree_and_context() and do_complex_action() run in
+  catch_panic(). Every method of PlatformNode that reads the tree or sends
+  an action goes through one of them.
+- src/text.rs: with_tree_state_and_context() and do_action() run in
+  catch_panic(), and so do the bodies of Clone, Compare, CompareEndpoints
+  and GetEnclosingElement, the methods that read the range's state outside
+  those two.
+- src/lib.rs: exports is_catching_panic(). ui-host's panic hook logs such a
+  panic and writes no crash report.
+
+To update: copy the new release the same way and apply the change again
+(or drop the vendored copy once accesskit_windows catches panics itself).

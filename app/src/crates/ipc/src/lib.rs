@@ -213,5 +213,6 @@ mod tests {
         AuracastMixState::export_all(&cfg).unwrap();
         AuracastReceivers::export_all(&cfg).unwrap();
         BroadcastReceiver::export_all(&cfg).unwrap();
+        RateTestPlan::export_all(&cfg).unwrap();
     }
 }

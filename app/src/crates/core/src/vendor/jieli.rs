@@ -16,7 +16,8 @@
 //! - 0x03, the device's info: the protocol version, its product id and the
 //!   sizes it takes. This read identifies the earbuds: a valid answer in
 //!   this format is the only thing that makes them Jieli's. Nothing else
-//!   goes out before it.
+//!   goes out before it, and only the login (below) while it goes
+//!   unanswered.
 //! - 0x07 with function FF, the shared settings: the noise control mode in
 //!   force (attribute 13), the modes the earbuds have (14), the equalizer
 //!   (4) and its bands (12). Each value is `length | type | value`, the
@@ -39,9 +40,16 @@
 //! instead, so the gains shown are always those the earbuds read back.
 //!
 //! The chip maker's SDK can make the earbuds ask for a login first. Such
-//! earbuds stay silent until it is done; BlueCaster does not log in, so they
-//! get no controls. Nothing is ever sent that resets, restarts, powers off,
-//! disconnects or updates the earbuds.
+//! earbuds stay silent until it is done. When the info read gets no byte
+//! back at all, BlueCaster logs in once with the chip maker's fixed key, then reads again.
+//! The login is not framed: each side sends `00` and a random 16-byte
+//! challenge, the other answers `01` and the Bluetooth specification's E1
+//! of it with the fixed key and address ([`super::safer::e1`]), then `02`
+//! and "pass" once the answer is right. An answer that is not the chip
+//! maker's ends the session. Nothing is ever sent that resets, restarts,
+//! powers off, disconnects or updates the earbuds (the chip maker's apps
+//! reset the login with a frame that disconnects earbuds without one: it is
+//! never sent).
 //!
 //! The chip maker's Device ID or the record's name only makes the earbuds a
 //! candidate ([`super::probe`]): makers with their own protocol on these
@@ -54,6 +62,7 @@ use std::time::{Duration, Instant};
 use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
 
 use super::control::{Control, Out, Protocol};
+use super::safer;
 
 /// Shown, and in the log: no brand is known, only the chip
 pub const NAME: &str = "Jieli chip";
@@ -142,6 +151,48 @@ const BATTERY_EVERY: Duration = Duration::from_secs(60);
 const ASKED_READS_GAP: Duration = Duration::from_secs(30);
 /// The least time between battery reads after a status change
 const STATUS_READS_GAP: Duration = Duration::from_secs(10);
+
+/// The chip maker's fixed login key, as its firmware SDK sets it
+const LOGIN_KEY: [u8; 16] =
+    [0x06, 0x77, 0x5F, 0x87, 0x91, 0x8D, 0xD4, 0x23, 0x00, 0x5D, 0xF1, 0xD8, 0xCF, 0x0C, 0x14, 0x2B];
+/// The fixed address of the login's E1
+const LOGIN_ADDRESS: [u8; 6] = [0x11, 0x22, 0x33, 0x33, 0x22, 0x11];
+/// Login messages: a challenge, an answer, and "pass"
+const LOGIN_CHALLENGE: u8 = 0x00;
+const LOGIN_ANSWER: u8 = 0x01;
+const PASS: [u8; 5] = [0x02, b'p', b'a', b's', b's'];
+/// A challenge or an answer: the type byte and 16 bytes
+const LOGIN_MESSAGE: usize = 17;
+/// From a login message to the earbuds' next one, given up on
+const LOGIN_STEP: Duration = Duration::from_secs(4);
+
+/// Where the login is
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Login {
+    #[default]
+    NotTried,
+    /// Our challenge sent
+    Asked([u8; 16]),
+    /// Their answer was right, "pass" sent: their challenge awaited
+    Passed,
+    /// Our answer sent: their "pass" awaited
+    Answered,
+    /// Logged in, or given up on
+    Over,
+}
+
+/// Whether BlueCaster may send `message` during the login: a challenge, an
+/// answer or "pass", nothing else
+fn login_permitted(message: &[u8]) -> bool {
+    match message {
+        [LOGIN_CHALLENGE | LOGIN_ANSWER, rest @ ..] => rest.len() == LOGIN_MESSAGE - 1,
+        m => m == PASS,
+    }
+}
+
+fn login_answer(challenge: &[u8; 16]) -> [u8; 16] {
+    safer::e1(&LOGIN_KEY, challenge, &LOGIN_ADDRESS)
+}
 
 /// A frame as it travels
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -452,7 +503,8 @@ struct ChipProtocol {
     tries: u32,
     queue: VecDeque<Request>,
     /// Only the info read tells whether the earbuds are Jieli's
-    /// ([`Protocol::probe`]): sent once, nothing else goes out
+    /// ([`Protocol::probe`]): sent once, then the login once if it goes
+    /// unanswered; nothing else goes out
     probing: bool,
     /// A valid answer to the info read came
     identified: bool,
@@ -480,6 +532,13 @@ struct ChipProtocol {
     told_eq: bool,
     /// Another app's traffic is read ([`Protocol::observe`])
     watching: bool,
+    login: Login,
+    /// The end of the wait for the earbuds' next login message
+    login_until: Option<Instant>,
+    /// Login bytes, not a whole message yet
+    raw: Vec<u8>,
+    /// The earbuds sent something: they are not waiting for a login
+    heard: bool,
 }
 
 impl ChipProtocol {
@@ -658,6 +717,10 @@ impl ChipProtocol {
         );
         self.identified = true;
         self.wake = None;
+        self.login_until = None;
+        if self.login != Login::NotTried {
+            self.login = Login::Over;
+        }
         self.next_battery = Some(now + BATTERY_EVERY);
         for r in [Read::Noise, Read::Eq, Read::Battery] {
             self.queue.push_back(Request::Read(r));
@@ -737,8 +800,15 @@ impl ChipProtocol {
     }
 
     fn received_at(&mut self, data: &[u8], now: Instant, out: &mut Out) {
+        self.heard |= !data.is_empty();
+        let data = if matches!(self.login, Login::Asked(_) | Login::Passed | Login::Answered) {
+            self.raw.extend_from_slice(data);
+            self.login_messages(now, out)
+        } else {
+            data.to_vec()
+        };
         let stray = self.frames.stray;
-        for f in self.frames.feed(data) {
+        for f in self.frames.feed(&data) {
             if self.wrong_place {
                 break;
             }
@@ -753,9 +823,78 @@ impl ChipProtocol {
         }
     }
 
+    /// Starts the login with our challenge `challenge`
+    fn log_in(&mut self, challenge: [u8; 16], now: Instant, out: &mut Out) {
+        tracing::info!("{NAME}: no answer to the info read, logging in with the chip maker's key");
+        let message = [&[LOGIN_CHALLENGE][..], &challenge].concat();
+        if !login_permitted(&message) {
+            return;
+        }
+        out.send(message);
+        self.login = Login::Asked(challenge);
+        self.login_until = Some(now + LOGIN_STEP);
+        self.raw.clear();
+    }
+
+    /// The login messages in [`ChipProtocol::raw`], taken out and answered;
+    /// the bytes after the login's end, for the frames
+    fn login_messages(&mut self, now: Instant, out: &mut Out) -> Vec<u8> {
+        loop {
+            let need = match self.raw.first() {
+                None => return Vec::new(),
+                Some(&(LOGIN_CHALLENGE | LOGIN_ANSWER)) => LOGIN_MESSAGE,
+                Some(&0x02) => PASS.len(),
+                // A frame: the earbuds speak the protocol after all
+                Some(&0xFE) => return std::mem::take(&mut self.raw),
+                Some(_) => {
+                    self.raw.remove(0);
+                    continue;
+                }
+            };
+            if self.raw.len() < need {
+                return Vec::new();
+            }
+            let message: Vec<u8> = self.raw.drain(..need).collect();
+            let reply = match (self.login, &message[..]) {
+                (Login::Asked(c), [LOGIN_ANSWER, answer @ ..]) => {
+                    if answer != login_answer(&c) {
+                        tracing::info!("{NAME}: the login answer is not the chip maker's: no controls");
+                        self.login = Login::Over;
+                        self.login_until = None;
+                        self.wrong_place = true;
+                        return Vec::new();
+                    }
+                    self.login = Login::Passed;
+                    PASS.to_vec()
+                }
+                (Login::Passed, [LOGIN_CHALLENGE, challenge @ ..]) => {
+                    let Ok(c) = <[u8; 16]>::try_from(challenge) else { continue };
+                    self.login = Login::Answered;
+                    [&[LOGIN_ANSWER][..], &login_answer(&c)].concat()
+                }
+                (Login::Answered, m) if m == PASS => {
+                    tracing::info!("{NAME}: logged in");
+                    self.login = Login::Over;
+                    self.login_until = None;
+                    self.tries = 0;
+                    self.request(Request::Read(Read::Info), now, out);
+                    return std::mem::take(&mut self.raw);
+                }
+                _ => continue,
+            };
+            if login_permitted(&reply) {
+                out.send(reply);
+            }
+            self.login_until = Some(now + LOGIN_STEP);
+        }
+    }
+
     /// The info read went unanswered
-    fn no_info(&mut self, now: Instant) {
+    fn no_info(&mut self, now: Instant, out: &mut Out) {
         self.pending = None;
+        if self.login == Login::NotTried && !self.heard {
+            return self.log_in(safer::challenge(), now, out);
+        }
         match SETTLE_AGAIN.get(self.rounds).filter(|_| !self.probing) {
             Some(&pause) => {
                 self.rounds += 1;
@@ -763,10 +902,7 @@ impl ChipProtocol {
                 self.wake = Some(now + pause);
             }
             None => {
-                tracing::info!(
-                    "{NAME}: no answer to the info read. The earbuds may ask for a login first, which BlueCaster \
-                     does not do: no controls."
-                );
+                tracing::info!("{NAME}: no answer to the info read: no controls");
                 self.wrong_place = true;
             }
         }
@@ -816,7 +952,10 @@ impl Protocol for ChipProtocol {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        [self.pending.as_ref().map(|p| p.until), self.wake, self.back.map(|b| b.0), self.next_battery]
+        if self.wrong_place {
+            return None;
+        }
+        [self.pending.as_ref().map(|p| p.until), self.wake, self.back.map(|b| b.0), self.next_battery, self.login_until]
             .into_iter()
             .flatten()
             .min()
@@ -828,6 +967,10 @@ impl Protocol for ChipProtocol {
         }
         if let Some(p) = self.pending.as_ref().filter(|p| p.until <= now) {
             match p.request.clone() {
+                Request::Read(Read::Info) if self.probing && self.login == Login::NotTried && !self.heard => {
+                    self.pending = None;
+                    self.log_in(safer::challenge(), now, out);
+                }
                 Request::Read(Read::Info) if self.probing => {
                     tracing::info!("{NAME}: no answer to the probe");
                     self.pending = None;
@@ -835,7 +978,7 @@ impl Protocol for ChipProtocol {
                     return;
                 }
                 Request::Read(r) if self.tries < READ_TRIES => self.request_again(Request::Read(r), now, out),
-                Request::Read(Read::Info) => self.no_info(now),
+                Request::Read(Read::Info) => self.no_info(now, out),
                 Request::Read(r) => {
                     tracing::info!("{NAME}: no answer to the {r:?} read");
                     self.backing = false;
@@ -850,6 +993,24 @@ impl Protocol for ChipProtocol {
                     self.back = Some((now, read));
                     self.next(now, out);
                 }
+            }
+        }
+        if self.login_until.is_some_and(|t| t <= now) {
+            self.login_until = None;
+            if let Login::Asked(_) = self.login {
+                tracing::info!("{NAME}: no answer to the login either");
+                self.login = Login::Over;
+                self.raw.clear();
+                if self.probing {
+                    self.wrong_place = true;
+                    return;
+                }
+                self.no_info(now, out);
+            } else {
+                tracing::info!("{NAME}: the earbuds did not finish the login: no controls");
+                self.login = Login::Over;
+                self.wrong_place = true;
+                return;
             }
         }
         if self.wake.is_some_and(|t| t <= now) {
@@ -1201,14 +1362,18 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_sends_the_info_read_alone_once() {
+    fn a_probe_sends_the_info_read_once_then_the_login_once() {
         let t = Instant::now();
-        // Silence: given up after one wait, nothing else sent
+        // Silence: the login after one wait, given up after another
         let mut p = ChipProtocol::default();
         p.probe();
         let mut out = Out::default();
         p.request(Request::Read(Read::Info), t, &mut out);
         assert_eq!(out.take_sent(), [hex("FE DC BA C0 03 00 06 01 00 00 24 01 00 EF")]);
+        p.timer(p.deadline().unwrap(), &mut out);
+        let sent = out.take_sent();
+        assert!(sent.len() == 1 && sent[0].len() == LOGIN_MESSAGE && sent[0][0] == LOGIN_CHALLENGE);
+        assert!(!p.wrong_place());
         p.timer(p.deadline().unwrap(), &mut out);
         assert!(p.wrong_place() && !p.identified());
         assert!(out.take_sent().is_empty());
@@ -1255,20 +1420,93 @@ mod tests {
         let info = hex("FE DC BA C0 03 00 06 01 00 00 24 01 00 EF");
         assert_eq!(out.take_sent(), std::slice::from_ref(&info));
         let mut infos = 1;
+        let mut logins = 0;
         while !p.wrong_place() {
             let at = p.deadline().unwrap();
             p.timer(at, &mut out);
             for f in out.take_sent() {
-                // The info read only, never anything else
+                // The info read only, and the login's challenge once
+                if f.len() == LOGIN_MESSAGE && f[0] == LOGIN_CHALLENGE {
+                    logins += 1;
+                    continue;
+                }
                 assert_eq!(f[3..5], info[3..5]);
                 infos += 1;
             }
             assert!(infos < 20);
         }
+        assert_eq!(logins, 1);
         // Twice, then once after each of three pauses, twice each
         assert_eq!(infos, 2 + 2 * SETTLE_AGAIN.len());
         assert!(!p.identified());
         let _ = t;
+    }
+
+    /// A login as captured on real earbuds
+    const OURS: &str = "67 C6 69 73 51 FF 4A EC 29 CD BA AB F2 FB E3 46";
+    const THEIR_ANSWER: &str = "02 3A 02 12 6F A2 84 87 92 36 E9 DA 27 BA 0B 8D";
+    const THEIRS: &str = "14 39 E3 6F 5C B1 81 11 A4 45 38 23 2A 5F 9E E5";
+    const OUR_ANSWER: &str = "F0 50 C8 1C 51 DE A6 4A DB C5 5A E6 92 72 9B 0C";
+
+    /// A probe that went unanswered, the login started with [`OURS`]
+    fn asked(now: Instant) -> (ChipProtocol, Out) {
+        let mut p = ChipProtocol::default();
+        p.probe();
+        let mut out = Out::default();
+        p.request(Request::Read(Read::Info), now, &mut out);
+        p.pending = None;
+        p.log_in(hex(OURS).try_into().unwrap(), now, &mut out);
+        assert_eq!(out.take_sent()[1], hex(&format!("00 {OURS}")));
+        (p, out)
+    }
+
+    #[test]
+    fn the_login_as_captured_then_the_info_read() {
+        let t = Instant::now();
+        let (mut p, mut out) = asked(t);
+        p.received_at(&hex(&format!("01 {THEIR_ANSWER}")), t, &mut out);
+        assert_eq!(out.take_sent(), [PASS.to_vec()]);
+        // Their challenge in two pieces
+        let theirs = hex(&format!("00 {THEIRS}"));
+        p.received_at(&theirs[..5], t, &mut out);
+        assert!(out.take_sent().is_empty());
+        p.received_at(&theirs[5..], t, &mut out);
+        assert_eq!(out.take_sent(), [hex(&format!("01 {OUR_ANSWER}"))]);
+        // "pass", the info read again, and its answer right behind
+        let mut pass = PASS.to_vec();
+        p.received_at(&pass, t, &mut out);
+        assert_eq!(out.take_sent(), [hex("FE DC BA C0 03 00 06 02 00 00 24 01 00 EF")]);
+        pass = hex("FE DC BA 00 03 00 08 00 02 05 0D 01 10 02 1C EF");
+        p.received_at(&pass, t, &mut out);
+        assert!(p.identified() && !p.wrong_place());
+        assert_eq!(p.login, Login::Over);
+    }
+
+    #[test]
+    fn a_login_answer_not_the_chip_makers_or_an_unfinished_login_ends_the_session() {
+        let t = Instant::now();
+        let (mut p, mut out) = asked(t);
+        p.received_at(&hex(&format!("01 {OUR_ANSWER}")), t, &mut out);
+        assert!(p.wrong_place() && out.take_sent().is_empty());
+        assert_eq!(p.deadline(), None);
+        // "pass" sent, their challenge never comes
+        let (mut p, mut out) = asked(t);
+        p.received_at(&hex(&format!("01 {THEIR_ANSWER}")), t, &mut out);
+        out.take_sent();
+        p.timer(t + LOGIN_STEP, &mut out);
+        assert!(p.wrong_place() && out.take_sent().is_empty());
+    }
+
+    #[test]
+    fn only_login_messages_go_out_during_the_login() {
+        assert!(login_permitted(&hex(&format!("00 {OURS}"))));
+        assert!(login_permitted(&hex(&format!("01 {OUR_ANSWER}"))));
+        assert!(login_permitted(&PASS));
+        assert!(!login_permitted(&hex("02 70 61 73 74")));
+        assert!(!login_permitted(&hex("00 01 02")));
+        assert!(!login_permitted(&hex("03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00")));
+        // The login reset frame
+        assert!(!login_permitted(&hex("FE DC BA C0 06 00 02 00 01 EF")));
     }
 
     #[test]

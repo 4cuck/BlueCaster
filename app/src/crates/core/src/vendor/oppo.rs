@@ -177,6 +177,40 @@ pub(super) fn feature(features: &[u8], id: u8) -> Option<u8> {
     pairs.as_chunks::<2>().0.iter().take(usize::from(*count)).find(|pair| pair[0] == id).map(|pair| pair[1])
 }
 
+/// Bestechnic's default ID plus HeyMelody is shared with realme.
+/// Only the product read on the same control link can confirm the X3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HiResTarget {
+    Known,
+    CheckEncoX3,
+}
+
+/// The product ID the OPPO Enco X3 reports over HeyMelody
+const ENCO_X3: u32 = 0x067410;
+
+/// Why no Hi-Res request was made
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotAsked {
+    /// The product read answered with a product other than the Enco X3: the
+    /// same earbuds need not be asked again
+    OtherProduct,
+    /// Anything else: no link, no answer, no Hi-Res mode, spatial audio on
+    /// or no write taken
+    Other,
+}
+
+pub fn x3_candidate(records: &[bt_host::SdpRecord]) -> bool {
+    matches!(
+        bt_host::device_id(records),
+        Some(bt_host::DeviceId { source: bt_host::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 })
+    ) && records.iter().flat_map(|r| &r.classes).any(|c| c.eq_ignore_ascii_case(OWN_SERVICE))
+}
+
+fn product_id(answer: &[u8]) -> Option<u32> {
+    let [0, low, middle, high] = answer else { return None };
+    Some(u32::from_le_bytes([*low, *middle, *high, 0]))
+}
+
 /// The earbuds as they report themselves
 struct State {
     capabilities: Vec<u8>,
@@ -235,13 +269,15 @@ impl<'a> Link<'a> {
         Some(answer)
     }
 
-    fn state(&mut self) -> Option<State> {
-        let capabilities = self.read(CAPABILITIES_READ, &[]).filter(|c| c.first() == Some(&0))?;
-        let product = match self.read(PRODUCT_READ, &[])?.as_slice() {
-            [0, low, middle, high] => u32::from_le_bytes([*low, *middle, *high, 0]),
-            _ => return None,
-        };
-        let features = self.read(FEATURES_READ, &FEATURES_ASKED)?;
+    fn state(&mut self, target: HiResTarget) -> Result<State, NotAsked> {
+        let capabilities =
+            self.read(CAPABILITIES_READ, &[]).filter(|c| c.first() == Some(&0)).ok_or(NotAsked::Other)?;
+        let product = self.read(PRODUCT_READ, &[]).as_deref().and_then(product_id).ok_or(NotAsked::Other)?;
+        if target == HiResTarget::CheckEncoX3 && product != ENCO_X3 {
+            tracing::info!("OPPO: product {product:06X} is not the Enco X3, leaving Hi-Res alone");
+            return Err(NotAsked::OtherProduct);
+        }
+        let features = self.read(FEATURES_READ, &FEATURES_ASKED).ok_or(NotAsked::Other)?;
         let codec = if capability(&capabilities, CAN_READ_CODEC) {
             self.read(CODEC_READ, &[]).filter(|c| c.first() == Some(&0)).and_then(|c| c.get(1).copied())
         } else {
@@ -254,11 +290,7 @@ impl<'a> Link<'a> {
             feature(&features, DUAL_CONNECTION),
         );
         tracing::debug!("OPPO: capabilities {capabilities:02X?}, features {features:02X?}");
-        Some(State {
-            hi_res: feature(&features, HI_RES),
-            spatial_audio: feature(&features, SPATIAL_AUDIO),
-            capabilities,
-        })
+        Ok(State { hi_res: feature(&features, HI_RES), spatial_audio: feature(&features, SPATIAL_AUDIO), capabilities })
     }
 
     /// How the earbuds took the write; None when they did not
@@ -287,16 +319,16 @@ impl<'a> Link<'a> {
 /// from a phone: it is that mode and no more that BlueCaster was offered (issue
 /// #237). Spatial audio excludes Hi-Res and is the user's: then nothing is
 /// written.
-pub fn ask_for_hi_res(host: &BtHost, addr: [u8; 6]) -> Option<(u8, Taken)> {
-    let mut link = Link::open(host, addr)?;
-    let state = link.state()?;
+pub fn ask_for_hi_res(host: &BtHost, addr: [u8; 6], target: HiResTarget) -> Result<(u8, Taken), NotAsked> {
+    let mut link = Link::open(host, addr).ok_or(NotAsked::Other)?;
+    let state = link.state(target)?;
     let (true, Some(before)) = (capability(&state.capabilities, CAN_WRITE_FEATURES), state.hi_res) else {
         tracing::info!("OPPO: these earbuds report no Hi-Res mode");
-        return None;
+        return Err(NotAsked::Other);
     };
     if state.spatial_audio == Some(1) {
         tracing::info!("OPPO: spatial audio is on, Hi-Res stays as it is");
-        return None;
+        return Err(NotAsked::Other);
     }
     // The codec write first, as for the earbuds of issue #237. The feature
     // write follows in any case: OnePlus Buds 4 list the codec write too, yet
@@ -304,7 +336,7 @@ pub fn ask_for_hi_res(host: &BtHost, addr: [u8; 6]) -> Option<(u8, Taken)> {
     let codec = if capability(&state.capabilities, CAN_WRITE_CODEC) {
         let taken = link.write(CODEC_WRITE, &LHDC_HI_RES);
         if taken == Some(Taken::LinkClosed) {
-            return Some((before, Taken::LinkClosed));
+            return Ok((before, Taken::LinkClosed));
         }
         std::thread::sleep(REQUEST_GAP);
         taken
@@ -312,7 +344,7 @@ pub fn ask_for_hi_res(host: &BtHost, addr: [u8; 6]) -> Option<(u8, Taken)> {
         None
     };
     let feature = link.write(FEATURE_WRITE, &[HI_RES, 1]);
-    either(codec, feature).map(|t| (before, t))
+    either(codec, feature).map(|t| (before, t)).ok_or(NotAsked::Other)
 }
 
 /// How the earbuds took two writes: taken when either was, a closed link wins
@@ -331,6 +363,23 @@ pub fn set_hi_res_off(host: &BtHost, addr: [u8; 6]) -> Option<Taken> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verify_x3_before_writing() {
+        let mut record = bt_host::SdpRecord {
+            device_id: Some(bt_host::DeviceId { source: bt_host::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 }),
+            ..Default::default()
+        };
+        assert!(!x3_candidate(std::slice::from_ref(&record)));
+        record.classes.push(OWN_SERVICE.to_ascii_uppercase());
+        assert!(x3_candidate(std::slice::from_ref(&record)));
+        record.device_id.as_mut().unwrap().source = bt_host::ID_SOURCE_USB;
+        assert!(!x3_candidate(&[record]));
+        assert_eq!(product_id(&[0, 0x10, 0x74, 6]), Some(ENCO_X3));
+        assert_ne!(product_id(&[0, 0x12, 0x4C, 6]), Some(ENCO_X3)); // realme Buds Air7 Pro
+        assert_eq!(product_id(&[1, 0x10, 0x74, 6]), None);
+        assert_eq!(product_id(&[0, 0x10, 0x74]), None);
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()

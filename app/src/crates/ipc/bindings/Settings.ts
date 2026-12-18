@@ -66,6 +66,11 @@ media_keys: boolean,
  */
 auto_reconnect: boolean, 
 /**
+ * Every start connects the last device, also after Disconnect or Exit
+ * (off by default)
+ */
+connect_at_startup: boolean, 
+/**
  * The suggestion to install VB-CABLE was closed: Settings still offers it
  */
 vb_cable_note_hidden: boolean, 

@@ -43,7 +43,7 @@ nav_order: 2
     - **噪音控制**：每按一下，就會切換到您型號支援的下一個模式（**關閉**、**降噪**、**通透模式**、**自適應**），就像耳機上的按鈕一樣。
     - **多點連線**（同時連線兩部裝置）：按一下即可開啟或關閉此設定。部分耳機在變更此設定後會重新啟動。之後串流會自動重新連線。「音訊裝置」畫面的 **其他設定** 中也有相同的開關。
   - 耳機本身的等化器位於 [等化器](#equalizer) 對話方塊中。
-  - 支援的廠商：Apple（AirPods、Beats）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、Audio-Technica、UGREEN、EarFun、SoundPEATS、Moondrop、realme、TOZO、JBL、Bowers & Wilkins、Huawei、Technics、Baseus、Haylou、QCY、Shokz、vivo，以及 OnePlus 和 OPPO 的較新型號。顯示哪些資訊取決於各型號回報的內容。
+  - 支援的廠商：Apple（AirPods、Beats）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、Audio-Technica、UGREEN、EarFun、SoundPEATS、Moondrop、realme、TOZO、JBL、Bowers & Wilkins、Huawei、Technics、Baseus、Haylou、QCY、Shokz、vivo、Xiaomi（Redmi、POCO），以及 OnePlus 和 OPPO 的較新型號。顯示哪些資訊取決於各型號回報的內容。
   - BlueCaster 可以依回應方式辨識 SoundPEATS、EarFun、UGREEN、1MORE、Moondrop、Technics、Shokz、Baseus 和 Haylou 耳機。如果沒有出現噪音控制，請在 [廠商](advanced#developer-vendors) 中將該廠商設為 **一律**，然後重新連線耳機。
   - BlueCaster 是透過藍牙 LE 找到 QCY 耳機，因此需要開啟 LE Audio 或助聽器功能。
   - 當這台電腦上的其他應用程式透過 BlueCaster 控制耳機時，這些設定會顯示該應用程式中設定的值。若要變更，請使用該應用程式。該應用程式關閉後，BlueCaster 會重新接手控制。
@@ -268,6 +268,7 @@ LE Audio 裝置的麥克風開啟期間，會出現一張 **麥克風** 卡片�
 - **Windows 音量同步**（請參閱 [音量](#volume)）
 - **用音訊裝置的按鈕控制播放**（請參閱 [耳機按鈕](#headphone-buttons)）
 - **自動重新連線**（請參閱 [連線逾時](#connection-timeouts)）
+- **啟動時連線到上次使用的裝置**（請參閱 [重新連線](#reconnecting)）
 
 ### 診斷
 
@@ -933,4 +934,6 @@ BlueCaster 會重試失敗的連線，最多 3 次。若耳機已不認得配對
 
 - 連線中斷時，BlueCaster 會自動重新連線，最多 10 次；電腦從睡眠喚醒後也會重新連線。
 - 登入 Windows 後，BlueCaster 會重新連線到電腦關機或重新啟動時仍連線中的耳機。如果先前選擇了 **中斷連線** 或 **結束**，則不會重新連線。
+- 若希望 BlueCaster 每次啟動時都連線到上次使用的耳機（包括選擇 **中斷連線** 或 **結束** 之後），請開啟 **音訊裝置 > 啟動時連線到上次使用的裝置**。
+- 在沒有播放任何內容時開啟已儲存的耳機，耳機會自動連線。LE Audio 耳機也會在向電腦要求連線時立即連線。正在與手機搭配使用的耳機會繼續連線到手機。
 - 若您是以關閉再開啟耳機的方式，在電腦與手機之間切換耳機，請關閉 **音訊裝置 > 自動重新連線**。此時連線中斷後，BlueCaster 會釋放介面卡。要再次連線時，請在首頁按 **連線**。

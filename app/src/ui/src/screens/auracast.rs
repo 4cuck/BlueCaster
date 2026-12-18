@@ -124,6 +124,17 @@ impl Auracast {
         let mixer = cx.new(|cx| AuracastMixer::new(window, cx));
         // Set before the broadcast too: the core starts at full volume
         let volume = cx.new(|cx| VolumeControl::new(true, window, cx).with_preset(FULL_VOLUME));
+        // At the level the core keeps (the last broadcast's)
+        {
+            let task = app::request::<u8>(Method::AuracastVolume, cx);
+            let v = volume.downgrade();
+            cx.spawn(async move |_, cx: &mut AsyncApp| {
+                if let Ok(level) = task.await {
+                    let _ = v.update(cx, |v, cx| v.set_preset(level, cx));
+                }
+            })
+            .detach();
+        }
         let audio_key = ui::audio_devices_key(core.read(cx).snap());
         let subs = vec![
             cx.observe(&core, |this: &mut Self, core, cx| {
@@ -574,7 +585,13 @@ impl Render for Auracast {
                 })
                 .collect()
         };
-        self.rx_list.update(cx, |l, cx| l.set(rows, live, cx));
+        let allowed = snap.settings.dev_debug.auracast_control_receivers.clone();
+        let apart = snap.settings.dev_debug.auracast_set_volume_apart;
+        self.rx_list.update(cx, |l, cx| {
+            l.set_apart(apart, cx);
+            l.set(rows, live, cx);
+            l.set_allowed(&allowed, cx);
+        });
         let (name_error, code_error) = (c.name_error(), c.code_error());
         let session = self.session.downgrade();
         let set = move |patch: Box<dyn FnOnce(&mut Choices)>, cx: &mut App| {
@@ -1010,6 +1027,18 @@ impl Auracast {
             |v: &bool, _, cx| {
                 let v = *v;
                 app::save_settings(move |s| s.dev_debug.auracast_big_interleaved = v, cx);
+            },
+            cx,
+        ));
+        section = section.child(ui::toggle(
+            "auracast-set-volume-together",
+            t("ui.dev.auracast_set_volume_together"),
+            Some(t("ui.dev.auracast_set_volume_together_hint").into()),
+            !debug.auracast_set_volume_apart,
+            false,
+            |v: &bool, _, cx| {
+                let apart = !*v;
+                app::save_settings(move |s| s.dev_debug.auracast_set_volume_apart = apart, cx);
             },
             cx,
         ));

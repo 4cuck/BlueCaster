@@ -43,7 +43,7 @@ A tela Início mostra um cartão para cada dispositivo de áudio salvo, com o es
     - **Controle de ruído**: cada clique muda para o próximo modo que o seu modelo oferece (**Desativado**, **Cancelamento de ruído**, **Transparência**, **Adaptativo**), como o botão dos fones.
     - **Conexão multiponto** (conectar a dois dispositivos ao mesmo tempo): ativa ou desativa a configuração. Alguns fones reiniciam quando essa configuração muda. Em seguida, a transmissão se reconecta automaticamente. A mesma opção fica em **Mais configurações**, na tela Dispositivos de áudio.
   - O equalizador dos próprios fones fica na caixa de diálogo [Equalizador](#equalizer).
-  - Fabricantes compatíveis: Apple (AirPods, Beats), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, Audio-Technica, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, JBL, Bowers & Wilkins, Huawei, Technics, Baseus, Haylou, QCY, Shokz, vivo e modelos mais recentes da OnePlus e da OPPO. As informações exibidas dependem do que cada modelo informa.
+  - Fabricantes compatíveis: Apple (AirPods, Beats), Sony, Samsung, Google (Pixel Buds), Bose, Sennheiser, Nothing, Soundcore, Jabra, 1MORE, Edifier, Audio-Technica, UGREEN, EarFun, SoundPEATS, Moondrop, realme, TOZO, JBL, Bowers & Wilkins, Huawei, Technics, Baseus, Haylou, QCY, Shokz, vivo, Xiaomi (Redmi, POCO) e modelos mais recentes da OnePlus e da OPPO. As informações exibidas dependem do que cada modelo informa.
   - O BlueCaster consegue reconhecer fones da SoundPEATS, EarFun, UGREEN, 1MORE, Moondrop, Technics, Shokz, Baseus e Haylou pela forma como respondem. Se o controle de ruído não aparecer, escolha **Sempre** para o fabricante em [Fabricantes](advanced#developer-vendors) e reconecte os fones.
   - O BlueCaster encontra os fones QCY pelo Bluetooth LE, por isso o LE Audio ou os aparelhos auditivos precisam estar ativados.
   - Quando outro aplicativo deste PC controla os fones por meio do BlueCaster, essas configurações mostram os valores definidos nesse aplicativo. Para alterá-los, use esse aplicativo. O BlueCaster volta a assumir o controle quando esse aplicativo é fechado.
@@ -268,6 +268,7 @@ O **Equalizador dos fones**, na parte de baixo da caixa de diálogo, controla o 
 - **Sincronização de volume do Windows** (consulte [Volume](#volume))
 - **Controlar a reprodução pelos botões do dispositivo de áudio** (consulte [Botões dos fones de ouvido](#headphone-buttons))
 - **Reconectar automaticamente** (consulte [Tempo limite de conexão](#connection-timeouts))
+- **Conectar ao último dispositivo usado ao iniciar** (consulte [Reconexão](#reconnecting))
 
 ### Diagnóstico
 
@@ -933,4 +934,6 @@ No registro, `signaling connection failed (0x66)` significa que os fones mantive
 
 - O BlueCaster reconecta automaticamente uma conexão perdida, com até 10 tentativas, e também depois que o PC sai do modo de suspensão.
 - Ao entrar no Windows, o BlueCaster reconecta os fones que ainda estavam conectados quando o PC foi desligado ou reiniciado. Isso não acontece depois de **Desconectar** ou **Sair**.
+- Para que o BlueCaster conecte os últimos fones usados sempre que for iniciado, inclusive depois de **Desconectar** ou **Sair**, ative **Dispositivos de áudio > Conectar ao último dispositivo usado ao iniciar**.
+- Fones salvos que você liga enquanto nada está tocando se conectam automaticamente. Fones LE Audio também se conectam assim que pedem para se conectar ao PC. Fones que estão em uso com um celular continuam no celular.
 - Desative **Dispositivos de áudio > Reconectar automaticamente** se você alterna os fones entre o PC e o celular desligando e ligando os fones. Com isso, o BlueCaster libera o adaptador depois de uma conexão perdida. Para reconectar, use **Conectar** na tela Início.

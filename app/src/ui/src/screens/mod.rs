@@ -20,6 +20,7 @@ pub mod mixer;
 pub mod more_headphones;
 pub mod pc_link;
 pub mod placeholder;
+pub mod rate_test;
 pub mod receiver_test;
 pub mod service_addon;
 pub mod settings;
