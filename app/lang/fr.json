@@ -913,7 +913,7 @@
   "ui.dev.multi_tws_shift": "Décalage de la paire",
   "ui.dev.multi_tws_shift_hint": "Faites glisser vers le côté où le son doit aller. Conservé tant que la paire est ajoutée.",
   "ui.dev.multi_volume_together": "Volume commun",
-  "ui.dev.multi_no_volume": "%s ne prend pas le volume du PC : utilisez ses propres boutons.",
+  "ui.dev.multi_no_volume": "Réglez le volume avec les boutons de %s.",
   "ui.dev.multi_remove": "Retirer",
   "ui.dev.multi_stop_here": "Arrêter la lecture ici",
   "ui.dev.multi_waiting": "En attente d'un flux",

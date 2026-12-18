@@ -87,9 +87,10 @@ pub struct Record {
     /// older versions)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bass: Option<bool>,
-    /// Kept by a version that looks for BASS too: a record without it (an
-    /// older version's) is looked at again, failed tries counted anew
-    #[serde(default, rename = "b", skip_serializing_if = "std::ops::Not::not")]
+    /// Kept by a version that looks for BASS too: the LE scan looks again
+    /// at a device whose older record read its services without it
+    /// ([`due_for_bass`])
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bass_looked: bool,
 }
 
@@ -100,7 +101,7 @@ fn is_zero(n: &u8) -> bool {
 impl Record {
     /// The record after a look with the bond `bond`; None: unchanged
     pub fn after(record: Option<&Record>, bond: u32, outcome: Outcome) -> Option<Record> {
-        let tries = record.filter(|r| r.bond == bond && r.bass_looked).map_or(0, |r| r.tries);
+        let tries = record.filter(|r| r.bond == bond).map_or(0, |r| r.tries);
         match outcome {
             Outcome::LeAudio | Outcome::NoLeAudio | Outcome::BroadcastSink => Some(Record {
                 done: true,
@@ -119,10 +120,17 @@ impl Record {
 }
 
 /// Whether the device is due a look with the bond `bond`: never looked
-/// at, or with another bond, or fewer than [`MAX_TRIES`] failed tries, or
-/// kept by a version that did not look for BASS
+/// at, or with another bond, or fewer than [`MAX_TRIES`] failed tries
 pub fn due(record: Option<&Record>, bond: u32) -> bool {
-    record.is_none_or(|r| r.bond != bond || !r.done || !r.bass_looked)
+    record.is_none_or(|r| r.bond != bond || !r.done)
+}
+
+/// [`due`], or its services were read by a version that did not look for
+/// BASS (the LE scan's look only: the look before a classic stream does
+/// not run again for every saved device, and devices whose tries ran out
+/// stay done)
+pub fn due_for_bass(record: Option<&Record>, bond: u32) -> bool {
+    due(record, bond) || record.is_some_and(|r| !r.bass_looked && r.tries < MAX_TRIES)
 }
 
 /// What decides whether a look runs
@@ -353,20 +361,20 @@ mod tests {
     }
 
     #[test]
-    fn a_record_of_an_older_version_is_looked_at_again_for_bass() {
+    fn a_record_of_an_older_version_is_looked_at_again_for_bass_from_the_scan_only() {
         let old: Record = serde_json::from_str(r#"{"done":true,"bond":5}"#).unwrap();
-        assert!(due(Some(&old), 5));
-        // Failed tries of an older version are counted anew
+        assert!(!due(Some(&old), 5));
+        assert!(due_for_bass(Some(&old), 5));
+        // Its tries ran out: done for both
         let failed: Record = serde_json::from_str(r#"{"done":true,"tries":3,"bond":5}"#).unwrap();
-        assert!(due(Some(&failed), 5));
-        let r = Record::after(Some(&failed), 5, Outcome::Failed).unwrap();
-        assert_eq!((r.tries, r.done), (1, false));
-        // Failed tries of this version end the looks
-        let mut r = None;
-        for _ in 0..MAX_TRIES {
-            r = Record::after(r.as_ref(), 5, Outcome::Failed);
-        }
-        assert!(!due(r.as_ref(), 5));
+        assert!(!due(Some(&failed), 5));
+        assert!(!due_for_bass(Some(&failed), 5));
+        // A failed try of the scan's look counts on
+        let r = Record::after(Some(&old), 5, Outcome::Failed).unwrap();
+        assert_eq!((r.tries, r.done, r.bass_looked), (1, false, true));
+        // Looked at once: done for the scan too
+        let r = Record::after(Some(&old), 5, Outcome::NoLeAudio).unwrap();
+        assert!(!due_for_bass(Some(&r), 5));
     }
 
     #[test]
@@ -439,7 +447,7 @@ mod tests {
     fn the_record_reads_back_and_old_files_have_none() {
         let r = Record { done: true, tries: 0, bond: 5, bass: Some(true), bass_looked: true };
         let text = serde_json::to_string(&r).unwrap();
-        assert_eq!(text, r#"{"done":true,"bond":5,"bass":true,"b":true}"#);
+        assert_eq!(text, r#"{"done":true,"bond":5,"bass":true,"bass_looked":true}"#);
         assert_eq!(serde_json::from_str::<Record>(&text).unwrap(), r);
         // A test build's mark of the keys is not read
         let old: Record = serde_json::from_str(r#"{"done":true,"keys":12345}"#).unwrap();

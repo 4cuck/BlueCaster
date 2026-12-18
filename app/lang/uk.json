@@ -913,7 +913,7 @@
   "ui.dev.multi_tws_shift": "Зсув у парі",
   "ui.dev.multi_tws_shift_hint": "Тягніть у бік, куди має зміститися звук. Зберігається, доки пару додано.",
   "ui.dev.multi_volume_together": "Гучність разом",
-  "ui.dev.multi_no_volume": "%s не приймає гучність від ПК: використовуйте його кнопки.",
+  "ui.dev.multi_no_volume": "Регулюйте гучність кнопками на %s.",
   "ui.dev.multi_remove": "Видалити",
   "ui.dev.multi_stop_here": "Зупинити відтворення тут",
   "ui.dev.multi_waiting": "Очікування потоку",

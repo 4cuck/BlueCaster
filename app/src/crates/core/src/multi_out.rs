@@ -442,7 +442,8 @@ impl MultiOut {
                 return;
             }
         }
-        if paired {
+        // Nothing added: the stream's headphones play alone, in stereo
+        if paired || s.wanted.is_empty() {
             return;
         }
         if PRIMARY_PICK.get() != pick {
@@ -1301,6 +1302,9 @@ mod tests {
     fn a_tws_pair_plays_left_and_right_swapped_mono_and_shifted() {
         let m = MultiOut::default();
         let (one, two) = ([0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 2]);
+        // Nothing added: the stream's headphones stay stereo
+        m.set_pick([9; 6], Pick::Left);
+        assert_eq!(m.primary_pick(), Pick::Stereo);
         m.add(one, "One".into(), true).unwrap();
         assert_eq!(m.add(two, "Two".into(), true), Err("tws"));
         assert_eq!((m.primary_pick(), m.status()[0].pick), (Pick::Left, Pick::Right));

@@ -913,7 +913,7 @@
   "ui.dev.multi_tws_shift": "Pair shift",
   "ui.dev.multi_tws_shift_hint": "Drag towards the side the sound should move to. Kept while the pair is added.",
   "ui.dev.multi_volume_together": "Volume together",
-  "ui.dev.multi_no_volume": "%s does not take a volume from the PC: use its own buttons.",
+  "ui.dev.multi_no_volume": "Adjust the volume with the buttons on %s.",
   "ui.dev.multi_remove": "Remove",
   "ui.dev.multi_stop_here": "Stop playing here",
   "ui.dev.multi_waiting": "Waiting for a stream",

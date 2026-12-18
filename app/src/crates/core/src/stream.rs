@@ -1639,7 +1639,7 @@ pub(crate) fn look_from_scan(
     seen: &bt_host::LeScanResult,
     saved: &[crate::devices::SavedDevice],
 ) {
-    use crate::le_gatt_check::{due, look};
+    use crate::le_gatt_check::{due_for_bass, look};
     if !seen.connectable || !host.le_ready() {
         return;
     }
@@ -1653,7 +1653,7 @@ pub(crate) fn look_from_scan(
         Some(Ok(k)) if k.ltk.is_some() && k.identity_addr == id => k,
         _ => return,
     };
-    if !due(inner.le_gatt_record(&addr).as_ref(), keys.generation) {
+    if !due_for_bass(inner.le_gatt_record(&addr).as_ref(), keys.generation) {
         return;
     }
     if host.le_devices().iter().any(|d| d.connected) || host.le_broadcast_streaming() {

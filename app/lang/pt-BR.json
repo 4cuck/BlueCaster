@@ -913,7 +913,7 @@
   "ui.dev.multi_tws_shift": "Defasagem do par",
   "ui.dev.multi_tws_shift_hint": "Arraste para o lado para onde o som deve ir. Mantido enquanto o par estiver adicionado.",
   "ui.dev.multi_volume_together": "Volume em conjunto",
-  "ui.dev.multi_no_volume": "%s não aceita o volume do PC: use os botões dele.",
+  "ui.dev.multi_no_volume": "Ajuste o volume pelos botões de %s.",
   "ui.dev.multi_remove": "Remover",
   "ui.dev.multi_stop_here": "Parar de reproduzir aqui",
   "ui.dev.multi_waiting": "Aguardando uma transmissão",

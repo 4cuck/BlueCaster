@@ -913,7 +913,7 @@
   "ui.dev.multi_tws_shift": "페어 간 시차",
   "ui.dev.multi_tws_shift_hint": "소리를 옮길 쪽으로 드래그하세요. 페어가 추가된 동안 유지됩니다.",
   "ui.dev.multi_volume_together": "볼륨 함께 조절",
-  "ui.dev.multi_no_volume": "%s은(는) PC의 볼륨을 받지 않습니다. 기기 버튼을 사용하세요.",
+  "ui.dev.multi_no_volume": "%s의 버튼으로 볼륨을 조절하세요.",
   "ui.dev.multi_remove": "제거",
   "ui.dev.multi_stop_here": "여기서 재생 중지",
   "ui.dev.multi_waiting": "스트림 대기 중",

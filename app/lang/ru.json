@@ -913,7 +913,7 @@
   "ui.dev.multi_tws_shift": "Сдвиг в паре",
   "ui.dev.multi_tws_shift_hint": "Тяните в сторону, куда должен сместиться звук. Сохраняется, пока пара добавлена.",
   "ui.dev.multi_volume_together": "Громкость вместе",
-  "ui.dev.multi_no_volume": "%s не принимает громкость от ПК: используйте его кнопки.",
+  "ui.dev.multi_no_volume": "Регулируйте громкость кнопками на %s.",
   "ui.dev.multi_remove": "Удалить",
   "ui.dev.multi_stop_here": "Остановить воспроизведение здесь",
   "ui.dev.multi_waiting": "Ожидание потока",

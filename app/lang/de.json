@@ -913,7 +913,7 @@
   "ui.dev.multi_tws_shift": "Versatz im Paar",
   "ui.dev.multi_tws_shift_hint": "Zur Seite ziehen, auf die der Klang wandern soll. Bleibt erhalten, solange das Paar hinzugefügt ist.",
   "ui.dev.multi_volume_together": "Lautstärke gemeinsam",
-  "ui.dev.multi_no_volume": "%s nimmt keine Lautstärke vom PC an: die eigenen Tasten verwenden.",
+  "ui.dev.multi_no_volume": "Lautstärke über die Tasten an %s einstellen.",
   "ui.dev.multi_remove": "Entfernen",
   "ui.dev.multi_stop_here": "Wiedergabe hier beenden",
   "ui.dev.multi_waiting": "Warten auf Stream",

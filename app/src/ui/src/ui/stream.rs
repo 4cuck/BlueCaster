@@ -752,7 +752,11 @@ pub fn mic_badge(id: impl Into<ElementId>, profile: Option<&Profile>, cx: &App) 
     }
     let profile = profile?;
     let voice = snap.stream.voice.as_ref();
-    let tws = snap.outputs.iter().any(|o| o.tws.is_some());
+    // Only where the microphone would be used: Off and muted say so as before
+    let tws = snap.outputs.iter().any(|o| o.tws.is_some())
+        && !profile.mic_muted
+        && ui_model::profile::headset_mode(&profile.headset_mic, snap.settings.developer_mode)
+            != ipc::HeadsetMicMode::Off;
     let content: Vec<AnyElement> = match voice {
         Some(v) => vec![
             div().child(voice_codec_name(&v.codec)).into_any_element(),

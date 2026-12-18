@@ -913,7 +913,7 @@
   "ui.dev.multi_tws_shift": "Çift kayması",
   "ui.dev.multi_tws_shift_hint": "Sesin kayması gereken tarafa sürükleyin. Çift eklendiği sürece korunur.",
   "ui.dev.multi_volume_together": "Ses birlikte",
-  "ui.dev.multi_no_volume": "%s bilgisayardan ses düzeyi almıyor: kendi tuşlarını kullanın.",
+  "ui.dev.multi_no_volume": "Ses düzeyini %s üzerindeki tuşlarla ayarlayın.",
   "ui.dev.multi_remove": "Kaldır",
   "ui.dev.multi_stop_here": "Burada çalmayı durdur",
   "ui.dev.multi_waiting": "Akış bekleniyor",

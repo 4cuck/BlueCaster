@@ -913,7 +913,7 @@
   "ui.dev.multi_tws_shift": "Desfase de la pareja",
   "ui.dev.multi_tws_shift_hint": "Arrastra hacia el lado al que debe moverse el sonido. Se mantiene mientras la pareja esté añadida.",
   "ui.dev.multi_volume_together": "Volumen conjunto",
-  "ui.dev.multi_no_volume": "%s no acepta el volumen del PC: usa sus propios botones.",
+  "ui.dev.multi_no_volume": "Ajusta el volumen con los botones de %s.",
   "ui.dev.multi_remove": "Quitar",
   "ui.dev.multi_stop_here": "Dejar de reproducir aquí",
   "ui.dev.multi_waiting": "Esperando una transmisión",
