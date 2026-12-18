@@ -551,6 +551,10 @@ NEGOTIATION = {
     # Left alone: no feature write listed, spatial audio on, another name
     'oppo-no-write': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-no-write'], 'lhdcv5', OPPO_NAME),
     'oppo-spatial': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-spatial'], 'lhdcv5', OPPO_NAME),
+    'oppo-x3': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-product', '067410',
+                                      '--device-id', '1:02B0:0000'] + OTHER_NAME, 'lhdcv5', ['--device-name', 'test']),
+    'oppo-shared-chip': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-product', '064C12',
+                                               '--device-id', '1:02B0:0000'], 'lhdcv5', OPPO_TWICE),
     'oppo-other-vendor': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'] + OTHER_VENDOR, 'lhdcv5', OPPO_NAME),
     # OPPO's noise control, batteries and presets while the stream runs
     # (developer mode only for now): read after Hi-Res, nothing written
@@ -936,6 +940,9 @@ LOG_CHECKS = {
                            ('bluecaster.log', ENCODED_1000, 2)],
     'oppo-no-write': [('sink.log', 'OPPO control: 0403', False), ('bluecaster.log', ENCODED_400, True)],
     'oppo-spatial': [('sink.log', 'OPPO control: 0403', False), ('bluecaster.log', ENCODED_400, True)],
+    'oppo-x3': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, True)],
+    'oppo-shared-chip': [('sink.log', 'OPPO control: 0103', 1), ('sink.log', 'OPPO control: 0403', False),
+                         ('sink.log', 'OPPO control: 041A', False), ('bluecaster.log', ENCODED_400, 2)],
     'oppo-other-vendor': [('sink.log', 'OPPO control', False), ('bluecaster.log', ENCODED_400, True)],
     'oppo-control': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, 2),
                      ('sink.log', 'OPPO control: 010C 0101', True), ('sink.log', 'OPPO control: 0106', True),

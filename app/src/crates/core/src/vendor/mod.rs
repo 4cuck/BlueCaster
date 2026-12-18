@@ -1150,7 +1150,7 @@ mod tests {
         let serial = "00001101-0000-1000-8000-00805f9b34fb";
         // realme Buds Air7: OPPO's service and Bestechnic's Device ID. realme
         // takes it for noise control (its product id decides what is
-        // offered); OPPO's Hi-Res switch goes by the Device ID and leaves it.
+        // offered). The Hi-Res path needs the X3 product ID before a write.
         let air7 = records(&["0000079A-D102-11E1-9B23-00025B00A5A5", serial], Some((ID_SOURCE_BLUETOOTH, 0x02B0)));
         assert_eq!(claims(&air7), [Claim::ServiceOverDeviceId, Claim::Neither]);
         // realme Buds T200x: Jieli's Device ID, the same
