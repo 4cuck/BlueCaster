@@ -219,7 +219,7 @@ Windows 通过此适配器配对过的耳机可以保留这些配对。
 | **来自 Wi-Fi 驱动程序** | Marvell | 请保持 Wi-Fi 开启 |
 | **来自固件文件夹** | Intel | 请参阅 [Intel 详情](#intel-details) |
 | **可选** | Broadcom | 请参阅 [Broadcom 详情](#broadcom-details) |
-| **不需要** | CSR、Barrot、Actions | |
+| **不需要** | CSR、Barrot、Actions、Realtek RTL8761C | |
 
 加载后，标签显示**已加载**或**未加载**。
 
@@ -247,8 +247,11 @@ Windows 通过此适配器配对过的耳机可以保留这些配对。
 |:--------|:-----------------|:---------|:------|
 | Realtek | TP-Link UB500、RTL8761BU | 来自 Realtek 的驱动程序，或[下载](#firmware) | 测试最充分 |
 | Realtek | RTL8852BD（`0BDA:B853`）、RTL8852BT、RTL8922A | 来自 Realtek 的 Windows 驱动程序，或日志中列出的文件 | 尚未在实际硬件上测试 |
+| Realtek | RTL8761C 适配器（ASUS USB-BT540、USB-BT600、Edimax `7392:F611`） | 无需固件 | 开箱即用 |
+| Realtek | RTL8922D | – | 不支持（[帮助添加支持](chip-support)） |
 | CSR | CSR8510 适配器 | 无需固件 | 开箱即用 |
 | Barrot | 蓝牙 5.3 / 5.4 / 6.0 适配器（`33FA:0001`、`33FA:0010`、`33FA:0012`） | 无需固件 | 目前有两份用户报告 |
+| Barrot | 蓝牙 6.0 适配器（`33FA:0013`、`33FA:0014`） | 无需固件 | 尚未在实际硬件上测试 |
 | Marvell | Microsoft Surface Pro / Surface Book（88W8897） | 来自 Wi-Fi 驱动程序：请保持 Wi-Fi 开启 | 尚未在实际硬件上测试 |
 | Actions | ATS2851 适配器（`10D7:B012`） | 无需固件 | 尚未在实际硬件上测试 |
 | Broadcom | ASUS BT400（BCM20702）及其他 BCM20702 / BCM20703 / BCM43142 | 可选补丁（[详情](#broadcom-details)） | 不用补丁也能工作 |
@@ -257,7 +260,7 @@ Windows 通过此适配器配对过的耳机可以保留这些配对。
 | MediaTek | MT7663 | 来自 MediaTek 驱动程序的补丁文件，或日志中列出的文件 | 尚未在实际硬件上测试 |
 | Qualcomm | QCA61x4、QCA9377、WCN6855（FastConnect 6900）、WCN785x（FastConnect 7800） | 来自 Qualcomm 的驱动程序，或 linux-firmware 的 `qca/` | 尚未在实际硬件上测试 |
 | Qualcomm Atheros | AR3012 及其他 AR30xx（较旧的笔记本电脑） | 来自 Qualcomm Atheros 的驱动程序，或日志中列出的文件 | 尚未在实际硬件上测试 |
-| MediaTek、Qualcomm | MT7630、MT7650、QCA6290 | – | 不支持（[帮助添加支持](chip-support)） |
+| MediaTek、Qualcomm | MT7935、MT7630、MT7650、QCA6290 | – | 不支持（[帮助添加支持](chip-support)） |
 
 从 linux-firmware 获取的文件或日志中列出的文件，请放入固件文件夹。
 

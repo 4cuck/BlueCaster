@@ -13,6 +13,11 @@
 //! where the buds are (0x0006) and settings (0x0009) when they change.
 //! Much of it is known from a few models only, so what does not parse is
 //! skipped and counted, never fatal.
+//!
+//! Beats headphones and earbuds speak the same protocol but report no model
+//! number of Apple's: the product id of their Device ID record tells the
+//! model instead ([`Modes::by_product`]), and so which listening modes it
+//! has. A Beats model not in that table is treated as an unknown model.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -26,6 +31,8 @@ use crate::service::ServiceEvent;
 
 /// The control protocol's PSM
 pub const PSM: u16 = 0x1001;
+/// Apple's company id, the vendor of AirPods' and Beats' Device ID record
+pub const COMPANY: u16 = 0x004C;
 
 const KIND_CONNECT: u8 = 0x00;
 const KIND_CONNECTED: u8 = 0x01;
@@ -230,6 +237,18 @@ impl Modes {
         }
     }
 
+    /// By the product id of the Device ID record (vendor Apple), for Beats
+    /// models, which report no model number of Apple's. Only models whose
+    /// modes are known well are listed. None: not such a Beats model
+    /// (AirPods go by their model number; other Beats models are probed).
+    fn by_product(product: u16) -> Option<Modes> {
+        match product {
+            // Fit Pro, Studio Buds +, Studio Pro, Powerbeats Fit
+            0x2012 | 0x2016 | 0x2017 | 0x202F => Some(Modes::Basic),
+            _ => None,
+        }
+    }
+
     fn list(self) -> Vec<NoiseMode> {
         match self {
             Modes::Waiting | Modes::None => Vec::new(),
@@ -253,6 +272,9 @@ struct Buds {
     /// Until when the device info is waited for; then a model not told is
     /// probed
     info_until: Option<Instant>,
+    /// The modes came from the product id ([`Modes::by_product`]): neither
+    /// the device info nor a mode the earbuds report changes them
+    by_product: bool,
     /// For the log, which counts what came
     counts: Counts,
 }
@@ -268,15 +290,25 @@ struct Counts {
 }
 
 impl Buds {
+    #[cfg(test)]
     fn new() -> Buds {
-        Buds {
+        Buds::for_product(None)
+    }
+
+    /// `product`: the product id of the Device ID record (vendor Apple)
+    fn for_product(product: Option<u16>) -> Buds {
+        let known = product.and_then(Modes::by_product);
+        let mut buds = Buds {
             status: BudsStatus::default(),
-            modes: Modes::Waiting,
+            modes: known.unwrap_or(Modes::Waiting),
             refused: Vec::new(),
             asked: None,
             info_until: None,
+            by_product: known.is_some(),
             counts: Counts::default(),
-        }
+        };
+        buds.update_modes();
+        buds
     }
 
     fn update_modes(&mut self) {
@@ -311,6 +343,9 @@ impl Buds {
                 }
             }
             Packet::Setting { .. } => self.counts.other += 1,
+            Packet::DeviceInfo { .. } if self.by_product => {
+                tracing::info!("AirPods: device info (the model told by its Device ID)");
+            }
             Packet::DeviceInfo { model } => {
                 let known = model.as_deref().and_then(Modes::by_model);
                 tracing::info!(
@@ -357,6 +392,14 @@ impl Buds {
         {
             tracing::info!("AirPods: asked for {asked:?}, they keep {mode:?}");
             self.refused.push(asked);
+        }
+        if self.by_product {
+            // The model's modes stay as the table says; a mode outside them
+            // is not shown
+            self.refused.retain(|m| *m != mode);
+            self.update_modes();
+            self.status.noise = self.modes.list().contains(&mode).then_some(mode);
+            return;
         }
         // A mode reported: they have noise control, whatever the model said
         match self.modes {
@@ -428,10 +471,24 @@ pub struct Session {
 impl Session {
     /// Starts the thread for `device`, the device being streamed to. What
     /// it learns goes to `events` as [`ServiceEvent::Buds`].
-    pub fn start(host: Arc<BtHost>, device: [u8; 6], events: Sender<ServiceEvent>) -> Option<Session> {
+    /// `product`: the product id of its Device ID record (vendor Apple), if
+    /// any; it tells Beats models apart.
+    pub fn start(
+        host: Arc<BtHost>,
+        device: [u8; 6],
+        product: Option<u16>,
+        events: Sender<ServiceEvent>,
+    ) -> Option<Session> {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(std::sync::Mutex::new(None));
-        let buds = Buds::new();
+        let buds = Buds::for_product(product);
+        if buds.by_product {
+            tracing::info!(
+                "AirPods: Beats product 0x{:04X} by its Device ID, listening modes {:?}",
+                product.unwrap_or_default(),
+                buds.status.noise_modes
+            );
+        }
         let thread_tx = tx.clone();
         let thread_status = status.clone();
         let spawned = std::thread::Builder::new().name("airpods".into()).spawn(move || {
@@ -554,7 +611,7 @@ fn run(
             && let Some(id) = channel
         {
             connecting = None;
-            register(host, id);
+            register(host, id, !buds.by_product);
             buds.info_until = Some(Instant::now() + INFO_WAIT);
         }
         let wake = [connecting, next_open.filter(|_| channel.is_none()), buds.deadline()].into_iter().flatten().min();
@@ -588,7 +645,7 @@ fn run(
                 // The connect answer came: the rest at once
                 if was_connecting && matches!(parse(&data), Some(Packet::Connected { .. })) {
                     connecting = None;
-                    register(host, id);
+                    register(host, id, !buds.by_product);
                     buds.info_until = Some(Instant::now() + INFO_WAIT);
                 }
                 publish(&buds, &mut sent, true);
@@ -629,13 +686,14 @@ fn start(host: &BtHost, id: u32) -> Option<Instant> {
     Some(Instant::now() + CONNECT_WAIT)
 }
 
-/// What the host can do, then the notifications
-fn register(host: &BtHost, id: u32) {
-    let features = host.l2cap_send(id, command(OP_HOST_FEATURES, &HOST_FEATURES)).wait();
+/// What the host can do (`features`: not to Beats models, which have no
+/// mode it unlocks), then the notifications
+fn register(host: &BtHost, id: u32, features: bool) {
+    let features = features.then(|| host.l2cap_send(id, command(OP_HOST_FEATURES, &HOST_FEATURES)).wait().is_ok());
     let notify = host.l2cap_send(id, command(OP_NOTIFY, &NOTIFY_ALL)).wait();
     tracing::info!(
         "AirPods: notifications asked for (sent: features {}, notifications {})",
-        features.is_ok(),
+        features.map_or("not asked", |f| if f { "true" } else { "false" }),
         notify.is_ok()
     );
 }
@@ -824,5 +882,128 @@ mod tests {
         assert_eq!(b.counts.unparsed, 5);
         b.on_packet(&hex("04 00 04 00 2B 00 01 02"));
         assert_eq!(b.counts.other, 1);
+    }
+
+    #[test]
+    fn beats_modes_by_product_id() {
+        use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+        // Fit Pro, Studio Buds +, Studio Pro, Powerbeats Fit: offered at once,
+        // no device info waited for
+        for pid in [0x2012, 0x2016, 0x2017, 0x202F] {
+            let b = Buds::for_product(Some(pid));
+            assert_eq!(b.status.noise_modes, [Off, Anc, Transparency], "{pid:#06X}");
+            assert_eq!(b.deadline(), None);
+        }
+        // Not in the table: other Beats models (Studio3, Solo Pro, Studio
+        // Buds, Powerbeats Pro 2, Solo 4, Beats 360 ...) and every AirPods,
+        // as before: the device info is waited for, then they are probed
+        for pid in [None, Some(0x2009), Some(0x200C), Some(0x2011), Some(0x201D), Some(0x2025), Some(0x2038)]
+            .into_iter()
+            .chain([Some(0x2014), Some(0x201B)])
+        {
+            let b = Buds::for_product(pid);
+            assert_eq!(b.modes, Modes::Waiting, "{pid:?}");
+            assert!(!b.by_product);
+        }
+        let mut b = Buds::for_product(Some(0x2009));
+        b.info_until = Some(Instant::now());
+        assert!(b.check_deadlines(Instant::now()));
+        assert_eq!(b.status.noise_modes.len(), 4);
+    }
+
+    #[test]
+    fn beats_in_the_table_keep_its_modes() {
+        use NoiseMode::{NoiseCancellation as Anc, Off, Transparency};
+        let mut b = Buds::for_product(Some(0x2016));
+        // The device info of an unknown model, or of a known AirPods model
+        // without noise control, changes nothing
+        b.on_packet(&info("B9999"));
+        b.on_packet(&info("A3050"));
+        assert_eq!(b.status.noise_modes, [Off, Anc, Transparency]);
+        // The echo of each mode written
+        for (frame, mode) in [
+            ("04 00 04 00 09 00 0D 01 00 00 00", Off),
+            ("04 00 04 00 09 00 0D 02 00 00 00", Anc),
+            ("04 00 04 00 09 00 0D 03 00 00 00", Transparency),
+        ] {
+            assert_eq!(noise_setting(mode), hex(frame));
+            b.asked = Some((mode, Instant::now() + ECHO_TIMEOUT));
+            b.on_packet(&hex(frame));
+            assert_eq!(b.status.noise, Some(mode));
+            assert!(b.asked.is_none());
+        }
+        // Adaptive reported: not one of the model's, not shown nor offered
+        b.on_packet(&hex("04 00 04 00 09 00 0D 04 00 00 00"));
+        assert_eq!(b.status.noise, None);
+        assert_eq!(b.status.noise_modes, [Off, Anc, Transparency]);
+        // Off refused: not offered again until reported
+        b.asked = Some((Off, Instant::now() + ECHO_TIMEOUT));
+        b.on_packet(&hex("04 00 04 00 09 00 0D 02 00 00 00"));
+        assert_eq!(b.status.noise_modes, [Anc, Transparency]);
+        b.on_packet(&hex("04 00 04 00 09 00 0D 01 00 00 00"));
+        assert_eq!(b.status.noise_modes, [Off, Anc, Transparency]);
+        // No answer to a mode: the table's modes stay
+        b.asked = Some((Anc, Instant::now()));
+        assert!(!b.check_asked(Instant::now()));
+        assert_eq!(b.status.noise_modes, [Off, Anc, Transparency]);
+    }
+
+    #[test]
+    fn beats_battery_of_headphones_and_earbuds() {
+        // Headphones (Studio Pro): one battery, shown for both sides
+        let mut b = Buds::for_product(Some(0x2017));
+        b.on_packet(&hex("04 00 04 00 04 00 01 01 01 37 01 01"));
+        assert_eq!(b.status.left, Some(BudBattery { percent: 55, charging: true }));
+        assert_eq!(b.status.right, b.status.left);
+        assert_eq!(b.status.case, None);
+        assert_eq!(ipc::buds_level(&b.status), Some(55));
+        // Earbuds (Fit Pro): each bud, the case reported absent
+        let mut b = Buds::for_product(Some(0x2012));
+        b.on_packet(&hex("04 00 04 00 04 00 03 04 01 5A 02 01 02 01 50 02 01 08 01 00 04 01"));
+        assert_eq!(b.status.left.unwrap().percent, 90);
+        assert_eq!(b.status.right.unwrap().percent, 80);
+        assert_eq!(b.status.case, None);
+        // A Beats model not in the table: the same
+        let mut b = Buds::for_product(Some(0x2025));
+        b.on_packet(&hex("04 00 04 00 04 00 01 01 01 2A 02 01"));
+        assert_eq!(ipc::buds_level(&b.status), Some(42));
+    }
+
+    #[test]
+    fn airpods_unchanged_without_a_beats_product() {
+        // The device info still decides for AirPods, with or without their
+        // product id
+        for pid in [None, Some(0x2024)] {
+            let mut b = Buds::for_product(pid);
+            b.on_packet(&info("A3048"));
+            assert_eq!(b.status.noise_modes.len(), 4);
+            let mut b = Buds::for_product(pid);
+            b.on_packet(&info("A3050"));
+            assert!(b.status.noise_modes.is_empty());
+            // A reported mode widens a model without noise control, as before
+            b.on_packet(&hex("04 00 04 00 09 00 0D 02 00 00 00"));
+            assert_eq!(b.status.noise_modes.len(), 3);
+        }
+    }
+
+    #[test]
+    fn only_known_safe_opcodes_are_sent() {
+        // Opcodes never sent: routing, rename, keys and the like
+        const NEVER: [u16; 5] = [0x0010, 0x0014, 0x0017, 0x001A, 0x0030];
+        let mut sent = vec![command(OP_HOST_FEATURES, &HOST_FEATURES), command(OP_NOTIFY, &NOTIFY_ALL)];
+        sent.extend(
+            [NoiseMode::Off, NoiseMode::NoiseCancellation, NoiseMode::Transparency, NoiseMode::Adaptive]
+                .map(noise_setting),
+        );
+        for p in &sent {
+            let opcode = u16_at(p, 4).unwrap();
+            assert!(!NEVER.contains(&opcode), "{opcode:#06X}");
+            assert!([OP_HOST_FEATURES, OP_NOTIFY, OP_SETTING].contains(&opcode));
+            // The only setting written is the listening mode
+            if opcode == OP_SETTING {
+                assert_eq!(p[6], SETTING_LISTENING_MODE);
+            }
+        }
+        assert_eq!(CONNECT[0], KIND_CONNECT);
     }
 }

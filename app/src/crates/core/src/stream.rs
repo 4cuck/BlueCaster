@@ -1730,8 +1730,8 @@ fn probe_makers(
     let found_before = inner.kept_probed(&bt_host::addr_str(&req.device));
     let mut added = 0;
     for id in vendor::probe::candidates(req.device, records, kept) {
-        let Some(v) = vendor::vendor(id).filter(|v| inner.developer() || !v.untested) else { continue };
-        let Some(control) = v.control.as_ref() else { continue };
+        let Some(v) = vendor::vendor(id) else { continue };
+        let Some(control) = v.control_in(inner.developer()) else { continue };
         let pick = if found_before.as_deref() == Some(id) {
             tracing::info!("{}: an earlier connection's probe found the earbuds theirs", v.name);
             Pick::Claimed
@@ -1742,6 +1742,38 @@ fn probe_makers(
         added += 1;
     }
     added
+}
+
+/// Earbuds no maker's Device ID or own service claims: the maker found by
+/// its LE advertisement alone ([`vendor::probe::advertised`]) added last to
+/// `list`, while LE runs and unless its protocol is used only in developer
+/// mode and that is off. Its session scans once, briefly and quietly, and
+/// opens nothing without a match. Whether it was added.
+fn advertised_maker(
+    inner: &Inner,
+    host: &BtHost,
+    req: &StreamRequest,
+    records: &mut Records,
+    kept: Option<&str>,
+    list: &mut Vec<(vendor::control::Pick, &'static str, &'static vendor::control::Control)>,
+) -> bool {
+    use vendor::control::Pick;
+    // A maker claims them, or developer mode's Always names one: no scan
+    if list.iter().any(|&(pick, ..)| matches!(pick, Pick::Claimed | Pick::Always)) {
+        return false;
+    }
+    let le = host.le_ready() || host.asha_ready();
+    let Some(records) = records.get(host, req.device) else { return false };
+    let Some(v) = vendor::probe::advertised(req.device, records, kept, le).and_then(vendor::vendor) else {
+        return false;
+    };
+    let Some(control) = v.control_in(inner.developer()) else { return false };
+    if list.iter().any(|&(_, name, _)| name == v.name) {
+        return false;
+    }
+    tracing::info!("{}: tried last, by its LE advertisement", v.name);
+    list.push((Pick::Advertised, v.name, control));
+    true
 }
 
 /// Whether the device lists a codec AirPods never offer (they list SBC and AAC)
@@ -3134,8 +3166,19 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         && inner.developer()
         && (maybe_airpods || vendor::mode(vendor::APPLE) == vendor::Mode::Always)
         && vendor_made(&host, &req, &mut records, kept.as_deref(), vendor::APPLE);
+    // Apple's product id in the Device ID record: Beats models are told by
+    // it, as they report no model number of Apple's
+    let apple_product = if airpods {
+        records
+            .get(&host, req.device)
+            .and_then(bt_host::device_id)
+            .filter(|d| (d.source, d.vendor) == (bt_host::ID_SOURCE_BLUETOOTH, vendor::apple::COMPANY))
+            .map(|d| d.product)
+    } else {
+        None
+    };
     if airpods {
-        inner.start_apple(host.clone(), req.device);
+        inner.start_apple(host.clone(), req.device, apple_product);
     }
     // Other makers' earbuds: noise control over their own control service
     // ([`vendor::control`]), of every maker whose earbuds these may be: those
@@ -3148,8 +3191,8 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     } else {
         let mut list = Vec::new();
         let mut asked = 0;
-        for v in vendor::VENDORS.iter().filter(|v| inner.developer() || !v.untested) {
-            let Some(control) = v.control.as_ref() else { continue };
+        for v in vendor::VENDORS {
+            let Some(control) = v.control_in(inner.developer()) else { continue };
             let theirs = match vendors_checked.iter().find(|(id, _)| *id == v.id) {
                 // Told already (its codec switch): not asked, nor logged, again
                 Some(&(_, theirs)) => theirs,
@@ -3163,6 +3206,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             }
         }
         let probed = probe_makers(inner, &host, &req, &mut records, kept.as_deref(), &mut list);
+        advertised_maker(inner, &host, &req, &mut records, kept.as_deref(), &mut list);
         let found_by = inner.clone();
         let device = addr.clone();
         let makers =
@@ -3902,7 +3946,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         beside_after = Instant::now() + BESIDE_STATUS_HOLD;
         // The control channel went with the connection
         if airpods {
-            inner.start_apple(host.clone(), req.device);
+            inner.start_apple(host.clone(), req.device, apple_product);
         } else if let Some(m) = &makers {
             // From the maker tried last: those before it were not the earbuds'
             inner.start_earbuds_control(m.clone(), host.clone(), req.device);

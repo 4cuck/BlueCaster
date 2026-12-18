@@ -34,10 +34,10 @@ nav_order: 2.5
 | 通用 RTL8761B 适配器 | Realtek RTL8761BU | 0BDA:A729 | USB 适配器 | ✅ | 固件 `rtl8761bu`。不支持 LE Audio | [#66](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/66)、[#86](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/86) |
 | Realtek RTL8852BE（笔记本电脑） | Realtek RTL8852BU | 0BDA:4853 | 内置 | ✅ | 固件 `rtl8852bu` | [#81](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/81) |
 | ASUS BT400 | Broadcom BCM20702 | 0B05:17CB | USB 适配器 | ✅ | 无需固件文件 | [#18](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/18)、[#27](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/27)、[#30](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/30) |
-| ASUS USB-BT600 | Realtek | 0B05:1D70 | USB 适配器 | ✅ | LE Audio 和 Auracast（最多同时两路广播） | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
-| ASUS USB-BT540 | Realtek | 0B05:1BEF | USB 适配器 | ✅ | LE Audio，包括麦克风 | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
-| “Realtek Bluetooth 6.0”适配器 | Realtek RTL8761B | 0BDA:A760 | USB 适配器 | ✅ | 尚不能自动检测。不支持 LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
-| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek | 7392:F611 | USB 适配器 | ✅ | 无需固件文件。支持 LE Audio 和 Auracast（仅测试了公开广播） | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| ASUS USB-BT600 | Realtek RTL8761C | 0B05:1D70 | USB 适配器 | ✅ | LE Audio 和 Auracast（最多同时两路广播） | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
+| ASUS USB-BT540 | Realtek RTL8761C | 0B05:1BEF | USB 适配器 | ✅ | LE Audio，包括麦克风 | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
+| “Realtek Bluetooth 6.0”适配器 | Realtek RTL8761B | 0BDA:A760 | USB 适配器 | ✅ | 不支持 LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek RTL8761C | 7392:F611 | USB 适配器 | ✅ | 无需固件文件。支持 LE Audio 和 Auracast（仅测试了公开广播） | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | CSR8510 A10 适配器 | CSR8510 | 0A12:0001 | USB 适配器 | ✅ | 无需固件文件 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | 内置 | ✅ | AAC 和 LDAC。固件为 linux-firmware `intel/` 中的 `ibt-0180-0041` 或 `ibt-1040-0041`（日志中会写明） | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261)、[#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | 内置 | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |

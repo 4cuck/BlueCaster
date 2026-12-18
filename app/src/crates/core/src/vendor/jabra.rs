@@ -1,6 +1,6 @@
-//! Noise control of Jabra earbuds and headsets that speak GN's own protocol
-//! over a serial port channel, while a stream runs ([`CONTROL`]). Their
-//! battery is not used.
+//! Noise control, the music equalizer and the battery of Jabra earbuds and
+//! headsets that speak GN's own protocol over a serial port channel, while
+//! a stream runs ([`CONTROL`]).
 //!
 //! A frame is `destination | source | sequence | kind and length | command
 //! | sub-command | data`; 04 is the headset, 09 the app. The fourth byte
@@ -30,14 +30,24 @@
 //! ours the headset may push the mode it leaves, so pushes are ignored for
 //! a moment then. The mode is also read every 15 seconds.
 //!
-//! The music equalizer is offered as the maker's app's presets. The headset
-//! keeps no preset, only a curve: choosing a preset turns the equalizer on
-//! and writes the preset's curve whole. The preset in force is the one
-//! whose curve the headset reports (the flat one while the equalizer is
-//! off); a curve of no preset shows none. Custom bands are not offered, as
-//! the gains' unit is not known. It is read after noise control's reads and
-//! shown once both of its reads are answered in their format; a preset is
-//! shown once a read-back reports its curve. Multipoint cannot be switched.
+//! The music equalizer: the headset reports its curve, a master gain and
+//! per band its largest gain (quarter dB), its frequency (times 3), its gain
+//! (1/60 dB) and its width. The custom bands are offered in half dB steps
+//! within each band's largest gain. The headset keeps no preset, only the
+//! curve: the maker's app's presets are gains in percent of each band's
+//! largest one, offered for five bands, the one in force found by its
+//! curve. A write sends the whole curve, the master gain, frequencies and
+//! widths as read: a curve with any gain turns the equalizer on first, a
+//! flat one turns it off after. The switch is never read (the headset
+//! refuses that read). A write is shown once the curve read back reports it.
+//! It is read after noise control's reads. Multipoint cannot be switched.
+//!
+//! The battery is read with the equalizer and every 15 seconds; the
+//! headset also sends it when a bud goes in or out of the case. Headsets
+//! report one level, shown for both sides. Earbuds report the bud that holds
+//! the link and a list of the other parts (the other bud, the case): the
+//! bud not in the list is the one that holds the link, or the earbuds tell
+//! which one in an event. A level of 0 means that part does not report.
 //!
 //! While another app controls the headset ([`control::Protocol::observe`]),
 //! the mode and the equalizer are taken from the headset's answers to that
@@ -51,7 +61,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use bt_host::BtHost;
-use ipc::{EqStatus, NoiseMode};
+use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
 use super::control::{self, Control, Out};
@@ -144,35 +154,39 @@ const EVENTS: [u8; 2] = [0x0D, 0x4C];
 const NOISE_EVENTS: u32 = 0x0000_0200;
 /// An event of the mode: its id and the parameter, then the mode
 const NOISE_EVENT: [u8; 2] = [0x09, 0x01];
-/// The music equalizer: off (flat) or the curve
+/// The music equalizer's switch: written only (the headset refuses its
+/// read)
 const EQ_MODE: [u8; 2] = [0x13, 0x7E];
 const EQ_OFF: u8 = 0x00;
 const EQ_ON: u8 = 0x01;
-/// The music equalizer's curve, parameter 00
+/// The music equalizer's curve, parameter 00 (all bands)
 const EQ_CURVE: [u8; 2] = [0x13, 0x7D];
 const EQ_CURVE_PARAM: u8 = 0x00;
-/// The curve's bytes before the first gain, the same in every curve
-const CURVE_HEAD: [u8; 6] = [0x05, 0x00, 0x00, 0x00, 0x00, 0xB4];
-/// The bytes after each band's gain, the same in every curve: written as
-/// the maker's app writes them
-const BAND_TAILS: [&[u8]; 5] = [
-    &[0x06, 0xC2, 0x02, 0xEE],
-    &[0x06, 0x76, 0x0B, 0xB8],
-    &[0x06, 0x29, 0x2E, 0xE0],
-    &[0x06, 0x3D, 0x59, 0x10],
-    &[0x08, 0x28],
+/// Bands a curve may have: its write must fit a frame (63 bytes)
+const MAX_EQ_BANDS: u8 = 8;
+/// The maker's app's presets: their names and gains in percent of each
+/// band's largest gain, low band to high, for five bands. The first is
+/// flat.
+const PRESETS: [(&str, [i16; 5]); 6] = [
+    ("Neutral", [0, 0, 0, 0, 0]),
+    ("Speech", [-60, 0, 0, 17, -20]),
+    ("Bass boost", [60, -33, 0, 0, 0]),
+    ("Treble boost", [-20, -33, 0, 33, 40]),
+    ("Smooth", [0, 33, 0, -33, 0]),
+    ("Energize", [40, 0, -33, -17, 30]),
 ];
-/// The maker's app's presets: their names and gains, low band to high
-/// (16-bit, two's complement). The first is flat, also in force while the
-/// equalizer is off.
-const PRESETS: [(&str, [u16; 5]); 6] = [
-    ("Neutral", [0x0000, 0x0000, 0x0000, 0x0000, 0x0000]),
-    ("Speech", [0xFEF2, 0x0000, 0x0000, 0x003D, 0xFF88]),
-    ("Bass boost", [0x010E, 0xFF8A, 0x0000, 0x0000, 0x0000]),
-    ("Treble boost", [0xFFA6, 0xFF8A, 0x0000, 0x0076, 0x00F0]),
-    ("Smooth", [0x0000, 0x0076, 0x0000, 0xFF8A, 0x0000]),
-    ("Energize", [0x00B4, 0x0000, 0xFF8A, 0xFFC3, 0x00B4]),
-];
+/// Custom bands' step, tenths of a dB
+const EQ_STEP: i16 = 5;
+/// The battery: the bud that holds the link (or the headset), then the
+/// other parts
+const BATTERY: [u8; 2] = [0x12, 0x02];
+/// The parts in the battery's list
+const RIGHT_BUD: u8 = 0x04;
+const LEFT_BUD: u8 = 0x05;
+const CASE: u8 = 0x15;
+/// An event of the buds' link: its id, whether both buds are linked, and
+/// whether the right bud holds the link to this device
+const LINK_EVENT: u8 = 0x07;
 /// Destination, source, sequence, kind and length, command, sub-command
 const HEADER: usize = 6;
 /// The shortest frame: no sub-command
@@ -306,8 +320,8 @@ impl Request {
         }
         match (self.feature, self.params.as_slice()) {
             _ if self.reads_noise() => Some(Read::Noise),
-            (EQ_MODE, []) => Some(Read::EqMode),
             (EQ_CURVE, [EQ_CURVE_PARAM]) => Some(Read::EqCurve),
+            (BATTERY, []) => Some(Read::Battery),
             _ => None,
         }
     }
@@ -428,56 +442,153 @@ fn pushed_mode(a: &Answer) -> Option<u8> {
     }
 }
 
-/// The equalizer on (the curve) or off (flat) in a read's answer
-fn eq_mode(a: &Answer) -> Option<bool> {
-    match (a.feature, a.result & !LENGTH, a.data.as_slice()) {
-        (EQ_MODE, REPLY, [EQ_OFF]) => Some(false),
-        (EQ_MODE, REPLY, [EQ_ON]) => Some(true),
-        _ => None,
+/// A band of the music equalizer's curve
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Band {
+    /// Its largest gain either way, quarter dB
+    max: u8,
+    /// Its frequency, times 3
+    freq: u16,
+    /// Its gain, 1/60 dB
+    gain: i16,
+    /// Its width (Q times 4096)
+    q: u16,
+}
+
+impl Band {
+    /// Its largest gain either way, 1/60 dB
+    fn max_wire(self) -> i16 {
+        i16::from(self.max) * 15
+    }
+
+    /// Its largest gain either way, tenths of a dB
+    fn max_tenths(self) -> i16 {
+        i16::from(self.max) * 5 / 2
     }
 }
 
-/// The gains of a curve read: after the constant head, each band's gain
-/// is followed by its constant bytes
-fn curve(a: &Answer) -> Option<[u16; 5]> {
+/// The music equalizer's curve, as read
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Curve {
+    /// Written back as read
+    master: u16,
+    bands: Vec<Band>,
+}
+
+impl Curve {
+    fn gains(&self) -> Vec<i16> {
+        self.bands.iter().map(|b| b.gain).collect()
+    }
+
+    /// The presets' gains, 1/60 dB: for five bands only
+    fn presets(&self) -> Vec<Vec<i16>> {
+        if self.bands.len() != PRESETS[0].1.len() {
+            return Vec::new();
+        }
+        PRESETS
+            .iter()
+            .map(|(_, pct)| {
+                // Rounded toward zero, as the maker's app does
+                self.bands.iter().zip(pct).map(|(b, &p)| (i32::from(b.max) * i32::from(p) * 3 / 20) as i16).collect()
+            })
+            .collect()
+    }
+
+    /// The bytes of its write after the feature, with `gains` (1/60 dB)
+    fn write(&self, gains: &[i16]) -> Vec<u8> {
+        let mut out = vec![self.bands.len() as u8, EQ_CURVE_PARAM];
+        out.extend(self.master.to_be_bytes());
+        for (b, g) in self.bands.iter().zip(gains) {
+            out.extend(b.freq.to_be_bytes());
+            out.extend(g.to_be_bytes());
+            out.extend(b.q.to_be_bytes());
+        }
+        out
+    }
+
+    /// The gains of custom bands (tenths of a dB) on the wire, each within
+    /// its band; None: not one per band
+    fn wire_gains(&self, tenths: &[i16]) -> Option<Vec<i16>> {
+        (tenths.len() == self.bands.len()).then(|| {
+            self.bands
+                .iter()
+                .zip(tenths)
+                .map(|(b, &t)| (i32::from(t) * 6).clamp(-i32::from(b.max_wire()), i32::from(b.max_wire())) as i16)
+                .collect()
+        })
+    }
+
+    fn status(&self) -> EqStatus {
+        let presets = self.presets();
+        let gains = self.gains();
+        EqStatus {
+            presets: if presets.is_empty() { Vec::new() } else { PRESETS.iter().map(|p| p.0.to_string()).collect() },
+            preset: presets.iter().position(|p| *p == gains).map(|i| i as u32),
+            bands: self
+                .bands
+                .iter()
+                .map(|b| EqBand { hz: u32::from(b.freq) / 3, min: -b.max_tenths(), max: b.max_tenths(), step: EQ_STEP })
+                .collect(),
+            gains: self
+                .bands
+                .iter()
+                .map(|b| {
+                    let tenths = (f64::from(b.gain) / 6.0).round() as i16;
+                    tenths.clamp(-b.max_tenths(), b.max_tenths())
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The curve in a read's answer: `count | master gain | count x (largest
+/// gain, frequency, gain, width)`, big endian. None: another format.
+fn curve(a: &Answer) -> Option<Curve> {
     if a.feature != EQ_CURVE || a.result & !LENGTH != REPLY {
         return None;
     }
-    let head = &CURVE_HEAD[1..];
-    // The head, whether or not its first byte comes back
-    let start = (0..3).find(|&i| a.data.get(i..i + head.len()) == Some(head))? + head.len();
-    let mut gains = [0u16; 5];
-    for (i, g) in gains.iter_mut().enumerate() {
-        let at = start + i * 6;
-        *g = u16::from_be_bytes([*a.data.get(at)?, *a.data.get(at + 1)?]);
+    let (&[count, m0, m1], rest) = a.data.split_first_chunk::<3>()?;
+    if !(1..=MAX_EQ_BANDS).contains(&count) || rest.len() != 7 * usize::from(count) {
+        return None;
     }
-    Some(gains)
+    let bands: Vec<Band> = rest
+        .as_chunks::<7>()
+        .0
+        .iter()
+        .map(|&[max, f0, f1, g0, g1, q0, q1]| Band {
+            max,
+            freq: u16::from_be_bytes([f0, f1]),
+            gain: i16::from_be_bytes([g0, g1]),
+            q: u16::from_be_bytes([q0, q1]),
+        })
+        .collect();
+    bands.iter().all(|b| b.max > 0 && b.freq > 0).then(|| Curve { master: u16::from_be_bytes([m0, m1]), bands })
 }
 
-/// The bytes of a curve's write after its feature
-fn curve_write(gains: &[u16; 5]) -> Vec<u8> {
-    let mut out = CURVE_HEAD.to_vec();
-    for (g, tail) in gains.iter().zip(BAND_TAILS) {
-        out.extend(g.to_be_bytes());
-        out.extend(tail);
+/// The battery in an answer or event: the level of the bud that holds the
+/// link (or the headset's), then (part, level) of the others
+fn battery(a: &Answer) -> Option<(u8, Vec<(u8, u8)>)> {
+    if a.feature != BATTERY || !(a.event() || a.result & !LENGTH == REPLY) {
+        return None;
     }
-    out
+    let &[_flags, level, _, _, n, ref rest @ ..] = a.data.as_slice() else { return None };
+    if rest.len() != 3 * usize::from(n) {
+        return None;
+    }
+    Some((level, rest.as_chunks::<3>().0.iter().map(|&[part, _, l]| (part, l)).collect()))
 }
 
-/// The preset whose curve is in force: the flat one while the equalizer
-/// is off; None: a curve of no preset (made in the maker's app)
-fn preset_in_force(on: Option<bool>, gains: &[u16; 5]) -> Option<usize> {
-    if on == Some(false) {
-        return Some(0);
-    }
-    PRESETS.iter().position(|p| p.1 == *gains)
+/// A battery level; None: that part does not report
+fn bud_level(l: u8) -> Option<BudBattery> {
+    (1..=100).contains(&l).then_some(BudBattery { percent: l, charging: false })
 }
 
-fn eq_status(preset: Option<usize>) -> EqStatus {
-    EqStatus {
-        presets: PRESETS.iter().map(|p| p.0.to_string()).collect(),
-        preset: preset.map(|i| i as u32),
-        ..EqStatus::default()
+/// Which bud holds the link, from an event of the buds' link: true the
+/// right one
+fn link_holder(a: &Answer) -> Option<bool> {
+    match (a.event(), a.feature, a.data.as_slice()) {
+        (true, EVENTS, &[LINK_EVENT, _, right]) => Some(right == 1),
+        _ => None,
     }
 }
 
@@ -493,20 +604,22 @@ enum Asked {
     /// The event mask's read, and its write with noise control's bit
     Events,
     Subscribe(u32),
-    /// Reads of the equalizer: on or off, the curve
-    EqMode,
+    /// The equalizer's curve read
     EqCurve,
-    /// A preset's writes: the equalizer on, then the curve
-    EqOn(usize),
-    EqCurveWrite(usize),
+    /// The equalizer's switch written: on before a curve with any gain,
+    /// off after a flat one
+    EqSwitch(bool),
+    /// The curve written (its gains in `eq_writing`)
+    EqWrite,
+    Battery,
 }
 
 /// What another app's read is for
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
     Noise,
-    EqMode,
     EqCurve,
+    Battery,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -540,12 +653,16 @@ struct Jabra {
     requests: Requests,
     /// The sequences of that app's reads not answered yet
     reads: VecDeque<(u8, Read)>,
-    /// The equalizer on or off, as read last
-    eq_on: Option<bool>,
     /// The curve read last
-    eq_curve: Option<[u16; 5]>,
-    /// A preset written and not read back yet
-    eq_asking: Option<usize>,
+    eq_curve: Option<Curve>,
+    /// Gains written (1/60 dB) and not read back yet
+    eq_asking: Option<Vec<i16>>,
+    /// Gains being written: the curve's write sends them
+    eq_writing: Option<Vec<i16>>,
+    /// The right bud holds the link (an event of the buds' link)
+    right_holds: Option<bool>,
+    /// A battery level is shown: read again with the mode
+    battery_shown: bool,
     /// Pauses taken after the product id or noise read went unanswered
     /// ([`SETTLE_AGAIN`])
     rounds: u8,
@@ -581,10 +698,13 @@ impl Jabra {
             }
             Asked::Events => request(self.seq, READ, EVENTS, &[]),
             Asked::Subscribe(mask) => request(self.seq, WRITE, EVENTS, &mask.to_be_bytes()),
-            Asked::EqMode => request(self.seq, READ, EQ_MODE, &[]),
             Asked::EqCurve => request(self.seq, READ, EQ_CURVE, &[EQ_CURVE_PARAM]),
-            Asked::EqOn(_) => request(self.seq, WRITE, EQ_MODE, &[EQ_ON]),
-            Asked::EqCurveWrite(i) => request(self.seq, WRITE, EQ_CURVE, &curve_write(&PRESETS[i].1)),
+            Asked::EqSwitch(on) => request(self.seq, WRITE, EQ_MODE, &[if on { EQ_ON } else { EQ_OFF }]),
+            Asked::EqWrite => {
+                let (Some(c), Some(gains)) = (&self.eq_curve, &self.eq_writing) else { return };
+                request(self.seq, WRITE, EQ_CURVE, &c.write(gains))
+            }
+            Asked::Battery => request(self.seq, READ, BATTERY, &[]),
         };
         out.send(frame);
         self.out.push_back((self.seq, asked, now + ANSWER_TIMEOUT));
@@ -602,10 +722,16 @@ impl Jabra {
     }
 
     /// No noise control on this channel; the headset answers in this
-    /// format, so its equalizer may still be there
+    /// format, so its battery and equalizer may still be there
     fn no_noise(&mut self, why: &str, now: Instant, out: &mut Out) {
         self.give_up(why);
-        self.ask(Asked::EqMode, now, out);
+        self.extras(now, out);
+    }
+
+    /// The reads after noise control's: the battery, the equalizer
+    fn extras(&mut self, now: Instant, out: &mut Out) {
+        self.ask(Asked::Battery, now, out);
+        self.ask(Asked::EqCurve, now, out);
     }
 
     /// The mode read, or pushed: the modes supported are offered, the mode
@@ -630,50 +756,73 @@ impl Jabra {
             }
             None => {
                 self.give_up("no answer");
-                // Kept open only while the equalizer is shown
-                self.wrong_place = self.eq_curve.is_none();
+                // Kept open only while the equalizer or the battery is shown
+                self.wrong_place = self.eq_curve.is_none() && !self.battery_shown;
             }
         }
     }
 
     /// Reads again after a while, once nothing else is out
     fn idle(&mut self, now: Instant) {
-        if self.phase == Phase::Ready && self.out.is_empty() && self.read_back.is_none() {
+        if (self.phase == Phase::Ready || self.battery_shown) && self.out.is_empty() && self.read_back.is_none() {
             self.next_poll = Some(now + POLL_GAP);
         }
     }
 
-    /// The equalizer read into the status: offered once both reads were
-    /// answered in their format
+    /// The curve read into the status
     fn show_eq(&mut self, out: &mut Out) {
-        let Some(gains) = self.eq_curve else { return };
-        let preset = preset_in_force(self.eq_on, &gains);
+        let Some(c) = &self.eq_curve else { return };
+        let gains = c.gains();
         if let Some(asked) = self.eq_asking.take() {
-            if preset == Some(asked) {
-                tracing::info!("Jabra: equalizer preset {asked} set");
+            if asked == gains {
+                tracing::info!("Jabra: equalizer set");
             } else {
-                tracing::info!("Jabra: the headset did not take preset {asked} (it reports {preset:?})");
+                tracing::info!("Jabra: the headset did not take the equalizer's gains");
             }
         }
-        out.status.eq = Some(eq_status(preset));
+        out.status.eq = Some(c.status());
     }
 
-    /// An equalizer answer; false: not for an equalizer request
+    /// Writes the curve with `gains` (1/60 dB): with any gain, the
+    /// equalizer on first; flat, the equalizer off after
+    fn write_eq(&mut self, gains: Vec<i16>, now: Instant, out: &mut Out) {
+        let flat = gains.iter().all(|&g| g == 0);
+        self.eq_asking = Some(gains.clone());
+        self.eq_writing = Some(gains);
+        self.ask(if flat { Asked::EqWrite } else { Asked::EqSwitch(true) }, now, out);
+    }
+
+    /// The battery into the status
+    fn show_battery(&mut self, (level, others): (u8, Vec<(u8, u8)>), out: &mut Out) {
+        let find = |part| others.iter().find(|p| p.0 == part).map(|p| p.1);
+        let (left, right, case) = (find(LEFT_BUD), find(RIGHT_BUD), find(CASE));
+        let s = &mut out.status;
+        if left.is_none() && right.is_none() && case.is_none() {
+            // A headset, or earbuds without the others: one level
+            s.left = bud_level(level);
+            s.right = s.left;
+            s.case = None;
+        } else {
+            // The bud not listed holds the link
+            let right_holds = match (left, right) {
+                (Some(_), None) => Some(true),
+                (None, Some(_)) => Some(false),
+                (Some(_), Some(_)) => None,
+                (None, None) => self.right_holds,
+            };
+            s.left = left.or((right_holds == Some(false)).then_some(level)).and_then(bud_level);
+            s.right = right.or((right_holds == Some(true)).then_some(level)).and_then(bud_level);
+            s.case = case.and_then(bud_level);
+        }
+        self.battery_shown = s.left.is_some() || s.right.is_some() || s.case.is_some();
+    }
+
+    /// An equalizer or battery answer; false: not for such a request
     fn handle_eq(&mut self, asked: Asked, a: &Answer, now: Instant, out: &mut Out) -> bool {
         match asked {
-            Asked::EqMode => match eq_mode(a) {
-                Some(on) => {
-                    self.eq_on = Some(on);
-                    self.ask(Asked::EqCurve, now, out);
-                }
-                None => {
-                    tracing::info!("Jabra: the equalizer read is not answered with on or off");
-                    self.eq_asking = None;
-                }
-            },
             Asked::EqCurve => match curve(a) {
-                Some(gains) => {
-                    self.eq_curve = Some(gains);
+                Some(c) => {
+                    self.eq_curve = Some(c);
                     self.show_eq(out);
                 }
                 None => {
@@ -681,15 +830,28 @@ impl Jabra {
                     self.eq_asking = None;
                 }
             },
-            // The headset takes the curve with the equalizer on: the mode
-            // first, then the curve, as the maker's app writes them
-            Asked::EqOn(i) | Asked::EqCurveWrite(i) if a.error() => {
-                tracing::info!("Jabra: the headset refused preset {i}");
-                self.eq_asking = None;
+            Asked::EqSwitch(_) | Asked::EqWrite if a.error() => {
+                tracing::info!("Jabra: the headset refused the equalizer's write");
+                self.eq_writing = None;
+                // A flat curve was taken: read back what is in force
+                if asked == Asked::EqSwitch(false) {
+                    self.ask(Asked::EqCurve, now, out);
+                } else {
+                    self.eq_asking = None;
+                }
             }
-            Asked::EqOn(i) => self.ask(Asked::EqCurveWrite(i), now, out),
-            // Confirmed by a read-back
-            Asked::EqCurveWrite(_) => self.ask(Asked::EqMode, now, out),
+            // The equalizer on, then the curve, as the maker's app writes them
+            Asked::EqSwitch(true) => self.ask(Asked::EqWrite, now, out),
+            Asked::EqWrite => {
+                let flat = self.eq_writing.take().is_some_and(|g| g.iter().all(|&g| g == 0));
+                // A flat curve: the equalizer off after it; then read back
+                self.ask(if flat { Asked::EqSwitch(false) } else { Asked::EqCurve }, now, out);
+            }
+            Asked::EqSwitch(false) => self.ask(Asked::EqCurve, now, out),
+            Asked::Battery => match battery(a) {
+                Some(b) => self.show_battery(b, out),
+                None => tracing::info!("Jabra: the battery is not in the format known"),
+            },
             _ => return false,
         }
         true
@@ -712,6 +874,11 @@ impl Jabra {
 
     fn handle(&mut self, a: &Answer, now: Instant, out: &mut Out) {
         if a.event() {
+            if let Some(b) = battery(a) {
+                self.show_battery(b, out);
+            } else if let Some(right) = link_holder(a) {
+                self.right_holds = Some(right);
+            }
             self.pushed(a, now, out);
             return;
         }
@@ -770,11 +937,11 @@ impl Jabra {
                 Some(mask) if mask & NOISE_EVENTS == 0 => self.ask(Asked::Subscribe(mask | NOISE_EVENTS), now, out),
                 Some(_) => {
                     tracing::info!("Jabra: the headset pushes noise control's changes");
-                    self.ask(Asked::EqMode, now, out);
+                    self.extras(now, out);
                 }
                 None => {
                     tracing::info!("Jabra: the event mask not read, the mode is read every {} s", POLL_GAP.as_secs());
-                    self.ask(Asked::EqMode, now, out);
+                    self.extras(now, out);
                 }
             },
             (Asked::Subscribe(_), Phase::Ready) => {
@@ -786,7 +953,7 @@ impl Jabra {
                         POLL_GAP.as_secs()
                     );
                 }
-                self.ask(Asked::EqMode, now, out);
+                self.extras(now, out);
             }
             (Asked::Noise, Phase::Ready) => {
                 let mode = noise_mode(a);
@@ -859,11 +1026,17 @@ impl control::Protocol for Jabra {
     }
 
     fn set_eq_preset(&mut self, preset: usize, out: &mut Out) {
-        if out.status.eq.is_none() || preset >= PRESETS.len() {
-            return;
+        let Some(gains) = self.eq_curve.as_ref().and_then(|c| c.presets().get(preset).cloned()) else { return };
+        if out.status.eq.is_some() {
+            self.write_eq(gains, Instant::now(), out);
         }
-        self.eq_asking = Some(preset);
-        self.ask(Asked::EqOn(preset), Instant::now(), out);
+    }
+
+    fn set_eq_gains(&mut self, gains: &[i16], out: &mut Out) {
+        let Some(gains) = self.eq_curve.as_ref().and_then(|c| c.wire_gains(gains)) else { return };
+        if out.status.eq.is_some() {
+            self.write_eq(gains, Instant::now(), out);
+        }
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -910,12 +1083,16 @@ impl control::Protocol for Jabra {
                         "Jabra: no answer about the event mask, the mode is read every {} s",
                         POLL_GAP.as_secs()
                     );
-                    self.ask(Asked::EqMode, now, out);
+                    self.extras(now, out);
                 }
-                (Asked::EqOn(_) | Asked::EqCurveWrite(_), _) => self.ask(Asked::EqMode, now, out),
-                (Asked::EqMode | Asked::EqCurve, _) => {
-                    if let Some(i) = self.eq_asking.take() {
-                        tracing::info!("Jabra: preset {i} not confirmed");
+                // No answer to a write: read back what is in force
+                (Asked::EqSwitch(_) | Asked::EqWrite, _) => {
+                    self.eq_writing = None;
+                    self.ask(Asked::EqCurve, now, out);
+                }
+                (Asked::EqCurve, _) => {
+                    if self.eq_asking.take().is_some() {
+                        tracing::info!("Jabra: equalizer write not confirmed");
                     }
                 }
                 (Asked::Noise, Phase::Ready) => {
@@ -927,7 +1104,12 @@ impl control::Protocol for Jabra {
             }
         }
         if self.next_poll.is_some_and(|t| t <= now) {
-            self.ask(Asked::Noise, now, out);
+            if self.phase == Phase::Ready {
+                self.ask(Asked::Noise, now, out);
+            }
+            if self.battery_shown {
+                self.ask(Asked::Battery, now, out);
+            }
         }
         self.idle(now);
     }
@@ -950,6 +1132,10 @@ impl control::Protocol for Jabra {
             if a.event() {
                 if let Some(value) = pushed_mode(&a) {
                     out.status.noise = mode_of(value);
+                } else if let Some(b) = battery(&a) {
+                    self.show_battery(b, out);
+                } else if let Some(right) = link_holder(&a) {
+                    self.right_holds = Some(right);
                 }
                 continue;
             }
@@ -962,16 +1148,15 @@ impl control::Protocol for Jabra {
                         out.status.noise = noise_mode(&a);
                     }
                 }
-                Read::EqMode => {
-                    if let Some(on) = eq_mode(&a) {
-                        self.eq_on = Some(on);
+                Read::EqCurve => {
+                    if let Some(c) = curve(&a) {
+                        self.eq_curve = Some(c);
                         self.show_eq(out);
                     }
                 }
-                Read::EqCurve => {
-                    if let Some(gains) = curve(&a) {
-                        self.eq_curve = Some(gains);
-                        self.show_eq(out);
+                Read::Battery => {
+                    if let Some(b) = battery(&a) {
+                        self.show_battery(b, out);
                     }
                 }
             }
@@ -1101,8 +1286,8 @@ mod tests {
     }
 
     /// Up to the modes offered: the product id, the modes supported, the
-    /// mode, the event mask (written with noise control's bit), the
-    /// equalizer (refused)
+    /// mode, the event mask (written with noise control's bit), the battery
+    /// and the equalizer (both refused)
     fn ready() -> (Jabra, Out) {
         let mut p = Jabra::default();
         let mut out = Out::default();
@@ -1123,12 +1308,14 @@ mod tests {
         assert_eq!(out.take_sent(), std::slice::from_ref(&subscribe));
         p.received(&ack(&subscribe), &mut out);
         p.received(&hex("09 04 00 09 0D 4C 07 01 00"), &mut out);
-        // The equalizer read, refused: none
-        let eq = hex("04 09 06 46 13 7E");
-        assert_eq!(out.take_sent(), std::slice::from_ref(&eq));
-        p.received(&nack(&eq), &mut out);
+        // The battery and equalizer reads, refused: none
+        let reads = [hex("04 09 06 46 12 02"), hex("04 09 07 47 13 7D 00")];
+        assert_eq!(out.take_sent(), reads);
+        p.received(&nack(&reads[0]), &mut out);
+        p.received(&nack(&reads[1]), &mut out);
         assert!(out.take_sent().is_empty());
         assert_eq!(out.status.eq, None);
+        assert_eq!(out.status.left, None);
         assert_eq!(out.status.noise, Some(Off));
         (p, out)
     }
@@ -1137,7 +1324,7 @@ mod tests {
     fn a_run_by_hand() {
         let (mut p, mut out) = ready();
         p.set_noise(Anc, &mut out);
-        let write = hex("04 09 07 88 13 BE 01 04");
+        let write = hex("04 09 08 88 13 BE 01 04");
         assert_eq!(out.take_sent(), std::slice::from_ref(&write));
         assert_eq!(out.status.noise, Some(Off));
         // Acknowledged; the mode it leaves pushed: ignored
@@ -1149,8 +1336,8 @@ mod tests {
         let t = p.deadline().unwrap();
         assert!(t > Instant::now() + READ_BACK / 2);
         p.timer(t, &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 08 47 13 BE 01")]);
-        p.received(&hex("09 04 08 C7 13 BE 04"), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 09 47 13 BE 01")]);
+        p.received(&hex("09 04 09 C7 13 BE 04"), &mut out);
         assert_eq!(out.status.noise, Some(Anc));
         assert!(p.asking.is_none());
         // Pushed once the write is a while back: shown
@@ -1160,8 +1347,8 @@ mod tests {
         // A read later picks up the button
         let t = p.deadline().unwrap();
         p.timer(t, &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 09 47 13 BE 01")]);
-        p.received(&hex("09 04 09 C7 13 BE 04"), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 0A 47 13 BE 01")]);
+        p.received(&hex("09 04 0A C7 13 BE 04"), &mut out);
         assert_eq!(out.status.noise, Some(Anc));
         // An answer to no request is ignored
         p.received(&hex("09 04 34 C7 13 BE 01"), &mut out);
@@ -1178,9 +1365,9 @@ mod tests {
         out.take_sent();
         let t = p.deadline().unwrap();
         p.timer(t, &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 08 47 13 BE 01")]);
+        assert_eq!(out.take_sent(), [hex("04 09 09 47 13 BE 01")]);
         // Still off: not taken
-        p.received(&hex("09 04 08 C7 13 BE 01"), &mut out);
+        p.received(&hex("09 04 09 C7 13 BE 01"), &mut out);
         assert_eq!(out.status.noise, Some(Off));
         assert!(p.asking.is_none());
     }
@@ -1197,7 +1384,7 @@ mod tests {
         assert!(out.take_sent().is_empty());
         assert!(p.read_back.is_none());
         p.set_noise(Anc, &mut out);
-        let write = hex("04 09 08 88 13 BE 01 04");
+        let write = hex("04 09 09 88 13 BE 01 04");
         assert_eq!(out.take_sent(), std::slice::from_ref(&write));
         p.received(&nack(&write), &mut out);
         assert!(out.status.noise_modes.is_empty());
@@ -1241,8 +1428,8 @@ mod tests {
     #[test]
     fn only_known_products_and_their_modes() {
         // Was: any product id answer led on to the mode. Now only the
-        // products known to take the setting; the others' equalizer is
-        // still read
+        // products known to take the setting; the others' battery and
+        // equalizer are still read
         for answer in [
             "09 04 01 C8 02 11 8B 24",
             "09 04 01 C9 02 11 47 2E 00",
@@ -1254,7 +1441,7 @@ mod tests {
             p.start(&mut out);
             out.take_sent();
             p.received(&hex(answer), &mut out);
-            assert_eq!(out.take_sent(), [hex("04 09 02 46 13 7E")], "{answer}");
+            assert_eq!(out.take_sent(), [hex("04 09 02 46 12 02"), hex("04 09 03 47 13 7D 00")], "{answer}");
             assert_eq!(p.phase, Phase::Done);
             assert!(!p.wrong_place());
         }
@@ -1270,7 +1457,7 @@ mod tests {
                 Some(a) => p.received(&hex(a), &mut out),
                 None => p.timer(p.deadline().unwrap(), &mut out),
             }
-            assert_eq!(out.take_sent(), [hex("04 09 03 46 13 7E")], "{answer:?}");
+            assert_eq!(out.take_sent(), [hex("04 09 03 46 12 02"), hex("04 09 04 47 13 7D 00")], "{answer:?}");
             assert_eq!(p.phase, Phase::Done);
             assert!(out.status.noise_modes.is_empty());
         }
@@ -1316,14 +1503,14 @@ mod tests {
         // The event mask holds noise control's bit already: not written
         out.take_sent();
         p.received(&hex("09 04 04 CA 0D 4C 00 00 02 96"), &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 05 46 13 7E")]);
+        assert_eq!(out.take_sent(), [hex("04 09 05 46 12 02"), hex("04 09 06 47 13 7D 00")]);
         p.set_noise(Transparency, &mut out);
-        let write = hex("04 09 06 88 13 BE 01 02");
+        let write = hex("04 09 07 88 13 BE 01 02");
         assert_eq!(out.take_sent(), std::slice::from_ref(&write));
         p.received(&ack(&write), &mut out);
         p.timer(p.deadline().unwrap(), &mut out);
         out.take_sent();
-        p.received(&hex("09 04 07 C7 13 BE 02"), &mut out);
+        p.received(&hex("09 04 08 C7 13 BE 02"), &mut out);
         assert_eq!(out.status.noise, Some(Transparency));
     }
 
@@ -1433,68 +1620,130 @@ mod tests {
 
     // Equalizer
 
-    /// Bass boost's write, as the maker's app sends it
+    /// Bass boost's write on the Elite 8 Active, as the maker's app sends it
     const BASS_BOOST: &str =
         "05 00 00 00 00 B4 01 0E 06 C2 02 EE FF 8A 06 76 0B B8 00 00 06 29 2E E0 00 00 06 3D 59 10 00 00 08 28";
 
-    /// A curve's answer: its 34 bytes
-    fn curve_answer(seq: u8, curve: &str) -> Vec<u8> {
-        let mut a = hex(&format!("09 04 {seq:02X} E8 13 7D"));
-        a.extend(hex(curve));
+    /// The Elite 8 Active's curve read with `gains` (1/60 dB)
+    fn curve_answer(seq: u8, gains: [i16; 5]) -> Vec<u8> {
+        let mut a = hex(&format!("09 04 {seq:02X} EC 13 7D 05 00 00"));
+        let bands: [(u8, u16, u16); 5] = [
+            (0x1E, 0x00B4, 0x06C2),
+            (0x18, 0x02EE, 0x0676),
+            (0x18, 0x0BB8, 0x0629),
+            (0x18, 0x2EE0, 0x063D),
+            (0x28, 0x5910, 0x0828),
+        ];
+        for ((max, freq, q), g) in bands.into_iter().zip(gains) {
+            a.push(max);
+            a.extend(freq.to_be_bytes());
+            a.extend(g.to_be_bytes());
+            a.extend(q.to_be_bytes());
+        }
         a
+    }
+
+    const BASS: [i16; 5] = [270, -118, 0, 0, 0];
+    const SMOOTH: [i16; 5] = [0, 118, 0, -118, 0];
+
+    fn one(bytes: &[u8]) -> Answer {
+        let mut got = Answers::default().feed(bytes);
+        assert_eq!(got.len(), 1);
+        got.remove(0)
     }
 
     #[test]
     fn eq_frames() {
-        assert_eq!(request(0x10, READ, EQ_MODE, &[]), hex("04 09 10 46 13 7E"));
         assert_eq!(request(0x11, READ, EQ_CURVE, &[EQ_CURVE_PARAM]), hex("04 09 11 47 13 7D 00"));
         assert_eq!(request(0x12, WRITE, EQ_MODE, &[EQ_ON]), hex("04 09 12 87 13 7E 01"));
+        assert_eq!(request(0x12, WRITE, EQ_MODE, &[EQ_OFF]), hex("04 09 12 87 13 7E 00"));
+        // The read's answer, Bass boost in force
+        let answer = curve_answer(0x2C, BASS);
+        assert_eq!(
+            answer,
+            hex("09 04 2C EC 13 7D 05 00 00 1E 00 B4 01 0E 06 C2 18 02 EE FF 8A 06 76 18 0B B8 00 00 06 29 18 \
+                 2E E0 00 00 06 3D 28 59 10 00 00 08 28")
+        );
+        let c = curve(&one(&answer)).unwrap();
+        assert_eq!(c.gains(), BASS);
+        // Its write: the frequencies and widths as read
         let mut bass = hex("04 09 13 A8 13 7D");
         bass.extend(hex(BASS_BOOST));
-        assert_eq!(request(0x13, WRITE, EQ_CURVE, &curve_write(&PRESETS[2].1)), bass);
-        assert_eq!(curve_write(&PRESETS[0].1).len(), 34);
-        // A curve read back, with or without the head's first byte
-        let a = &Answers::default().feed(&curve_answer(1, BASS_BOOST))[0];
-        assert_eq!(curve(a), Some(PRESETS[2].1));
-        let mut short = hex("09 04 01 E8 13 7D");
-        short.extend(&hex(BASS_BOOST)[1..]);
-        short.push(0);
-        assert_eq!(curve(&Answers::default().feed(&short)[0]), Some(PRESETS[2].1));
-        // Cut short, a refusal: no curve
-        let cut = Answers::default().feed(&hex("09 04 01 CB FE FA 04 09 01 47 13"));
-        assert_eq!(curve(&cut[0]), None);
-        let cut = Answers::default().feed(&hex("09 04 01 CC 13 7D 05 00 00 00 00 B4"));
-        assert_eq!(curve(&cut[0]), None);
-        // Presets told by their curves; off is flat
-        assert_eq!(preset_in_force(Some(true), &PRESETS[5].1), Some(5));
-        assert_eq!(preset_in_force(None, &PRESETS[1].1), Some(1));
-        assert_eq!(preset_in_force(Some(false), &PRESETS[3].1), Some(0));
-        assert_eq!(preset_in_force(Some(true), &[0x0001, 0, 0, 0, 0]), None);
-        let a = Answers::default().feed(&hex("09 04 01 C7 13 7E 01 09 04 02 C7 13 7E 00 09 04 03 C7 13 7E 02"));
-        assert_eq!(a.iter().map(eq_mode).collect::<Vec<_>>(), [Some(true), Some(false), None]);
+        assert_eq!(request(0x13, WRITE, EQ_CURVE, &c.write(&BASS)), bass);
+        // The presets in percent of each band's largest gain
+        assert_eq!(
+            c.presets(),
+            [
+                vec![0, 0, 0, 0, 0],
+                vec![-270, 0, 0, 61, -120],
+                BASS.to_vec(),
+                vec![-90, -118, 0, 118, 240],
+                SMOOTH.to_vec(),
+                vec![180, 0, -118, -61, 180],
+            ]
+        );
+        let eq = c.status();
+        assert_eq!(eq.presets, ["Neutral", "Speech", "Bass boost", "Treble boost", "Smooth", "Energize"]);
+        assert_eq!(eq.preset, Some(2));
+        assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [60, 250, 1000, 4000, 7600]);
+        assert_eq!(eq.bands.iter().map(|b| b.max).collect::<Vec<_>>(), [75, 60, 60, 60, 100]);
+        assert_eq!(eq.bands[0], EqBand { hz: 60, min: -75, max: 75, step: 5 });
+        assert_eq!(eq.gains, [45, -20, 0, 0, 0]);
+        // Custom gains to the wire, each within its band
+        assert_eq!(c.wire_gains(&[15, -20, 0, 5, 100]), Some(vec![90, -120, 0, 30, 600]));
+        assert_eq!(c.wire_gains(&[100, -100, 0, 0, -200]), Some(vec![450, -360, 0, 0, -600]));
+        assert_eq!(c.wire_gains(&[0; 4]), None);
+        // Not a curve: a refusal, cut short, the write's shape (no largest
+        // gains), no bands, too many bands, a band of no frequency
+        for bad in [
+            "09 04 01 CB FE FA 04 09 01 47 13",
+            "09 04 01 CC 13 7D 05 00 00 1E 00 B4",
+            &format!("09 04 01 E8 13 7D {BASS_BOOST}"),
+            "09 04 01 C9 13 7D 00 00 00",
+            "09 04 01 D0 13 7D 01 00 00 1E 00 00 00 00 06 C2",
+        ] {
+            assert_eq!(curve(&one(&hex(bad))), None, "{bad}");
+        }
+        // Nine bands do not fit a frame: a count of nine is not a curve
+        let mut nine = hex("09 04 01 00 13 7D 09 00 00");
+        nine.extend([0x1E, 0x00, 0xB4, 0x00, 0x00, 0x06, 0xC2].repeat(7));
+        nine[3] = 0xC0 | nine.len() as u8;
+        assert_eq!(curve(&one(&nine)), None);
+        // Six bands: custom bands, no presets
+        let mut six = hex("09 04 01 00 13 7D 06 00 00");
+        six.extend([0x18, 0x00, 0xB4, 0x00, 0x3C, 0x06, 0xC2].repeat(6));
+        six[3] = 0xC0 | six.len() as u8;
+        let eq = curve(&one(&six)).unwrap().status();
+        assert!(eq.presets.is_empty() && eq.preset.is_none());
+        assert_eq!(eq.gains, [10; 6]);
     }
 
-    /// Up to the equalizer offered: on, Bass boost; no noise control (a
-    /// product not known to take it)
+    /// Up to the equalizer offered: Bass boost; no noise control (a
+    /// product not known to take it), no battery
     fn eq_ready() -> (Jabra, Out) {
         let mut p = Jabra::default();
         let mut out = Out::default();
         p.start(&mut out);
         p.received(&hex("09 04 01 C8 02 11 8B 24"), &mut out);
-        let sent = [hex("04 09 01 46 02 11"), hex("04 09 02 46 13 7E")];
+        let sent = [hex("04 09 01 46 02 11"), hex("04 09 02 46 12 02"), hex("04 09 03 47 13 7D 00")];
         assert_eq!(out.take_sent(), sent);
-        p.received(&hex("09 04 02 C7 13 7E 01"), &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 03 47 13 7D 00")]);
+        p.received(&nack(&sent[1]), &mut out);
         assert_eq!(out.status.eq, None);
-        let answer = curve_answer(3, BASS_BOOST);
+        let answer = curve_answer(3, BASS);
         p.received(&answer[..10], &mut out);
         p.received(&answer[10..], &mut out);
         let eq = out.status.eq.clone().unwrap();
-        assert_eq!(eq.presets, ["Neutral", "Speech", "Bass boost", "Treble boost", "Smooth", "Energize"]);
         assert_eq!(eq.preset, Some(2));
-        assert!(eq.bands.is_empty() && eq.gains.is_empty());
+        assert_eq!(eq.bands.len(), 5);
         assert_eq!(out.status.multipoint, None);
+        assert!(out.take_sent().is_empty());
         (p, out)
+    }
+
+    /// A write's frame of the curve with `gains`
+    fn curve_frame(seq: u8, gains: &[i16]) -> Vec<u8> {
+        let c = curve(&one(&curve_answer(1, [0; 5]))).unwrap();
+        request(seq, WRITE, EQ_CURVE, &c.write(gains))
     }
 
     #[test]
@@ -1505,21 +1754,42 @@ mod tests {
         let on = hex("04 09 04 87 13 7E 01");
         assert_eq!(out.take_sent(), std::slice::from_ref(&on));
         p.received(&ack(&on), &mut out);
-        let mut smooth = hex("04 09 05 A8 13 7D");
-        smooth.extend(curve_write(&PRESETS[4].1));
+        let smooth = curve_frame(5, &SMOOTH);
         assert_eq!(out.take_sent(), std::slice::from_ref(&smooth));
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
         p.received(&ack(&smooth), &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 06 46 13 7E")]);
-        p.received(&hex("09 04 06 C7 13 7E 01"), &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 07 47 13 7D 00")]);
-        let mut answer = hex("09 04 07 E8 13 7D");
-        answer.extend(curve_write(&PRESETS[4].1));
-        p.received(&answer, &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 06 47 13 7D 00")]);
+        p.received(&curve_answer(6, SMOOTH), &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(4));
         assert!(p.eq_asking.is_none());
-        // A preset not offered: nothing
+        // Neutral: the flat curve, then the equalizer off, then read back
+        p.set_eq_preset(0, &mut out);
+        let flat = curve_frame(7, &[0; 5]);
+        assert_eq!(out.take_sent(), std::slice::from_ref(&flat));
+        p.received(&ack(&flat), &mut out);
+        let off = hex("04 09 08 87 13 7E 00");
+        assert_eq!(out.take_sent(), std::slice::from_ref(&off));
+        p.received(&ack(&off), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 09 47 13 7D 00")]);
+        p.received(&curve_answer(9, [0; 5]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        // Custom bands, in tenths of a dB: no preset
+        p.set_eq_gains(&[15, -20, 0, 5, 100], &mut out);
+        let on = hex("04 09 0A 87 13 7E 01");
+        assert_eq!(out.take_sent(), std::slice::from_ref(&on));
+        p.received(&ack(&on), &mut out);
+        let custom = curve_frame(0x0B, &[90, -120, 0, 30, 600]);
+        assert_eq!(out.take_sent(), std::slice::from_ref(&custom));
+        p.received(&ack(&custom), &mut out);
+        out.take_sent();
+        p.received(&curve_answer(0x0C, [90, -120, 0, 30, 600]), &mut out);
+        let eq = out.status.eq.clone().unwrap();
+        assert_eq!(eq.preset, None);
+        assert_eq!(eq.gains, [15, -20, 0, 5, 100]);
+        assert!(p.eq_asking.is_none());
+        // A preset not offered, gains of another count: nothing
         p.set_eq_preset(6, &mut out);
+        p.set_eq_gains(&[0; 4], &mut out);
         assert!(out.take_sent().is_empty());
     }
 
@@ -1528,44 +1798,67 @@ mod tests {
         let (mut p, mut out) = eq_ready();
         p.set_eq_preset(1, &mut out);
         let on = out.take_sent().remove(0);
-        // Refused: no curve written, nothing changes
+        // The switch refused: no curve written, nothing changes
         p.received(&nack(&on), &mut out);
         assert!(out.take_sent().is_empty());
         assert!(p.eq_asking.is_none());
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
+        // The curve refused: nothing more
+        p.set_eq_preset(4, &mut out);
+        let on = out.take_sent().remove(0);
+        p.received(&ack(&on), &mut out);
+        let write = out.take_sent().remove(0);
+        p.received(&nack(&write), &mut out);
+        assert!(out.take_sent().is_empty());
+        assert!(p.eq_asking.is_none());
         // No answer to the curve's write: read back, still Bass boost
-        p.set_eq_preset(0, &mut out);
+        p.set_eq_preset(4, &mut out);
         let on = out.take_sent().remove(0);
         p.received(&ack(&on), &mut out);
         out.take_sent();
         let t = p.deadline().unwrap();
         p.timer(t, &mut out);
-        assert_eq!(out.take_sent(), [hex("04 09 07 46 13 7E")]);
-        p.received(&hex("09 04 07 C7 13 7E 01"), &mut out);
-        p.received(&curve_answer(8, BASS_BOOST), &mut out);
+        let read = hex("04 09 09 47 13 7D 00");
+        assert_eq!(out.take_sent(), std::slice::from_ref(&read));
+        p.received(&curve_answer(0x09, BASS), &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
         assert!(p.eq_asking.is_none());
-        // The equalizer off: the flat preset
-        let (mut p, mut out) = eq_ready();
-        p.set_eq_preset(3, &mut out);
-        p.received(&hex("09 04 04 CA FF 04 09 04 87 13 09 04 05 CA FF 04 09 05 A8 13 09 04 06 C7 13 7E 00"), &mut out);
-        p.received(&curve_answer(7, BASS_BOOST), &mut out);
+        // Neutral, its switch refused: the flat curve read back
+        p.set_eq_preset(0, &mut out);
+        let flat = out.take_sent().remove(0);
+        p.received(&ack(&flat), &mut out);
+        let off = out.take_sent().remove(0);
+        p.received(&nack(&off), &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 0C 47 13 7D 00")]);
+        p.received(&curve_answer(0x0C, [0; 5]), &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        // The read-back unanswered: given up
+        p.set_eq_preset(2, &mut out);
+        let on = out.take_sent().remove(0);
+        p.received(&ack(&on), &mut out);
+        let write = out.take_sent().remove(0);
+        p.received(&ack(&write), &mut out);
+        out.take_sent();
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert!(p.eq_asking.is_none());
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
     }
 
     #[test]
-    fn no_eq_without_both_reads() {
-        // The curve in another format: no equalizer
+    fn no_eq_without_its_curve() {
+        // The curve in another format: no equalizer, nothing written
         let mut p = Jabra::default();
         let mut out = Out::default();
         p.start(&mut out);
-        p.received(&hex("09 04 01 C8 02 11 8B 24 09 04 02 C7 13 7E 01"), &mut out);
+        p.received(&hex("09 04 01 C8 02 11 8B 24"), &mut out);
         p.received(&hex("09 04 03 C9 13 7D 00 00 00"), &mut out);
         assert_eq!(out.status.eq, None);
-        p.set_eq_preset(0, &mut out);
         out.take_sent();
-        assert!(p.eq_asking.is_none());
-        // No answer to the mode read: none, and nothing more asked
+        p.set_eq_preset(0, &mut out);
+        p.set_eq_gains(&[0; 5], &mut out);
+        assert!(out.take_sent().is_empty());
+        // No answer to the reads: none, and nothing more asked
         let (mut p, mut out) = (Jabra::default(), Out::default());
         p.start(&mut out);
         p.received(&hex("09 04 01 C8 02 11 8B 24"), &mut out);
@@ -1573,38 +1866,164 @@ mod tests {
         let t = p.deadline().unwrap();
         p.timer(t, &mut out);
         assert_eq!(out.status.eq, None);
+        assert_eq!(out.status.left, None);
         assert!(out.take_sent().is_empty());
+        assert!(p.deadline().is_none());
     }
 
     #[test]
     fn another_apps_reads_show_the_eq() {
         let mut p = Jabra::default();
         let mut out = Out::default();
-        watch(&mut p, &mut out, "04 09 30 46 13 7E", "09 04 30 C7 13 7E 01");
+        // The switch's read, refused: nothing
+        watch(&mut p, &mut out, "04 09 30 46 13 7E", "09 04 30 CB FE FD 04 09 30 46 13");
         assert_eq!(out.status.eq, None);
         p.observe(&hex("04 09 31 47 13 7D 00"), false, &mut out);
-        let answer = curve_answer(0x31, BASS_BOOST);
+        let answer = curve_answer(0x31, BASS);
         p.observe(&answer[..20], true, &mut out);
         p.observe(&answer[20..], true, &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
         // The app's writes show nothing; its reads do
-        let mut write = hex("04 09 32 A8 13 7D");
-        write.extend(curve_write(&PRESETS[5].1));
+        let write = curve_frame(0x32, &SMOOTH);
         watch(&mut p, &mut out, "04 09 33 87 13 7E 01", "09 04 33 CA FF 04 09 33 87 13");
         p.observe(&write, false, &mut out);
         p.observe(&hex("09 04 32 CA FF 04 09 32 A8 13"), true, &mut out);
         assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(2));
         p.observe(&hex("04 09 34 47 13 7D 00"), false, &mut out);
-        let mut answer = hex("09 04 34 E8 13 7D");
-        answer.extend(curve_write(&PRESETS[5].1));
-        p.observe(&answer, true, &mut out);
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(5));
-        // Off: the flat preset
-        watch(&mut p, &mut out, "04 09 35 46 13 7E", "09 04 35 C7 13 7E 00");
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        p.observe(&curve_answer(0x34, SMOOTH), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(4));
         // A curve answer to no read seen: not placed
-        p.observe(&curve_answer(0x40, BASS_BOOST), true, &mut out);
-        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(0));
+        p.observe(&curve_answer(0x40, BASS), true, &mut out);
+        assert_eq!(out.status.eq.as_ref().unwrap().preset, Some(4));
         assert!(p.reads.is_empty());
+    }
+
+    // Battery
+
+    /// [left, right, case] in percent
+    fn parts(out: &Out) -> [Option<u8>; 3] {
+        [out.status.left, out.status.right, out.status.case].map(|b| b.map(|b| b.percent))
+    }
+
+    /// Past the product id (one without noise control): the battery read
+    /// out
+    fn battery_read() -> (Jabra, Out) {
+        let mut p = Jabra::default();
+        let mut out = Out::default();
+        p.start(&mut out);
+        p.received(&hex("09 04 01 C8 02 11 8B 24"), &mut out);
+        assert_eq!(out.take_sent()[1], hex("04 09 02 46 12 02"));
+        (p, out)
+    }
+
+    #[test]
+    fn battery_of_earbuds_and_headsets() {
+        // The right bud holds the link (80 %); the case 90 %, the left bud 85 %
+        let (mut p, mut out) = battery_read();
+        p.received(&hex("09 04 02 D1 12 02 80 50 00 00 02 15 00 5A 05 00 55"), &mut out);
+        assert_eq!(parts(&out), [Some(85), Some(80), Some(90)]);
+        assert_eq!(
+            battery(&one(&hex("09 04 02 D1 12 02 80 50 00 00 02 15 00 5A 05 00 55"))),
+            Some((0x50, vec![(0x15, 0x5A), (0x05, 0x55)]))
+        );
+        // The left bud holds it
+        let (mut p, mut out) = battery_read();
+        p.received(&hex("09 04 02 D1 12 02 80 50 00 00 02 15 00 5A 04 00 55"), &mut out);
+        assert_eq!(parts(&out), [Some(80), Some(85), Some(90)]);
+        // The case alone listed (the other bud offline): which bud holds
+        // the link, from the earbuds' event; until then not shown
+        let (mut p, mut out) = battery_read();
+        p.received(&hex("09 04 02 CE 12 02 80 50 00 00 01 15 00 5A"), &mut out);
+        assert_eq!(parts(&out), [None, None, Some(90)]);
+        p.received(&hex("09 04 00 09 0D 4C 07 00 01"), &mut out);
+        // Sent by the earbuds when a bud goes in or out of the case
+        p.received(&hex("09 04 00 0E 12 02 80 4B 00 00 01 15 00 5A"), &mut out);
+        assert_eq!(parts(&out), [None, Some(75), Some(90)]);
+        // A part that does not report (0), a level above 100
+        p.received(&hex("09 04 00 11 12 02 80 4B 00 00 02 15 00 00 05 00 65"), &mut out);
+        assert_eq!(parts(&out), [None, Some(75), None]);
+        // A headset: one level for both sides
+        let (mut p, mut out) = battery_read();
+        p.received(&hex("09 04 02 CB 12 02 00 3C 00 00 00"), &mut out);
+        assert_eq!(parts(&out), [Some(60), Some(60), None]);
+        // Read again with the poll, even without noise control
+        out.take_sent();
+        p.received(&curve_answer(3, BASS), &mut out);
+        let t = p.deadline().unwrap();
+        assert!(t >= Instant::now() + POLL_GAP / 2);
+        p.timer(t, &mut out);
+        assert_eq!(out.take_sent(), [hex("04 09 04 46 12 02")]);
+    }
+
+    #[test]
+    fn battery_malformed_or_refused() {
+        for bad in [
+            // The list's count does not match, cut short, a refusal
+            "09 04 02 CE 12 02 80 50 00 00 02 15 00 5A",
+            "09 04 02 CA 12 02 80 50 00 00",
+            "09 04 02 CB FE FA 04 09 02 46 12",
+        ] {
+            let (mut p, mut out) = battery_read();
+            p.received(&hex(bad), &mut out);
+            assert_eq!(parts(&out), [None, None, None], "{bad}");
+            assert!(!p.battery_shown);
+        }
+        // The battery unanswered: nothing, no poll for it
+        let (mut p, mut out) = battery_read();
+        p.received(&curve_answer(3, BASS), &mut out);
+        let t = p.deadline().unwrap();
+        p.timer(t, &mut out);
+        assert_eq!(parts(&out), [None, None, None]);
+        assert!(out.take_sent().is_empty());
+        assert!(p.deadline().is_none());
+    }
+
+    #[test]
+    fn another_apps_reads_show_the_battery() {
+        let mut p = Jabra::default();
+        let mut out = Out::default();
+        watch(&mut p, &mut out, "04 09 40 46 12 02", "09 04 40 D1 12 02 80 50 00 00 02 15 00 5A 05 00 55");
+        assert_eq!(parts(&out), [Some(85), Some(80), Some(90)]);
+        // Pushed when a bud goes in the case
+        p.observe(&hex("09 04 00 11 12 02 80 4B 00 00 02 15 00 5A 05 00 00"), true, &mut out);
+        assert_eq!(parts(&out), [None, Some(75), Some(90)]);
+    }
+
+    /// Writes never sent: the calibration mode, the noise setting's other
+    /// parameters, the button table, the old hear-through switch, names,
+    /// configuration mode, and any acknowledgement of our own
+    #[test]
+    fn writes_are_only_the_mode_the_equalizer_and_the_event_mask() {
+        let (mut p, mut out) = ready();
+        let mut sent = Vec::new();
+        p.received(&curve_answer(7, BASS), &mut out);
+        for m in [Anc, Off, Transparency, NoiseMode::Adaptive] {
+            p.set_noise(m, &mut out);
+            sent.extend(out.take_sent());
+            p.timer(p.deadline().unwrap(), &mut out);
+        }
+        for i in 0..PRESETS.len() {
+            p.set_eq_preset(i, &mut out);
+            sent.extend(out.take_sent());
+            p.timer(p.deadline().unwrap(), &mut out);
+        }
+        p.set_eq_gains(&[75, -60, 60, -60, 100], &mut out);
+        for _ in 0..5 {
+            sent.extend(out.take_sent());
+            p.timer(p.deadline().unwrap(), &mut out);
+        }
+        sent.extend(out.take_sent());
+        let writes: Vec<Request> =
+            Requests::default().feed(&sent.concat()).into_iter().filter(|r| r.command & !LENGTH == WRITE).collect();
+        assert!(!writes.is_empty());
+        for w in &writes {
+            match (w.feature, w.params.as_slice()) {
+                (NOISE, [NOISE_MODE, v]) => assert!([NOISE_OFF, NOISE_HEAR_THROUGH, NOISE_ON].contains(v)),
+                (EQ_MODE, [v]) => assert!(*v == EQ_ON || *v == EQ_OFF),
+                (EQ_CURVE, [5, EQ_CURVE_PARAM, ..]) => assert_eq!(w.params.len(), 34),
+                (EVENTS, [_, _, _, _]) => {}
+                other => panic!("write {other:02X?}"),
+            }
+        }
     }
 }

@@ -152,6 +152,7 @@
   "firmware.vendor_broadcom": "Broadcom 适配器：无需 Realtek 文件。",
   "firmware.vendor_csr": "CSR 适配器：无需固件文件。",
   "firmware.vendor_barrot": "Barrot 适配器：无需固件文件。",
+  "firmware.vendor_realtek_builtin": "内置固件的 Realtek 适配器：无需固件文件。",
   "firmware.vendor_marvell": "Marvell 适配器。固件由 Wi-Fi 驱动程序加载，请保持 Wi-Fi 开启。",
   "firmware.vendor_actions": "Actions 适配器：无需固件文件。",
   "firmware.intel_files": "请将 Intel 的固件文件放入固件文件夹。",

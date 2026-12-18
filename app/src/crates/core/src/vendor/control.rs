@@ -87,6 +87,10 @@ pub trait Protocol: Send {
     /// The channel opened at `place` (one of [`Control::places`]); called
     /// before [`Protocol::start`]
     fn opened(&mut self, _place: &Place) {}
+    /// The adapter's own address, as the earbuds know this computer (some
+    /// makers' multipoint setting names the host that stays); called before
+    /// [`Protocol::start`] when the adapter has reported it
+    fn local_address(&mut self, _addr: [u8; 6]) {}
     /// The channel is open: the first requests (identification, reads)
     fn start(&mut self, out: &mut Out);
     /// Bytes from the earbuds
@@ -137,6 +141,10 @@ pub trait Protocol: Send {
     fn identified(&self) -> bool {
         false
     }
+    /// Turns the earbuds' low latency mode on or off; shown in
+    /// `out.status.low_latency` once the earbuds confirm it. Only called
+    /// while `low_latency` is Some.
+    fn set_low_latency(&mut self, _on: bool, _out: &mut Out) {}
 }
 
 /// The earbuds' state as another app's traffic with them shows it
@@ -228,6 +236,11 @@ pub trait Earbuds: Send {
     fn rfcomm(&self) -> bool {
         false
     }
+    /// Turns low latency on or off over this channel; false: not offered
+    /// now (the caller may then use a channel of its own)
+    fn set_low_latency(&self, _on: bool) -> bool {
+        false
+    }
 }
 
 enum Msg {
@@ -237,6 +250,7 @@ enum Msg {
     EqGains(Vec<i16>),
     Multipoint(bool),
     Stop,
+    LowLatency(bool),
 }
 
 /// The makers whose control a stream's earbuds may have, in the order
@@ -266,6 +280,9 @@ pub enum Pick {
     Probed,
     /// Only developer mode's Always says so
     Always,
+    /// Nothing else tells: tried last, by the maker's LE advertisement only
+    /// ([`super::probe::advertised`]); nothing opens without a match
+    Advertised,
 }
 
 impl Makers {
@@ -414,6 +431,10 @@ impl Earbuds for Session {
 
     fn rfcomm(&self) -> bool {
         true
+    }
+
+    fn set_low_latency(&self, on: bool) -> bool {
+        self.with_status(|s| s.low_latency.is_some()) && self.tx.send(Msg::LowLatency(on)).is_ok()
     }
 }
 
@@ -637,7 +658,7 @@ fn run(
             let control = makers.control();
             tries.probing = probing;
             let places = places_now(&mut places, &mut tries, || {
-                if probing { super::probe::places(host, device) } else { (control.places)(host, device) }
+                if probing { super::probe::places(host, device, makers.name()) } else { (control.places)(host, device) }
             });
             let mut fresh = (control.protocol)(places);
             if probing {
@@ -654,6 +675,7 @@ fn run(
                 true,
                 |p| match p {
                     Place::Gatt(g) => super::gatt::open(host, device, g, sink()),
+                    Place::GattAdvertised(a) => super::gatt::open_advertised(host, device, a, sink()),
                     _ => open_place(host, device, p, sink()),
                 },
             );
@@ -666,6 +688,9 @@ fn run(
                     }
                     out = Out::default();
                     fresh.opened(&places[at]);
+                    if let Some(a) = host.local_address().as_deref().and_then(bt_host::parse_addr) {
+                        fresh.local_address(a);
+                    }
                     fresh.start(&mut out);
                     opened_at = Instant::now();
                     if flush(host, id, &mut out) {
@@ -770,7 +795,7 @@ fn run(
         };
         match msg {
             Msg::Stop => break "the stream ended, or another app took the earbuds over",
-            Msg::Noise(_) | Msg::EqPreset(_) | Msg::EqGains(_) | Msg::Multipoint(_) => {
+            Msg::Noise(_) | Msg::EqPreset(_) | Msg::EqGains(_) | Msg::Multipoint(_) | Msg::LowLatency(_) => {
                 let (Some(id), Some(p)) = (channel, protocol.as_mut()) else {
                     tracing::info!("{name}: a setting not sent, no control channel");
                     continue;
@@ -791,6 +816,10 @@ fn run(
                     Msg::Multipoint(on) => {
                         tracing::info!("{name}: asking for multipoint {}", if on { "on" } else { "off" });
                         p.set_multipoint(on, &mut out);
+                    }
+                    Msg::LowLatency(on) => {
+                        tracing::info!("{name}: asking for low latency {}", if on { "on" } else { "off" });
+                        p.set_low_latency(on, &mut out);
                     }
                     _ => {}
                 }
@@ -918,6 +947,14 @@ mod tests {
         assert_eq!(m.pick(), Pick::Claimed);
         assert!(m.next());
         assert_eq!(m.pick(), Pick::Probed);
+        // A maker found by its advertisement only: after every other
+        let m =
+            Makers::new(vec![(Pick::Advertised, "Q", &A), (Pick::Always, "A", &A), (Pick::Probed, "P", &B)]).unwrap();
+        assert_eq!(m.names(), ["P", "A", "Q"]);
+        // A probe that identified the earbuds keeps them: the last one is
+        // not reached
+        m.found();
+        assert_eq!((m.name(), m.pick()), ("P", Pick::Claimed));
     }
 
     #[test]

@@ -43,8 +43,9 @@ nav_order: 2
     - **ノイズコントロール**: イヤホン本体のボタンと同じように、クリックするたびに、お使いのモデルが対応する次のモードに切り替わります（**オフ**、**ノイズキャンセリング**、**外部音取り込み**、**適応型**）。
     - **マルチポイント接続**（2 台のデバイスに同時接続）: クリックすると、設定のオンとオフが切り替わります。この設定を変更すると再起動するイヤホンもあります。その場合、配信は自動的に再接続されます。同じスイッチは、オーディオデバイス画面の **その他の設定** にもあります。
   - イヤホン本体のイコライザーは、[イコライザー](#equalizer)ダイアログで設定します。
-  - 対応メーカー: Apple（AirPods）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、UGREEN、EarFun、SoundPEATS、Moondrop、realme、TOZO、OnePlus と OPPO の新しいモデル。表示される内容は、モデルごとに報告される情報によって異なります。
-  - SoundPEATS、EarFun、UGREEN、1MORE、Moondrop のイヤホンは、BlueCaster が応答のしかたから認識できます。ノイズコントロールが表示されない場合は、[ベンダー](advanced#developer-vendors) でそのメーカーを **常に** にして、イヤホンを接続し直してください。
+  - 対応メーカー: Apple（AirPods、Beats）、Sony、Samsung、Google（Pixel Buds）、Bose、Sennheiser、Nothing、Soundcore、Jabra、1MORE、Edifier、Audio-Technica、UGREEN、EarFun、SoundPEATS、Moondrop、realme、TOZO、JBL、Bowers & Wilkins、Huawei、Technics、Baseus、Haylou、QCY、Shokz、vivo、OnePlus と OPPO の新しいモデル。表示される内容は、モデルごとに報告される情報によって異なります。
+  - SoundPEATS、EarFun、UGREEN、1MORE、Moondrop、Technics、Shokz、Baseus、Haylou のイヤホンは、BlueCaster が応答のしかたから認識できます。ノイズコントロールが表示されない場合は、[ベンダー](advanced#developer-vendors) でそのメーカーを **常に** にして、イヤホンを接続し直してください。
+  - BlueCaster は QCY のイヤホンを Bluetooth LE で見つけるため、LE Audio か補聴器をオンにしておく必要があります。
   - この PC の別のアプリが BlueCaster を通じてイヤホンを制御している間は、これらの設定には、そのアプリで選んだ値が表示されます。変更するには、そのアプリを使ってください。そのアプリを閉じると、BlueCaster が再び制御します。
 - **エラー** には原因が表示され、直す方法があればそのボタンも付きます（**WinUSB ドライバーに置き換える**、**Bluetooth を再起動**、**もう一度試す** など）。
 - **お知らせ** は、カードの上に閉じるまで表示されます。Windows でほかの Bluetooth アダプターが有効なときと、OPPO のイヤホンが Hi-Res をオンにしたときです（[OPPO Hi-Res](#oppo-hi-res)を参照）。

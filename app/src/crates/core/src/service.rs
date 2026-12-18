@@ -2027,6 +2027,12 @@ impl Inner {
                         }
                         None => tracing::info!("services: no Device ID record"),
                     }
+                    // Earbuds whose record names their chip's maker, or none,
+                    // tell their maker by its own service
+                    let makers = crate::vendor::makers_by_service(&records);
+                    if !makers.is_empty() {
+                        tracing::info!("services: a service of {}", makers.join(" or "));
+                    }
                     let _ = tx.send(Some(records));
                 }
                 Err(e) => {
@@ -2213,9 +2219,10 @@ impl Inner {
     }
 
     /// Opens the AirPods control channel of the stream to `device` (a
-    /// running one ends first)
-    pub fn start_apple(&self, host: Arc<BtHost>, device: [u8; 6]) {
-        let session = crate::vendor::apple::Session::start(host, device, self.event_sender());
+    /// running one ends first); `product`: Apple's product id in its Device
+    /// ID record, if any
+    pub fn start_apple(&self, host: Arc<BtHost>, device: [u8; 6], product: Option<u16>) {
+        let session = crate::vendor::apple::Session::start(host, device, product, self.event_sender());
         *self.earbuds.lock().unwrap_or_else(|e| e.into_inner()) =
             session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>);
     }
@@ -3012,8 +3019,15 @@ impl Service {
     }
 
     /// Sets the connected Huawei earbuds' low latency; Home shows what they
-    /// report after it. False: no such earbuds connected.
+    /// report after it. False: no such earbuds connected. While their
+    /// control session reports low latency, it goes over that session's
+    /// channel: never a second channel beside it.
     pub fn set_earbuds_low_latency(&self, on: bool) -> bool {
+        let session = self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner());
+        if session.as_ref().is_some_and(|s| s.set_low_latency(on)) {
+            return true;
+        }
+        drop(session);
         let Some((host, device)) = self.inner.huawei.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
             return false;
         };
