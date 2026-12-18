@@ -320,7 +320,16 @@ fn publish(ctx: &mut LeCtx<'_>) {
         tracing::debug!("MCP: publishing {:04X?}", notes.iter().map(|(h, _, _)| *h).collect::<Vec<_>>());
     }
     let (state_handle, own): (u16, Vec<u16>) = (m.h.state, m.own_state.keys().copied().collect());
+    // Told the player's state now, not at its next change: Xiaomi Buds 5
+    // shown their own pause come back to the BIS only on playing
+    let state_now =
+        (!let_again.is_empty() && !notes.iter().any(|(h, _, _)| *h == state_handle)).then_some(m.last.state);
     let server = ctx.gatt_server();
+    if let Some(state) = state_now {
+        for &con in &let_again {
+            server.notify(con, state_handle, &[state]);
+        }
+    }
     for (handle, value, text) in notes {
         // A receiver shown its own state keeps it
         if handle == state_handle && !own.is_empty() {

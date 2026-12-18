@@ -316,12 +316,12 @@ impl Render for ConnectButton {
                 ButtonKind::Strong,
                 self.compact,
             )
-            .disabled(self.busy)
         } else {
             connect_button("connect", state, active, self.compact)
         };
+        // A broadcast to start again needs no profile
         button
-            .disabled(self.busy || (current_profile(&snap).is_none() && !active))
+            .disabled(self.busy || (current_profile(&snap).is_none() && !active && !again))
             .on_click(cx.listener(|this, _, _, cx| this.press(cx)))
             .into_any_element()
     }

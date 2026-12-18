@@ -2670,6 +2670,7 @@ impl HostApp {
                         closing |= CLOSING_AVRCP;
                     }
                     self.avrcp_cid = 0;
+                    self.avrcp_addr = None;
                 }
                 if let Some(acl) = self.hfp_acl.take() {
                     if let Some(e) = self.voice.stop(stack) {
@@ -2926,6 +2927,7 @@ impl HostApp {
                 tracing::info!("AVRCP disconnected (cid 0x{:04x})", le16(p, 3).unwrap_or(0));
                 stack.timer_stop(TIMER_PLAYBACK);
                 self.avrcp_cid = 0;
+                self.avrcp_addr = None;
                 self.shared.update(|s| s.profiles_closing &= !CLOSING_AVRCP);
                 // A reconnect restores the volume the headphones had last
                 let c = &self.controls;
