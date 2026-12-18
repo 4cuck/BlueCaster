@@ -1705,7 +1705,7 @@ mod tests {
                 vec![serial(1, Some("JL_SPP"))],
                 vec![serial(1, Some("jl_spp"))],
             ] {
-                let c = probe::candidates(ADDR, &records, None);
+                let c = probe::candidates(ADDR, &records, None, &[]);
                 let ugreen = c.iter().position(|&v| v == UGREEN).unwrap();
                 let jieli = c.iter().position(|&v| v == JIELI).unwrap();
                 assert!(ugreen < jieli, "{c:?}");
@@ -1722,30 +1722,31 @@ mod tests {
                 vec![serial(1, Some("My JL earbuds"))],
                 vec![serial(1, None)],
             ] {
-                assert!(!probe::candidates(ADDR, &records, None).contains(&JIELI));
+                assert!(!probe::candidates(ADDR, &records, None, &[]).contains(&JIELI));
             }
             // The chip maker's Device ID without a serial port to open
-            assert!(!probe::candidates(ADDR, &[device_id(0x05D6, 0x000A)], None).contains(&JIELI));
+            assert!(!probe::candidates(ADDR, &[device_id(0x05D6, 0x000A)], None, &[]).contains(&JIELI));
         }
 
         #[test]
         fn makers_with_their_own_entry_keep_their_earbuds() {
             // UGREEN's own Device ID: UGREEN's alone, nothing probed
             let ugreen = [device_id(0x0FA6, 1), serial(1, Some("JL_SPP"))];
-            assert!(probe::candidates(ADDR, &ugreen, None).is_empty());
+            assert!(probe::candidates(ADDR, &ugreen, None, &[]).is_empty());
             // OPPO's service over the chip maker's Device ID (realme): realme's
             let realme = [
                 device_id(0x05D6, 0x000A),
                 SdpRecord { classes: vec![super::super::super::oppo::OWN_SERVICE.into()], ..Default::default() },
                 serial(1, Some("JL_SPP")),
             ];
-            assert!(probe::candidates(ADDR, &realme, None).is_empty());
+            assert!(probe::candidates(ADDR, &realme, None, &[]).is_empty());
             // An address block of a maker (TOZO)
             let jl = [device_id(0x05D6, 0x000A), serial(1, Some("JL_SPP"))];
-            assert!(probe::candidates([0x94, 0x4B, 0xF8, 1, 2, 3], &jl, None).is_empty());
+            assert!(probe::candidates([0x94, 0x4B, 0xF8, 1, 2, 3], &jl, None, &[]).is_empty());
             // A maker an earlier connection's Device ID gave
             assert!(
-                probe::candidates(ADDR, &[serial(1, Some("JL_SPP"))], Some(super::super::super::HUAWEI)).is_empty()
+                probe::candidates(ADDR, &[serial(1, Some("JL_SPP"))], Some(super::super::super::HUAWEI), &[])
+                    .is_empty()
             );
         }
 

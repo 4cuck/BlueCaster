@@ -1982,9 +1982,14 @@ impl Inner {
         if codecs.switch_asked.is_empty() {
             codecs.switch_asked = known.get(&addr.to_uppercase()).map(|k| k.switch_asked.clone()).unwrap_or_default();
         }
-        // Learnt from its Device ID, not from the codecs
-        if codecs.vendor.is_none() {
-            codecs.vendor = known.get(&addr.to_uppercase()).and_then(|k| k.vendor.clone());
+        // Learnt from its Device ID (or an earlier connection's codecs),
+        // which wins over the codecs. A Device ID that named another maker
+        // leaves it with none.
+        if let Some(k) = known.get(&addr.to_uppercase()) {
+            codecs.other_maker = k.other_maker;
+            if k.vendor.is_some() || k.other_maker {
+                codecs.vendor = k.vendor.clone();
+            }
         }
         // Learnt from a probe
         if codecs.probed.is_none() {
@@ -2033,15 +2038,7 @@ impl Inner {
                     // Which makers' headphones give their own id here, and
                     // which their chip's, is what the vendor table rests on
                     match bt_host::device_id(&records) {
-                        Some(d) => {
-                            let vendor = crate::vendor::of(d);
-                            tracing::info!(
-                                "services: Device ID {} ({})",
-                                crate::vendor::device_id_text(d),
-                                vendor.map_or("no vendor of BlueCaster's", |v| v.name)
-                            );
-                            inner.record_vendor(&addr, vendor.map(|v| v.id));
-                        }
+                        Some(d) => inner.learn_device_id(&addr, d),
                         None => tracing::info!("services: no Device ID record"),
                     }
                     // Earbuds whose record names their chip's maker, or none,
@@ -2064,16 +2061,31 @@ impl Inner {
         rx
     }
 
-    /// The vendor a device's Device ID record gives (None: not one of
-    /// [`crate::vendor::VENDORS`])
+    /// Keeps the vendor of a Device ID record: a chip maker's id changes
+    /// nothing, as such earbuds may still be told by their vendor codec
+    fn learn_device_id(&self, addr: &str, d: bt_host::DeviceId) {
+        let vendor = crate::vendor::of(d);
+        tracing::info!(
+            "services: Device ID {} ({})",
+            crate::vendor::device_id_text(d),
+            vendor.map_or("no vendor of BlueCaster's", |v| v.name)
+        );
+        if vendor.is_some() || !crate::vendor::probe::no_maker(Some(d)) {
+            self.record_vendor(addr, vendor.map(|v| v.id));
+        }
+    }
+
+    /// The vendor a device's Device ID record gives (None: another maker,
+    /// none of [`crate::vendor::VENDORS`])
     fn record_vendor(&self, addr: &str, vendor: Option<&str>) {
         let mut known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
         let entry = known.entry(addr.to_uppercase()).or_default();
-        if entry.vendor.as_deref() == vendor {
+        if entry.vendor.as_deref() == vendor && entry.other_maker == vendor.is_none() {
             return;
         }
         tracing::info!("vendor of {addr}: {}", vendor.unwrap_or("none of the known"));
         entry.vendor = vendor.map(str::to_string);
+        entry.other_maker = vendor.is_none();
         self.save_codecs(&known);
     }
 
@@ -2083,7 +2095,7 @@ impl Inner {
         }
     }
 
-    /// The vendor of the Device ID a device gave last
+    /// The vendor remembered from the device's Device ID or codec
     /// ([`stream::KnownCodecs::vendor`])
     pub fn kept_vendor(&self, addr: &str) -> Option<String> {
         let known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
@@ -4566,7 +4578,10 @@ mod tests {
     }
 
     fn service() -> Service {
-        let dir = std::env::temp_dir().join(format!("bluecaster-service-restart-{}", std::process::id()));
+        service_in(std::env::temp_dir().join(format!("bluecaster-service-restart-{}", std::process::id())))
+    }
+
+    fn service_in(dir: std::path::PathBuf) -> Service {
         let opts = ServiceOptions {
             config_dir: dir,
             hci_tcp: None,
@@ -4576,6 +4591,28 @@ mod tests {
         };
         let (tx, _rx) = std::sync::mpsc::channel();
         Service::new(opts, tx)
+    }
+
+    #[test]
+    fn a_chip_maker_but_not_another_maker_preserves_the_codec_vendor() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-codec-vendor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = service_in(dir.clone());
+        let addr = "12:34:56:78:9A:BC";
+        let id = |vendor| bt_host::DeviceId { source: bt_host::ID_SOURCE_BLUETOOTH, vendor, product: 1 };
+        let remote = codec::caps::RemoteCaps { vendor_codec_ids: vec![0x027D], ..Default::default() };
+        s.inner.record_codecs(addr, stream::KnownCodecs::of(&remote));
+        s.inner.learn_device_id(addr, id(0x02B0));
+        assert_eq!(s.inner.kept_vendor(addr).as_deref(), Some(crate::vendor::HUAWEI));
+        s.inner.learn_device_id(addr, id(0x1234));
+        assert_eq!(s.inner.kept_vendor(addr), None);
+        // The next connection's codecs do not bring it back
+        s.inner.record_codecs(addr, stream::KnownCodecs::of(&remote));
+        assert_eq!(s.inner.kept_vendor(addr), None);
+        s.inner.learn_device_id(addr, id(0x012D));
+        s.inner.record_codecs(addr, stream::KnownCodecs::of(&remote));
+        assert_eq!(s.inner.kept_vendor(addr).as_deref(), Some(crate::vendor::SONY));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

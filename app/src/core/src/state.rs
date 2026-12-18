@@ -9777,6 +9777,7 @@ mod tests {
                 le_audio_asked: false,
                 le_gatt: None,
                 vendor: None,
+                other_maker: false,
                 probed: None,
                 assumed: Vec::new(),
                 switch_asked: Vec::new(),

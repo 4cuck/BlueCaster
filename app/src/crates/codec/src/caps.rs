@@ -676,6 +676,10 @@ pub struct RemoteSep {
 /// What the remote reported during capability discovery
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteCaps {
+    /// Company IDs of the vendor codecs listed, each once, whether this
+    /// app sends the codec or not (a maker's own codec tells its earbuds
+    /// apart when their Device ID does not)
+    pub vendor_codec_ids: Vec<u32>,
     pub sbc: Option<RemoteSep>,
     /// The SBC SEP's capabilities, when reported (SBC XQ needs them)
     pub sbc_caps: Option<SbcCapabilities>,
@@ -911,6 +915,11 @@ impl RemoteCaps {
 
     /// A vendor codec capability (media codec information) of SEP `seid`
     pub fn add_vendor(&mut self, seid: u8, info: &[u8]) -> VendorCapability {
+        if let Some((vid, _)) = read_vendor(info)
+            && !self.vendor_codec_ids.contains(&vid)
+        {
+            self.vendor_codec_ids.push(vid);
+        }
         let taken = self.take_vendor(seid, info);
         if let VendorCapability::Ignored(kind, _) = taken {
             self.ignored.push((kind, RemoteSep { seid }));
@@ -2076,6 +2085,16 @@ mod tests {
             assert_eq!(c.remote_seid, 7);
         }
         assert_eq!(RemoteCaps::default().forcing(CodecKind::Sbc), None);
+    }
+
+    #[test]
+    fn every_vendor_codec_id_is_kept_once() {
+        let mut caps = RemoteCaps::default();
+        caps.add_vendor(1, &vendor_header(0x027D, 0x4C36));
+        caps.add_vendor(2, &vendor_header(0x027D, 0x4C37));
+        caps.add_vendor(3, &vendor_header(LDAC_VENDOR_ID, LDAC_CODEC_ID));
+        caps.add_vendor(4, &vendor_header(APTX_VENDOR_ID, APTX_CODEC_ID));
+        assert_eq!(caps.vendor_codec_ids, [0x027D, LDAC_VENDOR_ID, APTX_VENDOR_ID]);
     }
 
     #[test]
