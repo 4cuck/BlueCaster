@@ -3410,6 +3410,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut rate_own: Option<(StreamRequest, EncoderConfig)> = None;
     set_queue_max_wait(host.stats(), &encoder_config.peer);
     let mut health = StreamHealth::start(host.stats().clone(), format.sample_rate, active.health());
+    let mut idle = crate::idle_suspend::IdleSuspend::new(codec::dev::overrides().idle_suspend_secs);
     let mut resync = crate::loss_resync::LossResync::from_env();
     if resync.pct() > 0 {
         tracing::info!(
@@ -3448,7 +3449,8 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut shown_beside = None;
     let mut beside_after = Instant::now();
     while !stopped() {
-        inner.wait_tick(Duration::from_millis(200));
+        let suspended = idle.as_ref().is_some_and(|i| i.suspended());
+        inner.wait_tick(Duration::from_millis(if suspended { 20 } else { 200 }));
         if stopped() {
             break;
         }
@@ -3704,6 +3706,14 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         // again on it
         let lost = host.check_disconnected();
         let check = check_link(lost, host.stalled(), inner.power.stale(), inner.power.suspending());
+        if check != LinkCheck::Fine
+            && let Some(timer) = idle.as_mut()
+        {
+            timer.reset();
+            if let Some(p) = pipeline.as_ref() {
+                p.hold_for_idle(false);
+            }
+        }
         if check == LinkCheck::Fine {
             let mut side = A2dpSide {
                 inner,
@@ -3720,17 +3730,89 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 channels,
                 rate: format.sample_rate,
             };
+            let was_in_call = headset.active();
             if let Err(m) = headset.tick(inner, &host, &current_source, &mut side) {
                 inner.notify(StreamState::Error, m);
                 lost_for_good = true;
                 break;
+            }
+            if let Some(timer) = idle.as_mut() {
+                let eligible = !headset.active()
+                    && beside.is_none()
+                    && !inner.multi_out.has_outputs()
+                    && matches!(
+                        current_source,
+                        SourceRequest::SystemLoopback
+                            | SourceRequest::VirtualDevice { .. }
+                            | SourceRequest::OutputDevice { .. }
+                            | SourceRequest::Application { .. }
+                    );
+                let now = Instant::now();
+                if was_in_call || headset.active() {
+                    timer.reset();
+                    if let Some(p) = pipeline.as_ref() {
+                        p.hold_for_idle(false);
+                    }
+                } else if let Some(p) = pipeline.as_ref() {
+                    if timer.suspended() {
+                        use crate::idle_suspend::Resume;
+                        let action = timer.resume(now, host.is_streaming(), eligible && p.waiting_for_audio());
+                        let release = match action {
+                            Resume::Wait => false,
+                            Resume::Release => true,
+                            Resume::Start if stopped() || !host.is_connected() => false,
+                            Resume::Start => {
+                                if timer.take_stale() {
+                                    // Audio held through the pause is too old to play
+                                    p.reset();
+                                }
+                                if host.start_stream() || host.is_streaming() {
+                                    true
+                                } else {
+                                    if host.is_connected() && !stopped() && !timer.retry(Instant::now()) {
+                                        // Busy with another source (a phone playing): stay
+                                        // suspended and wait for new audio after a pause
+                                        p.hold_for_idle(true);
+                                        tracing::warn!(
+                                            "A2DP: the headphones refused to start 3 times, trying again in {} s",
+                                            crate::idle_suspend::GIVE_UP_PAUSE.as_secs()
+                                        );
+                                    }
+                                    false
+                                }
+                            }
+                        };
+                        if release {
+                            p.hold_for_idle(false);
+                            timer.reset();
+                            tracing::info!("A2DP: resumed after silence");
+                        }
+                    } else {
+                        let capture = active.running().filter(|_| eligible && host.is_streaming());
+                        if timer.due(now, capture.map(|r| (r.frames(), r.silence_frames()))) {
+                            p.hold_for_idle(true);
+                            if host.suspend_idle_stream() {
+                                timer.suspend();
+                                tracing::info!("A2DP: suspended after silence");
+                            } else {
+                                p.hold_for_idle(false);
+                                tracing::warn!("A2DP: idle suspend failed, disabling it for this session");
+                                idle = None;
+                            }
+                        }
+                    }
+                }
             }
             if !headset.active() {
                 let stats = host.stats();
                 let drops = stats.queue_drops.load(std::sync::atomic::Ordering::Relaxed);
                 let lost = drops + stats.controller_flushes.load(std::sync::atomic::Ordering::Relaxed);
                 let made = drops + stats.packets_sent.load(std::sync::atomic::Ordering::Relaxed);
-                if inner.take_resync_request() {
+                // Keep the loss window current. Do not restart an intentionally
+                // suspended stream or consume a pending manual restart.
+                if idle.as_ref().is_some_and(|i| i.suspended()) {
+                    let _ = resync.tick(Instant::now(), lost, made);
+                } else if inner.take_resync_request() {
                     resync_stream(&host, "asked for by hand");
                 } else if let Some(share) = resync.tick(Instant::now(), lost, made) {
                     resync_stream(&host, &format!("the link is clean again after losing {share}% of the audio"));

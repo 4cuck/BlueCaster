@@ -50,6 +50,10 @@ controller_media_max: number,
  */
 silence_behind: boolean, 
 /**
+ * Seconds of continuous silence before suspending A2DP (0 = off)
+ */
+idle_suspend_secs: number, 
+/**
  * LHDC V5's encoder bit rate (kbps, 64..=1000, any rate); 0 = the
  * quality's. ABR is off while it is set
  */

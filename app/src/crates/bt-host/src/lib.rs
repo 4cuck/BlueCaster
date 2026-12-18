@@ -2408,6 +2408,15 @@ impl BtHost {
         self.start_stream()
     }
 
+    /// Suspend only a playing stream. Unlike shutdown, keep sending on
+    /// rejection and wait for the answer before allowing another Start.
+    pub fn suspend_idle_stream(&self) -> bool {
+        self.call(JOB_TIMEOUT, |app, s| app.streaming && app.request_suspend(s)) == Some(true)
+            && self.shared.wait(STREAM_TIMEOUT, true, |s| s.profiles_closing & CLOSING_SUSPEND == 0) == Wait::Done
+            && self.is_connected()
+            && !self.is_streaming()
+    }
+
     /// AVDTP Suspend
     pub fn stop_stream(&self) {
         if !self.shared.lock().streaming {

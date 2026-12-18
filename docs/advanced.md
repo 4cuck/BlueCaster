@@ -72,6 +72,7 @@ On the **Stream** tab, under **Codec settings**:
   - Above 400 kbps, LHDC V5 steps down one level at a time when the connection struggles.
   - LDAC raises quality one step per second, instead of every 2 to 6 seconds.
   - On a weak connection, expect more dropouts.
+- **Suspend A2DP after silence** (seconds, empty or 0 = off). When Windows reports silence for this long, BlueCaster pauses sending to the headphones but keeps capturing. Sending resumes as soon as audio plays again. A call restarts the countdown. The setting takes effect on the next stream and works only with a Windows loopback source. It is skipped while **More headphones** has headphones added. If the headphones refuse to resume, for example while a phone is playing to them, BlueCaster retries twice. After that, the stream stays paused and BlueCaster tries again 5 seconds later if audio is playing. A slow restart can drop audio, because the capture buffer is limited.
 - **Send queue limit** (see [Send queue limit](#send-queue-limit)).
 - **Encode at send time**: while the link stalls, audio waits unencoded, instead of as already-encoded packets.
   - With ABR on (SBC, SBC XQ, LDAC, LHDC V5 and aptX Adaptive), the audio is then sent at the bit rate ABR has lowered to in the meantime, not the one in use when the stall began.

@@ -728,6 +728,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             abr_extended: s.dev_overrides.abr_extended,
             controller_media_max: s.dev_overrides.controller_media_max,
             silence_behind: s.dev_overrides.silence_behind,
+            idle_suspend_secs: s.dev_overrides.idle_suspend_secs,
             lhdcv5_bitrate_kbps: s.dev_overrides.lhdcv5_bitrate_kbps,
             opus_bitrate_kbps: s.dev_overrides.opus_bitrate_kbps,
             opus05_bitrate_kbps: s.dev_overrides.opus05_bitrate_kbps,
@@ -1027,6 +1028,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         abr_extended: s.dev_overrides.abr_extended,
         controller_media_max: s.dev_overrides.controller_media_max.min(codec::dev::CONTROLLER_MEDIA_MAX),
         silence_behind: s.dev_overrides.silence_behind,
+        idle_suspend_secs: s.dev_overrides.idle_suspend_secs,
         lhdcv5_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.lhdcv5_bitrate_kbps, codec::dev::LHDCV5_KBPS),
         opus_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus_bitrate_kbps, codec::dev::OPUS_KBPS),
         opus05_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus05_bitrate_kbps, codec::dev::OPUS_KBPS),
@@ -10441,6 +10443,16 @@ mod tests {
         assert_eq!((merged.pc_link.role.as_str(), merged.pc_link.send_to.as_str()), ("send", "b".repeat(32).as_str()));
         ui.pc_link.paired.clear();
         assert_eq!(merge_settings(&base, &ui).pc_link.paired, [pc("a"), pc("b")]);
+    }
+
+    #[test]
+    fn idle_suspend_defaults_off_and_round_trips_in_seconds() {
+        let base = CoreSettings { debug_mode: true, ..CoreSettings::default() };
+        let mut ui = to_ipc_settings(&base);
+        assert_eq!(ui.dev_overrides.idle_suspend_secs, 0);
+        ui.dev_overrides.idle_suspend_secs = 3;
+        let saved = merge_settings(&base, &ui);
+        assert_eq!(to_ipc_settings(&saved).dev_overrides.idle_suspend_secs, 3);
     }
 
     #[test]

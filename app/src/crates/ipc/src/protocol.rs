@@ -1929,6 +1929,10 @@ pub struct DevOverrides {
     /// stream
     #[serde(default)]
     pub silence_behind: bool,
+    /// Seconds of continuous silence before suspending A2DP (0 = off)
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub idle_suspend_secs: u32,
     /// LHDC V5's encoder bit rate (kbps, 64..=1000, any rate); 0 = the
     /// quality's. ABR is off while it is set
     #[serde(default)]

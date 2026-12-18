@@ -122,6 +122,9 @@ impl CaptureInput {
     /// Captured audio (whole frames of the pipeline's input format). Dropped
     /// and counted when the encoder fell behind and the ring is full.
     pub fn push(&mut self, data: &[u8]) {
+        if !data.is_empty() && self.control.idle.load(Ordering::Acquire) {
+            self.control.returning.store(true, Ordering::Release);
+        }
         let frames = (data.len() / self.frame_bytes) as u64;
         self.stats.capture_frames.fetch_add(frames, Ordering::Relaxed);
         if !self.write(data) {
@@ -140,6 +143,9 @@ impl CaptureInput {
     /// Silence the capture inserted while nothing played: encoded like
     /// audio, but not counted as audio (AVRCP playback status)
     pub fn push_silence(&mut self, frames: usize) {
+        if self.control.idle.load(Ordering::Acquire) && !self.control.returning.load(Ordering::Acquire) {
+            return;
+        }
         let mut left = frames * self.frame_bytes;
         self.stats.silence_frames.fetch_add(frames as u64, Ordering::Relaxed);
         while left > 0 {
@@ -176,6 +182,10 @@ impl CaptureInput {
 
 struct Control {
     stop: AtomicBool,
+    /// While suspended, keep the first returning samples in the capture
+    /// ring until AVDTP Start is acknowledged.
+    idle: AtomicBool,
+    returning: AtomicBool,
     /// Drop buffered audio and restart timestamps (after a reconnect)
     reset: AtomicBool,
     /// Captured buffers dropped because the ring was full, since the
@@ -189,6 +199,8 @@ impl Control {
     fn new() -> Arc<Control> {
         Arc::new(Control {
             stop: AtomicBool::new(false),
+            idle: AtomicBool::new(false),
+            returning: AtomicBool::new(false),
             reset: AtomicBool::new(false),
             overflows: AtomicU32::new(0),
             stopped_at: std::sync::Mutex::new(None),
@@ -280,6 +292,22 @@ impl Pipeline {
 
     pub fn bitrate_kbps(&self) -> u32 {
         self.bitrate_kbps
+    }
+
+    /// Hold the encoder during an idle suspend, without stopping capture.
+    pub fn hold_for_idle(&self, hold: bool) {
+        if hold {
+            self.control.returning.store(false, Ordering::Release);
+        }
+        self.control.idle.store(hold, Ordering::Release);
+        if let Some(t) = &self.thread {
+            t.thread().unpark();
+        }
+    }
+
+    /// A fresh pipeline (e.g. after a source change) also needs a Start.
+    pub fn waiting_for_audio(&self) -> bool {
+        self.control.idle.load(Ordering::Acquire) && !self.control.returning.load(Ordering::Acquire)
     }
 
     /// Drops audio buffered for the old stream, restarts the timestamps and
@@ -578,6 +606,10 @@ fn encode_thread(
         }
         if window.since.elapsed() >= SUMMARY_INTERVAL {
             window.report(encoder.as_ref(), &sink, encode_errors, timestamp);
+        }
+        if control.idle.load(Ordering::Acquire) {
+            std::thread::park();
+            continue;
         }
         let mut available = ring.slots() / frame_bytes;
         // The audio waiting unencoded counted as the packets it will take

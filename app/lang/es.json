@@ -644,6 +644,8 @@
   "ui.dev.queue_wait_auto": "100",
   "ui.dev.controller_media_max": "Máximo de paquetes multimedia en el adaptador",
   "ui.dev.controller_media_max_hint": "De 1 a 32 (vacío: sin límite). Los demás paquetes esperan en la cola de envío.",
+  "ui.dev.idle_suspend": "Pausar A2DP tras un período de silencio (segundos)",
+  "ui.dev.idle_suspend_hint": "Vacío o 0: desactivado. El envío se reanuda cuando vuelve el audio. Para el siguiente flujo.",
   "ui.dev.silence_behind": "Retrasar medio período el relleno de silencio",
   "ui.dev.silence_behind_hint": "Evita que aumente el retardo al reanudarse el audio. Para el siguiente flujo.",
   "ui.dev.media_flush_off": "Enviar el audio retrasado en lugar de descartarlo",

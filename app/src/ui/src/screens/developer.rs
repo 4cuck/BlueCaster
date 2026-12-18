@@ -86,6 +86,7 @@ enum StreamPart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Num {
     QueueWait,
+    IdleSuspend,
     MtkPad,
     MtkCommand,
     MtkRegister,
@@ -102,8 +103,9 @@ enum Num {
 }
 
 impl Num {
-    const ALL: [Num; 14] = [
+    const ALL: [Num; 15] = [
         Num::QueueWait,
+        Num::IdleSuspend,
         Num::MtkPad,
         Num::MtkCommand,
         Num::MtkRegister,
@@ -123,6 +125,7 @@ impl Num {
     fn shown(self, s: &CoreSettings) -> String {
         let (o, d, l) = (&s.dev_overrides, &s.dev_debug, &s.dev_log);
         match self {
+            Num::IdleSuspend => zero_empty(o.idle_suspend_secs.into()),
             Num::QueueWait => zero_empty(o.queue_max_wait_ms.into()),
             Num::MtkPad => zero_empty(d.mtk_iso_pad.into()),
             Num::MtkCommand => d.mtk_command.clone(),
@@ -146,6 +149,7 @@ impl Num {
         let le = |max| le_number(text, max);
         match self {
             // The send queue limit too; empty = the default
+            Num::IdleSuspend => o.idle_suspend_secs = text.trim().parse().unwrap_or(0),
             Num::QueueWait => o.queue_max_wait_ms = commit_queue_wait(text),
             Num::MtkPad => d.mtk_iso_pad = commit_pad(text),
             Num::MtkCommand => d.mtk_command = hex_text(text),
@@ -167,6 +171,7 @@ impl Num {
 
     fn placeholder(self) -> Option<String> {
         match self {
+            Num::IdleSuspend => Some("0".into()),
             Num::QueueWait => Some(t("ui.dev.queue_wait_auto")),
             Num::MtkPad => Some("342".into()),
             Num::MtkQueue => Some("12".into()),
@@ -1302,6 +1307,7 @@ fn override_sections(snap: &Snapshot) -> Vec<Section> {
                     |s| s.dev_overrides.rtp_marker,
                     |s, v| s.dev_overrides.rtp_marker = v,
                 ),
+                num(Num::IdleSuspend, "ui.dev.idle_suspend", Some("ui.dev.idle_suspend_hint")),
                 num(Num::QueueWait, "ui.dev.queue_wait", Some("ui.dev.queue_wait_hint")),
                 num(Num::ControllerMedia, "ui.dev.controller_media_max", Some("ui.dev.controller_media_max_hint")),
                 switch(

@@ -62,6 +62,8 @@ pub struct DevOverrides {
     /// Silence fill runs half a device period behind, so that the first
     /// packet of audio after it does not repeat time the silence covered
     pub silence_behind: bool,
+    /// Seconds of continuous silence before suspending A2DP (0 = off)
+    pub idle_suspend_secs: u32,
     /// LHDC V5: encoder bit rate in kbit/s, any rate in
     /// [`LHDCV5_KBPS`], not only the encoder's table (issue #897); 0 = the
     /// quality's. Turns ABR and the queue guard off
@@ -120,6 +122,7 @@ static CURRENT: RwLock<DevOverrides> = RwLock::new(DevOverrides {
     abr_extended: false,
     controller_media_max: 0,
     silence_behind: false,
+    idle_suspend_secs: 0,
     lhdcv5_bitrate_kbps: 0,
     opus_bitrate_kbps: 0,
     opus05_bitrate_kbps: 0,

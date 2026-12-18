@@ -20,6 +20,7 @@ pub mod driver_packages;
 pub mod environment;
 mod health;
 pub mod hid;
+mod idle_suspend;
 pub mod le_channels;
 pub mod le_gatt_check;
 pub mod le_sets;

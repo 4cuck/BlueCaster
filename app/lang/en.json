@@ -644,6 +644,8 @@
   "ui.dev.queue_wait_auto": "100",
   "ui.dev.controller_media_max": "Max media packets in the adapter",
   "ui.dev.controller_media_max_hint": "1 to 32 (no limit if empty). Packets over the limit wait in the send queue.",
+  "ui.dev.idle_suspend": "Suspend A2DP after silence (seconds)",
+  "ui.dev.idle_suspend_hint": "Off if empty or 0. Sending resumes when audio plays again. Takes effect on the next stream.",
   "ui.dev.silence_behind": "Delay silence fill by half a period",
   "ui.dev.silence_behind_hint": "Keeps delay from growing each time audio resumes. Takes effect on the next stream.",
   "ui.dev.media_flush_off": "Send late audio instead of dropping it",
