@@ -43,6 +43,7 @@ pub mod pixelbuds;
 pub mod probe;
 pub mod qcy;
 pub mod realme;
+pub mod safer;
 pub mod samsung;
 pub mod sennheiser;
 pub mod shokz;
@@ -53,6 +54,7 @@ pub mod technics;
 pub mod tozo;
 pub mod ugreen;
 pub mod vivo;
+pub mod xiaomi;
 
 use std::collections::BTreeMap;
 use std::sync::RwLock;
@@ -154,6 +156,7 @@ pub const HAYLOU: &str = "haylou";
 pub const SHOKZ: &str = "shokz";
 pub const JBL: &str = "jbl";
 pub const BOWERS_WILKINS: &str = "bowers_wilkins";
+pub const XIAOMI: &str = "xiaomi";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -465,6 +468,20 @@ pub const VENDORS: &[Vendor] = &[
         options: &[],
         switch: None,
         control: Some(realme::CONTROL),
+        untested: true,
+    },
+    // Xiaomi, Redmi and POCO: the batteries, noise control, low latency and
+    // multipoint over Xiaomi's own service, after the login most models ask
+    // for. Their Device ID record names the chip's maker: the service decides.
+    Vendor {
+        id: XIAOMI,
+        name: xiaomi::NAME,
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x038F), (ID_SOURCE_USB, 0x2717)],
+        services: &[xiaomi::SERVICE],
+        service_over_device_id: true,
+        options: &[],
+        switch: None,
+        control: Some(xiaomi::CONTROL),
         untested: true,
     },
     // 1MORE SonoFlow: noise control over the serial port service; a read
@@ -1023,9 +1040,12 @@ mod tests {
         // Only vivo's service counts over another maker's Device ID among
         // the tested vendors: the TWS 5 Pro's names Bestechnic (issue #814).
         // Sony's, Nothing's, Soundcore's, Edifier's and Sennheiser's too
-        // (developer mode only), and realme's
+        // (developer mode only), realme's and Xiaomi's
         let over: Vec<&str> = VENDORS.iter().filter(|v| v.service_over_device_id).map(|v| v.id).collect();
-        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER, SENNHEISER, REALME]);
+        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE, EDIFIER, SENNHEISER, REALME, XIAOMI]);
+        let xiaomi = vendor(XIAOMI).unwrap();
+        assert!(xiaomi.lists_own_service(&[record("0000FD2D-0000-1000-8000-00805F9B34FB")]));
+        assert!(!xiaomi.lists_own_service(&[record("00001101-0000-1000-8000-008584d01810")]));
         // Either of Sony's two control services
         let sony = vendor(SONY).unwrap();
         assert!(sony.lists_own_service(&[record("956C7B26-D49A-4BA8-B03F-B17D393CB6E2")]));
