@@ -1463,6 +1463,14 @@ pub struct AuracastReceiverStatus {
     /// Its battery level (%), when it has a Battery Service
     #[serde(default)]
     pub battery: Option<u8>,
+    /// Another earbud of the set of the receiver at this address (listed
+    /// right before it), told with it: shown under its name
+    #[serde(default)]
+    pub set_of: Option<String>,
+    /// Off its BIS by its own button or by auracast.mute_receiver (it keeps
+    /// the PA): not told again until it plays or is unmuted
+    #[serde(default)]
+    pub muted: bool,
 }
 
 /// auracast.receivers
@@ -2030,6 +2038,14 @@ pub struct DevDebug {
     /// Auracast assistant: receivers not reached, not playing or with a
     /// closed link are looked at again while the broadcast runs
     pub auracast_check_receivers: bool,
+    /// Auracast: the receivers (addresses) whose media commands reach the
+    /// PC's player while a broadcast runs; the others' are ignored
+    #[serde(default)]
+    pub auracast_control_receivers: Vec<String>,
+    /// Auracast: each earbud of a set (one receiver each) has its own
+    /// volume; off: a set's earbuds move together
+    #[serde(default)]
+    pub auracast_set_volume_apart: bool,
     /// LE Audio jitter buffer: frames over the prefill base at the
     /// start (0..=7); None: the default (3)
     #[ts(optional = nullable)]
@@ -3709,6 +3725,12 @@ pub enum Method {
     /// one of them (auracast.receivers shows what it does next)
     #[serde(rename = "auracast.reconnect_receiver")]
     AuracastReconnectReceiver { address: String },
+    /// -> bool: the receiver at `address` (one of the running broadcast's
+    /// receivers) taken off its BIS, keeping the PA (`muted`), or put back
+    /// on them; its own mute button does the same and either undoes the
+    /// other. false: it is not one of them
+    #[serde(rename = "auracast.mute_receiver")]
+    AuracastMuteReceiver { address: String, muted: bool },
     /// -> bool: the own volume (0-100 %, VCP) of the receiver at `address`:
     /// kept for it and set each time it is connected for a broadcast; while
     /// one runs it is set now (its link connected again for it if it was
@@ -3751,6 +3773,10 @@ pub enum Method {
     /// `follow_volume`), as kept for the next broadcast
     #[serde(rename = "auracast.follow_volume")]
     AuracastFollowVolume,
+    /// -> u8: the broadcast's level (0..127), as last set and kept across
+    /// restarts: the next broadcast starts at it
+    #[serde(rename = "auracast.volume")]
+    AuracastVolume,
     /// -> Method | null: the last stream.start_broadcast that started (its
     /// source as auracast.set_source last changed it), kept across restarts:
     /// the form shows it again

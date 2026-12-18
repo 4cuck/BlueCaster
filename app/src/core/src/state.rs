@@ -47,6 +47,11 @@ pub struct BalloonRequest {
 /// settings.json key (kept among the unknown ones): the "still running in
 /// the tray" hint was shown once
 const TRAY_HINT_SHOWN: &str = "tray_hint_shown";
+/// The broadcast's level (0..127) and whether it follows the Windows
+/// volume, kept between runs of the app (a broadcast started at full
+/// volume was easily too loud)
+const AURACAST_VOLUME: &str = "auracast_volume";
+const AURACAST_FOLLOW: &str = "auracast_follow_volume";
 
 /// The low-battery balloon is shown again only after the level was back
 /// this much above the setting's level (charged)
@@ -768,6 +773,8 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
             auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
             auracast_check_receivers: s.dev_debug.auracast_check_receivers,
+            auracast_control_receivers: s.dev_debug.auracast_control_receivers.clone(),
+            auracast_set_volume_apart: s.dev_debug.auracast_set_volume_apart,
             le_buffer_margin: s.dev_debug.le_buffer_margin,
             le_buffer_trim: s.dev_debug.le_buffer_trim,
             le_send_lead: s.dev_debug.le_send_lead,
@@ -873,6 +880,8 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.auracast_big_interleaved = b.auracast_big_interleaved;
     d.auracast_keep_big_with_links = b.auracast_keep_big_with_links;
     d.auracast_check_receivers = b.auracast_check_receivers;
+    d.auracast_control_receivers = b.auracast_control_receivers.clone();
+    d.auracast_set_volume_apart = b.auracast_set_volume_apart;
     d.le_buffer_margin = b.le_buffer_margin;
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
@@ -1068,6 +1077,8 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
         auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
         auracast_check_receivers: s.dev_debug.auracast_check_receivers,
+        auracast_control_receivers: s.dev_debug.auracast_control_receivers.clone(),
+        auracast_set_volume_apart: s.dev_debug.auracast_set_volume_apart,
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_buffer_trim: s.dev_debug.le_buffer_trim,
         le_send_lead: s.dev_debug.le_send_lead.min(bt_host::SEND_LEAD_MAX),
@@ -2155,6 +2166,19 @@ pub fn broadcast_quality(
     };
     let preset = preset_of(quality)?;
     let rear_preset = rear_quality.map(preset_of).transpose()?;
+    // One audio stream feeds both pairs: a rear at another sample rate
+    // stopped the broadcast ("LC3 32000 Hz next to 48000 Hz in one
+    // stream"); it takes the front's quality then
+    let rate = |p: &str| p.split('_').next().map(str::to_owned);
+    let rear_preset = match rear_preset {
+        Some(r) if rate(r) != rate(preset) => {
+            tracing::warn!(
+                "Auracast: rear quality {r} at another sample rate than the front's {preset}: the front's used"
+            );
+            None
+        }
+        other => other,
+    };
     let latency = match latency {
         None => bt_host::BroadcastLatency::Normal,
         Some(l) => bt_host::BroadcastLatency::parse(l).ok_or_else(|| {
@@ -2321,6 +2345,8 @@ fn auracast_receivers(
                 bis: r.bis,
                 detail: r.detail,
                 battery: r.battery,
+                set_of: r.set_of,
+                muted: r.muted,
             })
             .collect(),
     }
@@ -3262,6 +3288,13 @@ impl CoreState {
             let _ = settings.save(&dir);
             service.set_settings(settings.clone());
         }
+        // The broadcast's level and follow as last set
+        if let Some(level) = settings.other.get(AURACAST_VOLUME).and_then(Value::as_u64) {
+            bluecaster_core::broadcast_volume::set_level(level.min(127) as u8);
+        }
+        if let Some(follow) = settings.other.get(AURACAST_FOLLOW).and_then(Value::as_bool) {
+            bluecaster_core::broadcast_volume::set_follow(follow);
+        }
         let legacy = settings.legacy_max_media_payload();
         let profiles: Vec<Profile> = profiles::load(&dir).iter().map(|p| to_ipc_profile(p, legacy)).collect();
         let active = Some(settings.last_profile.clone()).filter(|n| profiles.iter().any(|p| &p.name == n));
@@ -3593,7 +3626,9 @@ impl CoreState {
             if let Some(v) = &s.stream.voice {
                 lines.push(voice_line(&lang, &v.codec));
             }
-            if let Some(b) = s.stream.battery {
+            // Not a broadcast's: it has none (a receiver's own classic link,
+            // HomeBuddy's HFP, reported one beside it)
+            if let Some(b) = s.stream.battery.filter(|_| !bluecaster_core::broadcast_volume::live()) {
                 let template = bluecaster_core::messages::translate(&lang, "ui.home.battery", "Battery %d%%");
                 lines.push(bluecaster_core::messages::format_printf(&template, &[b.to_string()]));
             }
@@ -3614,7 +3649,11 @@ impl CoreState {
             language: lang,
             noise_modes: buds.map(|b| b.noise_modes.clone()).unwrap_or_default(),
             noise: buds.and_then(|b| b.noise),
-            battery: tray_battery(s.stream.battery, streaming, &s.settings),
+            battery: tray_battery(
+                s.stream.battery.filter(|_| !bluecaster_core::broadcast_volume::live()),
+                streaming,
+                &s.settings,
+            ),
         });
     }
 
@@ -4763,11 +4802,19 @@ impl CoreState {
         // Each speaker's own volume as last set: their balance stays
         let config = self.config_dir();
         let volumes = bluecaster_core::auracast_assist::saved_volumes(&config);
-        let jobs: Vec<_> = assistant_jobs(b, &req)?
+        // Each earbud of a set is told too (JBL Tour Pro 3: one BASS each)
+        let sets = self.service.known_le_sets();
+        let jobs = bluecaster_core::auracast_assist::with_set_members(assistant_jobs(b, &req)?, |a| {
+            sets.group_of(a).map(<[String]>::to_vec)
+        });
+        // Only the receivers named in the setting control the player
+        let allowed = &settings.dev_debug.auracast_control_receivers;
+        let jobs: Vec<_> = jobs
             .into_iter()
             .map(|j| {
                 let volume = volumes.get(&j.address).copied();
-                bluecaster_core::auracast_assist::Job { check, volume, config: Some(config.clone()), ..j }
+                let control = allowed.iter().any(|a| a.eq_ignore_ascii_case(&j.address));
+                bluecaster_core::auracast_assist::Job { check, volume, control, config: Some(config.clone()), ..j }
             })
             .collect();
         req.source = settings.received_source(req.source);
@@ -4778,6 +4825,7 @@ impl CoreState {
         if let Some(follow) = b.follow_volume {
             bluecaster_core::broadcast_volume::set_follow(follow);
         }
+        self.remember_broadcast_volume();
         tracing::info!("broadcast \"{}\": quality {}, source {}", b.name, b.quality, req.source);
         self.begin_stream(req, None);
         self.start_assistants(jobs);
@@ -5101,6 +5149,7 @@ impl CoreState {
         // A broadcast's level: its receivers have no volume of ours
         if bluecaster_core::broadcast_volume::live() {
             bluecaster_core::broadcast_volume::set_level(volume);
+            self.remember_broadcast_volume();
             return;
         }
         if let Some(h) = self.service.host() {
@@ -5626,6 +5675,25 @@ impl CoreState {
         }
         self.service.set_settings(s);
         self.publish(Event::Crashes(Vec::new()));
+    }
+
+    /// The broadcast's level and follow saved as they are now (when changed)
+    fn remember_broadcast_volume(&self) {
+        let level = bluecaster_core::broadcast_volume::level();
+        let follow = bluecaster_core::broadcast_volume::follows();
+        let _tx = self.service.settings_tx();
+        let mut s = self.service.settings();
+        if s.other.get(AURACAST_VOLUME).and_then(Value::as_u64) == Some(u64::from(level))
+            && s.other.get(AURACAST_FOLLOW).and_then(Value::as_bool) == Some(follow)
+        {
+            return;
+        }
+        s.other.insert(AURACAST_VOLUME.into(), Value::from(level));
+        s.other.insert(AURACAST_FOLLOW.into(), Value::Bool(follow));
+        if let Err(e) = s.save(&self.config_dir()) {
+            tracing::warn!("cannot save the settings: {e}");
+        }
+        self.service.set_settings(s);
     }
 
     /// The UI hid its window to the tray (app.hidden_to_tray): v1's "still
@@ -6293,6 +6361,16 @@ impl CoreState {
                 );
                 Ok(Value::Bool(asked))
             }
+            Method::AuracastMuteReceiver { address, muted } => {
+                self.developer_only()?;
+                let asked = bluecaster_core::auracast_assist::mute(&address, muted);
+                tracing::info!(
+                    "IPC: auracast.mute_receiver {}: {}",
+                    if muted { "mute" } else { "unmute" },
+                    if asked { "asked" } else { "not a receiver of the broadcast" }
+                );
+                Ok(Value::Bool(asked))
+            }
             Method::AuracastReconnectReceiver { address } => {
                 self.developer_only()?;
                 let asked = bluecaster_core::auracast_assist::reconnect(&address);
@@ -6331,11 +6409,16 @@ impl CoreState {
             Method::AuracastSetFollowVolume { follow } => {
                 self.developer_only()?;
                 bluecaster_core::broadcast_volume::set_follow(follow);
+                self.remember_broadcast_volume();
                 Ok(Value::Bool(follow && self.service.broadcast_follows()))
             }
             Method::AuracastFollowVolume => {
                 self.developer_only()?;
                 Ok(Value::Bool(bluecaster_core::broadcast_volume::follows()))
+            }
+            Method::AuracastVolume => {
+                self.developer_only()?;
+                Ok(Value::from(bluecaster_core::broadcast_volume::level()))
             }
             Method::AuracastLastStart => {
                 self.developer_only()?;
@@ -7588,6 +7671,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_rear_at_another_sample_rate_takes_the_fronts_quality() {
+        let (front, rear, _) = broadcast_quality("hq", Some("mq"), None, "t").unwrap();
+        assert_eq!((front, rear), ("48_4_2", None));
+        let (_, rear, _) = broadcast_quality("hq", Some("48_2"), None, "t").unwrap();
+        assert_eq!(rear, Some("48_2_2"));
+    }
+
+    #[test]
     fn a_receivers_volume_goes_between_percent_and_vcp_and_back() {
         assert_eq!(
             (volume_setting(0), volume_setting(50), volume_setting(100), volume_setting(200)),
@@ -7733,8 +7824,10 @@ mod tests {
 
     #[test]
     fn auracast_set_quality_reads_the_quality_as_a_start_does() {
+        // SQ is 24 kHz: a rear at another sample rate than the front's 48
+        // takes the front's quality
         let q = broadcast_quality("48_6", Some("sq"), Some("low"), "auracast.set_quality").unwrap();
-        assert_eq!(q, ("48_6_2", Some(bluecaster_core::BROADCAST_PRESET_SQ), bt_host::BroadcastLatency::Low));
+        assert_eq!(q, ("48_6_2", None, bt_host::BroadcastLatency::Low));
         let q = broadcast_quality("hq", None, None, "auracast.set_quality").unwrap();
         assert_eq!(q, (bluecaster_core::BROADCAST_PRESET_HQ, None, bt_host::BroadcastLatency::Normal));
         let code = |q, r, l| broadcast_quality(q, r, l, "auracast.set_quality").map_err(|e| e.code).err();
