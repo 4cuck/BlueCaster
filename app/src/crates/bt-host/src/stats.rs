@@ -3,7 +3,7 @@
 //! works with deltas, so nothing is ever reset).
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Capacity of the media send queue, in packets (as v1)
@@ -22,16 +22,35 @@ pub const MEDIA_QUEUE_MAX_WAIT: Duration = Duration::from_millis(350);
 /// it costs a short gap instead.
 pub const MEDIA_FLUSH_MS: u16 = 100;
 
-/// [`MEDIA_FLUSH_MS`], or the environment variable BLUECASTER_MEDIA_FLUSH_MS
-/// (ms, up to 1279; 0 turns media flush off), read once
-pub fn media_flush_ms() -> u16 {
+/// The flush timeout the next ACL link gets: [`MEDIA_FLUSH_MS`], or the
+/// environment variable BLUECASTER_MEDIA_FLUSH_MS (ms, up to 1279; 0 turns
+/// media flush off, read once); 0 while developer mode turns it off
+/// (codec::dev::DevOverrides::media_flush_off, #897)
+pub fn configured_media_flush_ms() -> u16 {
     static MS: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    if codec::dev::overrides().media_flush_off {
+        return 0;
+    }
     *MS.get_or_init(|| {
         std::env::var("BLUECASTER_MEDIA_FLUSH_MS")
             .ok()
             .and_then(|v| v.trim().parse::<u16>().ok())
             .map_or(MEDIA_FLUSH_MS, |ms| ms.min(1279))
     })
+}
+
+/// The flush timeout the stack set for its ACL links ([`set_media_flush_applied`])
+static MEDIA_FLUSH_APPLIED: AtomicU16 = AtomicU16::new(MEDIA_FLUSH_MS);
+
+/// The flush timeout the current ACL links have (ms; 0 = off): what
+/// [`configured_media_flush_ms`] said when the stack last set it, when it
+/// started or when no link was open
+pub fn media_flush_ms() -> u16 {
+    MEDIA_FLUSH_APPLIED.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_media_flush_applied(ms: u16) {
+    MEDIA_FLUSH_APPLIED.store(ms, Ordering::Relaxed);
 }
 
 #[derive(Debug, Default)]

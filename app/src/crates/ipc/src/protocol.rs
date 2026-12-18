@@ -1934,6 +1934,10 @@ pub struct DevOverrides {
     #[serde(default)]
     #[ts(type = "number")]
     pub opus05_bitrate_kbps: u32,
+    /// The controller sends A2DP audio late instead of dropping it.
+    /// Applies the next time the headphones connect
+    #[serde(default)]
+    pub media_flush_off: bool,
 }
 
 /// le_mode "both": one device's choices (Settings.device_modes)

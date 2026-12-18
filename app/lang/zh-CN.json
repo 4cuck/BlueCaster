@@ -645,6 +645,8 @@
   "ui.dev.controller_media_max_hint": "1 到 32（留空：不限制）。超出的数据包在发送队列中等待。",
   "ui.dev.silence_behind": "静音填充延后半个周期",
   "ui.dev.silence_behind_hint": "避免音频恢复时延迟增加。从下一个串流起生效。",
+  "ui.dev.media_flush_off": "发送迟到的音频而不丢弃",
+  "ui.dev.media_flush_off_hint": "迟到的音频会增加延迟，并持续到音频流重新开始。下次连接耳机时生效。",
   "ui.dev.encode_at_send": "发送时编码",
   "ui.dev.encode_at_send_hint": "开启 ABR 时，因卡顿而延迟的音频会以较低的比特率发送。\n适用于 SBC、SBC XQ、LDAC、LHDC V5 和 aptX Adaptive。",
   "ui.dev.keep_bitrate_on_slow_link": "通话后连接变慢时也不降低比特率",

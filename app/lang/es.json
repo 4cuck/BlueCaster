@@ -645,6 +645,8 @@
   "ui.dev.controller_media_max_hint": "De 1 a 32 (vacío: sin límite). Los demás paquetes esperan en la cola de envío.",
   "ui.dev.silence_behind": "Retrasar medio período el relleno de silencio",
   "ui.dev.silence_behind_hint": "Evita que aumente el retardo al reanudarse el audio. Para el siguiente flujo.",
+  "ui.dev.media_flush_off": "Enviar el audio retrasado en lugar de descartarlo",
+  "ui.dev.media_flush_off_hint": "El audio retrasado añade un retardo que dura hasta que se reinicie la transmisión. Se aplica la próxima vez que se conecten los auriculares.",
   "ui.dev.encode_at_send": "Codificar al enviar",
   "ui.dev.encode_at_send_hint": "Con ABR activado, el audio retrasado por un bloqueo se envía a la tasa de bits reducida.\nPara SBC, SBC XQ, LDAC, LHDC V5 y aptX Adaptive.",
   "ui.dev.keep_bitrate_on_slow_link": "Mantener la tasa de bits cuando el enlace se ralentiza tras una llamada",

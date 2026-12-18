@@ -645,6 +645,8 @@
   "ui.dev.controller_media_max_hint": "1~32(비워 두면 제한 없음). 초과한 패킷은 전송 대기열에서 기다립니다.",
   "ui.dev.silence_behind": "무음 채우기를 반 주기 늦추기",
   "ui.dev.silence_behind_hint": "오디오가 다시 나올 때 지연이 늘지 않게 합니다. 다음 스트림부터.",
+  "ui.dev.media_flush_off": "지연된 오디오를 버리지 않고 보내기",
+  "ui.dev.media_flush_off_hint": "지연된 오디오만큼 지연 시간이 늘어나며 스트림이 다시 시작될 때까지 유지됩니다. 다음에 헤드폰을 연결할 때부터 적용됩니다.",
   "ui.dev.encode_at_send": "전송할 때 인코딩",
   "ui.dev.encode_at_send_hint": "ABR이 켜져 있으면 끊김으로 지연된 오디오를 낮은 비트레이트로 보냅니다.\n대상: SBC, SBC XQ, LDAC, LHDC V5, aptX Adaptive",
   "ui.dev.keep_bitrate_on_slow_link": "통화 후 연결이 느려져도 비트레이트 유지",

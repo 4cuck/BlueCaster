@@ -645,6 +645,8 @@
   "ui.dev.controller_media_max_hint": "1〜32（空欄なら制限なし）。上限を超えたパケットは送信キューで待機します。",
   "ui.dev.silence_behind": "無音補完を半周期遅らせる",
   "ui.dev.silence_behind_hint": "再生再開時に遅延が増えるのを防ぎます。次のストリームから。",
+  "ui.dev.media_flush_off": "遅れた音声を破棄せずに送る",
+  "ui.dev.media_flush_off_hint": "遅れた音声の分だけ遅延が増え、ストリームが再開するまで解消されません。次回のヘッドホン接続から適用されます。",
   "ui.dev.encode_at_send": "送信時にエンコード",
   "ui.dev.encode_at_send_hint": "ABR がオンのとき、途切れで遅れた音声も下げたビットレートで送ります。\n対象: SBC、SBC XQ、LDAC、LHDC V5、aptX Adaptive",
   "ui.dev.keep_bitrate_on_slow_link": "通話のあとリンクが遅くなってもビットレートを下げない",

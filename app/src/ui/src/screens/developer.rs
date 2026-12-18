@@ -1296,6 +1296,13 @@ fn override_sections(snap: &Snapshot) -> Vec<Section> {
                 num(Num::QueueWait, "ui.dev.queue_wait", Some("ui.dev.queue_wait_hint")),
                 num(Num::ControllerMedia, "ui.dev.controller_media_max", Some("ui.dev.controller_media_max_hint")),
                 switch(
+                    "dev-media-flush-off",
+                    "ui.dev.media_flush_off",
+                    Some("ui.dev.media_flush_off_hint"),
+                    |s| s.dev_overrides.media_flush_off,
+                    |s, v| s.dev_overrides.media_flush_off = v,
+                ),
+                switch(
                     "dev-silence-behind",
                     "ui.dev.silence_behind",
                     Some("ui.dev.silence_behind_hint"),

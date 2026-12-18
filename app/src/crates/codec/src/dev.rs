@@ -70,6 +70,10 @@ pub struct DevOverrides {
     pub opus_bitrate_kbps: u32,
     /// Opus 05: the same as [`Self::opus_bitrate_kbps`]
     pub opus05_bitrate_kbps: u32,
+    /// The controller keeps A2DP audio it could not deliver in time and
+    /// sends it late, as with BLUECASTER_MEDIA_FLUSH_MS=0 (bt_host's media
+    /// flush, #897). Applies to the links opened afterwards
+    pub media_flush_off: bool,
 }
 
 /// Range of [`DevOverrides::aac_bitrate_kbps`]
@@ -119,6 +123,7 @@ static CURRENT: RwLock<DevOverrides> = RwLock::new(DevOverrides {
     lhdcv5_bitrate_kbps: 0,
     opus_bitrate_kbps: 0,
     opus05_bitrate_kbps: 0,
+    media_flush_off: false,
 });
 
 /// The overrides in force

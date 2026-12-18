@@ -645,6 +645,8 @@
   "ui.dev.controller_media_max_hint": "De 1 à 32 (vide : aucune limite). Les autres paquets attendent dans la file d'envoi.",
   "ui.dev.silence_behind": "Retarder le remplissage de silence d'une demi-période",
   "ui.dev.silence_behind_hint": "Évite un retard supplémentaire à la reprise de l'audio. Pour le prochain flux.",
+  "ui.dev.media_flush_off": "Envoyer l'audio en retard au lieu de le supprimer",
+  "ui.dev.media_flush_off_hint": "L'audio en retard augmente la latence jusqu'au redémarrage du flux. Prend effet à la prochaine connexion du casque.",
   "ui.dev.encode_at_send": "Encoder à l'envoi",
   "ui.dev.encode_at_send_hint": "Avec l'ABR, l'audio retardé par un blocage est envoyé au débit réduit.\nPour SBC, SBC XQ, LDAC, LHDC V5 et aptX Adaptive.",
   "ui.dev.keep_bitrate_on_slow_link": "Garder le débit quand la liaison ralentit après un appel",

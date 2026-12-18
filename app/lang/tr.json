@@ -645,6 +645,8 @@
   "ui.dev.controller_media_max_hint": "1 ile 32 arası (boşsa sınır yok). Diğer paketler gönderim kuyruğunda bekler.",
   "ui.dev.silence_behind": "Sessizlik doldurmayı yarım periyot geciktir",
   "ui.dev.silence_behind_hint": "Ses yeniden başladığında gecikmenin artmasını önler. Sonraki akışta geçerli.",
+  "ui.dev.media_flush_off": "Geciken sesi atmak yerine gönder",
+  "ui.dev.media_flush_off_hint": "Geciken ses, akış yeniden başlayana kadar süren bir gecikme ekler. Kulaklığın bir sonraki bağlantısında geçerli olur.",
   "ui.dev.encode_at_send": "Gönderme anında kodla",
   "ui.dev.encode_at_send_hint": "ABR açıkken, takılmada geciken ses düşük bit hızıyla gönderilir.\nSBC, SBC XQ, LDAC, LHDC V5 ve aptX Adaptive için.",
   "ui.dev.keep_bitrate_on_slow_link": "Aramadan sonra bağlantı yavaşlasa da bit hızını koru",
