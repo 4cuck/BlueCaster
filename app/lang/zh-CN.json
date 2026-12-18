@@ -643,7 +643,7 @@
   "ui.dev.controller_media_max": "适配器内媒体数据包上限",
   "ui.dev.controller_media_max_hint": "1 到 32（留空：不限制）。超出的数据包在发送队列中等待。",
   "ui.dev.idle_suspend": "连续静音后暂停 A2DP（秒）",
-  "ui.dev.idle_suspend_hint": "留空或填 0 关闭。播放声音时恢复传输，下次串流生效。",
+  "ui.dev.idle_suspend_hint": "留空或 0：关闭。有声音播放时恢复发送。从下一个串流起生效。",
   "ui.dev.silence_behind": "静音填充延后半个周期",
   "ui.dev.silence_behind_hint": "避免音频恢复时延迟增加。从下一个串流起生效。",
   "ui.dev.encode_at_send": "发送时编码",

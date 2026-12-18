@@ -643,7 +643,7 @@
   "ui.dev.controller_media_max": "介面卡內媒體封包上限",
   "ui.dev.controller_media_max_hint": "1 到 32（留空：不限制）。超出的封包在傳送佇列中等待。",
   "ui.dev.idle_suspend": "連續靜音後暫停 A2DP（秒）",
-  "ui.dev.idle_suspend_hint": "留空或輸入 0 停用。播放聲音時恢復傳輸，下次串流生效。",
+  "ui.dev.idle_suspend_hint": "留空或 0：關閉。有聲音播放時恢復傳送。從下一個串流起生效。",
   "ui.dev.silence_behind": "靜音填補延後半個週期",
   "ui.dev.silence_behind_hint": "避免音訊恢復時延遲增加。從下一個串流起生效。",
   "ui.dev.encode_at_send": "傳送時編碼",

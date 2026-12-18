@@ -3249,7 +3249,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // More headphones (developer mode): those added play beside this stream,
     // each on its own connection, fed from this capture. Not set up unless
     // its tool is on in developer mode or one was added (the command line).
-    let more_headphones = (inner.multi_output() || inner.multi_out.allowed())
+    let _more_headphones = (inner.multi_output() || inner.multi_out.allowed())
         .then(|| inner.multi_out.attach(host.clone(), &req, kind, format, inner.event_sender()));
     // What the status says of the hearing aid (None: to be said), and
     // until when another status of this stream stays before it
@@ -3535,7 +3535,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             if let Some(timer) = idle.as_mut() {
                 let eligible = !headset.active()
                     && beside.is_none()
-                    && more_headphones.is_none()
+                    && !inner.multi_out.has_outputs()
                     && matches!(
                         current_source,
                         SourceRequest::SystemLoopback
@@ -3557,15 +3557,25 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                             Resume::Wait => false,
                             Resume::Release => true,
                             Resume::Start if stopped() || !host.is_connected() => false,
-                            Resume::Start if host.start_stream() || host.is_streaming() => true,
                             Resume::Start => {
-                                if host.is_connected() && !stopped() && !timer.retry(Instant::now()) {
-                                    p.hold_for_idle(false);
-                                    inner.notify(StreamState::Error, Msg::new("error.stream_start"));
-                                    lost_for_good = true;
-                                    break;
+                                if timer.take_stale() {
+                                    // Audio held through the pause is too old to play
+                                    p.reset();
                                 }
-                                false
+                                if host.start_stream() || host.is_streaming() {
+                                    true
+                                } else {
+                                    if host.is_connected() && !stopped() && !timer.retry(Instant::now()) {
+                                        // Busy with another source (a phone playing): stay
+                                        // suspended and wait for new audio after a pause
+                                        p.hold_for_idle(true);
+                                        tracing::warn!(
+                                            "A2DP: the headphones refused to start 3 times, trying again in {} s",
+                                            crate::idle_suspend::GIVE_UP_PAUSE.as_secs()
+                                        );
+                                    }
+                                    false
+                                }
                             }
                         };
                         if release {

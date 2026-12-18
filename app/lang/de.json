@@ -643,7 +643,7 @@
   "ui.dev.controller_media_max": "Maximale Anzahl Medienpakete im Adapter",
   "ui.dev.controller_media_max_hint": "1 bis 32 (leer: kein Limit). Weitere Pakete warten in der Sendewarteschlange.",
   "ui.dev.idle_suspend": "A2DP bei Stille pausieren (Sekunden)",
-  "ui.dev.idle_suspend_hint": "Leer oder 0 deaktiviert die Funktion. Die Wiedergabe setzt die Übertragung fort. Gilt ab dem nächsten Stream.",
+  "ui.dev.idle_suspend_hint": "Leer oder 0: aus. Das Senden wird fortgesetzt, sobald wieder Audio läuft. Für den nächsten Stream.",
   "ui.dev.silence_behind": "Auffüllen mit Stille um eine halbe Periode verzögern",
   "ui.dev.silence_behind_hint": "Verhindert zusätzliche Verzögerung, wenn die Wiedergabe fortgesetzt wird. Für den nächsten Stream.",
   "ui.dev.encode_at_send": "Erst beim Senden kodieren",

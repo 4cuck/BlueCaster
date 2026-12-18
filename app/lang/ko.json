@@ -643,7 +643,7 @@
   "ui.dev.controller_media_max": "어댑터에 쌓아 두는 미디어 패킷 상한",
   "ui.dev.controller_media_max_hint": "1~32(비워 두면 제한 없음). 초과한 패킷은 전송 대기열에서 기다립니다.",
   "ui.dev.idle_suspend": "무음이 지속되면 A2DP 일시 중지(초)",
-  "ui.dev.idle_suspend_hint": "비워 두거나 0을 입력하면 꺼집니다. 재생 시 전송을 재개합니다. 다음 스트림부터 적용됩니다.",
+  "ui.dev.idle_suspend_hint": "비워 두거나 0을 입력하면 꺼집니다. 소리가 다시 나면 전송을 다시 시작합니다. 다음 스트림부터.",
   "ui.dev.silence_behind": "무음 채우기를 반 주기 늦추기",
   "ui.dev.silence_behind_hint": "오디오가 다시 나올 때 지연이 늘지 않게 합니다. 다음 스트림부터.",
   "ui.dev.encode_at_send": "전송할 때 인코딩",

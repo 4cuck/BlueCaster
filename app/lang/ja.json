@@ -643,7 +643,7 @@
   "ui.dev.controller_media_max": "アダプター内のメディアパケット数の上限",
   "ui.dev.controller_media_max_hint": "1〜32（空欄なら制限なし）。上限を超えたパケットは送信キューで待機します。",
   "ui.dev.idle_suspend": "無音が続いたら A2DP を一時停止（秒）",
-  "ui.dev.idle_suspend_hint": "空欄または 0 で無効。再生すると送信を再開します。次のストリームから適用されます。",
+  "ui.dev.idle_suspend_hint": "空欄または 0 でオフ。音が鳴ると送信を再開します。次のストリームから。",
   "ui.dev.silence_behind": "無音補完を半周期遅らせる",
   "ui.dev.silence_behind_hint": "再生再開時に遅延が増えるのを防ぎます。次のストリームから。",
   "ui.dev.encode_at_send": "送信時にエンコード",

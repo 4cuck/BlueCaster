@@ -321,6 +321,11 @@ impl MultiOut {
         self.lock().wanted.iter().filter_map(|(st, _)| st.lock().ok().map(|s| s.clone())).collect()
     }
 
+    /// A headphone is added (not only allowed)
+    pub(crate) fn has_outputs(&self) -> bool {
+        !self.lock().wanted.is_empty()
+    }
+
     /// Streams are set up for further headphones: one is added, or
     /// [`MultiOut::allow`] said so
     pub fn allowed(&self) -> bool {

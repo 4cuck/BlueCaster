@@ -643,7 +643,7 @@
   "ui.dev.controller_media_max": "Bağdaştırıcıdaki medya paketi sınırı",
   "ui.dev.controller_media_max_hint": "1 ile 32 arası (boşsa sınır yok). Diğer paketler gönderim kuyruğunda bekler.",
   "ui.dev.idle_suspend": "Sessizlikten sonra A2DP’yi duraklat (saniye)",
-  "ui.dev.idle_suspend_hint": "Kapatmak için boş bırakın veya 0 girin. Oynatma ile aktarım sürer. Sonraki akışta geçerli olur.",
+  "ui.dev.idle_suspend_hint": "Boş veya 0: kapalı. Ses yeniden başladığında gönderim devam eder. Sonraki akışta geçerli.",
   "ui.dev.silence_behind": "Sessizlik doldurmayı yarım periyot geciktir",
   "ui.dev.silence_behind_hint": "Ses yeniden başladığında gecikmenin artmasını önler. Sonraki akışta geçerli.",
   "ui.dev.encode_at_send": "Gönderme anında kodla",
