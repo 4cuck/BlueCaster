@@ -837,6 +837,11 @@ impl Settings {
         self.debug_mode && self.dev_features.a2dp_sink
     }
 
+    /// Developer > Tools > Bit rate test offered (issue #897)
+    pub fn rate_test(&self) -> bool {
+        self.debug_mode && self.dev_features.rate_test
+    }
+
     /// The TWS mixer (Developer > Tools) in force for the streams to a
     /// device: developer mode with Features > TWS on
     pub fn tws_mixer(&self) -> bool {

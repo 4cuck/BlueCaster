@@ -52,6 +52,7 @@ use crate::screens::hid_host::{HidSection, hid_off_dialog_then};
 use crate::screens::measure::Measure;
 use crate::screens::more_headphones::MoreHeadphones;
 use crate::screens::pc_link::PcLink;
+use crate::screens::rate_test::RateTest;
 use crate::screens::receiver_test::ReceiverTest;
 use crate::screens::sink::Sink;
 use crate::screens::tws::Tws;
@@ -336,6 +337,7 @@ pub struct Developer {
     more_headphones: Option<Entity<MoreHeadphones>>,
     pc_link: Option<Entity<PcLink>>,
     gaia: Option<Entity<Gaia>>,
+    rate_test: Option<Entity<RateTest>>,
     keys_chosen: Option<String>,
     keys_busy: bool,
     keys_result: Option<KeysComparison>,
@@ -416,6 +418,7 @@ impl Developer {
             more_headphones: None,
             pc_link: None,
             gaia: None,
+            rate_test: None,
             keys_chosen: None,
             keys_busy: false,
             keys_result: None,
@@ -449,6 +452,7 @@ impl Developer {
                 "sink" => tool(Some(Tool::Sink)),
                 "more-headphones" => tool(Some(Tool::MoreHeadphones)),
                 "pc-link" => tool(Some(Tool::PcLink)),
+                "rate-test" => tool(Some(Tool::RateTest)),
                 _ => (Tab::Features, None),
             };
             if let Some(t) = tool {
@@ -553,6 +557,9 @@ impl Developer {
         }
         if wants(Tool::Gaia) != self.gaia.is_some() {
             self.gaia = wants(Tool::Gaia).then(|| cx.new(|cx| Gaia::new(window, cx)));
+        }
+        if wants(Tool::RateTest) != self.rate_test.is_some() {
+            self.rate_test = wants(Tool::RateTest).then(|| cx.new(|cx| RateTest::new(window, cx)));
         }
     }
 
@@ -698,6 +705,7 @@ impl Developer {
             Tool::MoreHeadphones => t("ui.dev.multi"),
             Tool::PcLink => t("ui.dev.pc_link"),
             Tool::Gaia => t("gaia.title"),
+            Tool::RateTest => t("ui.dev.rate_test"),
         };
         // The tools offered, then the switches that offer them
         let mut choices: Vec<Choice<Option<Tool>>> =
@@ -736,6 +744,7 @@ impl Developer {
             }
             Tool::PcLink => self.pc_link.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
             Tool::Gaia => self.gaia.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
+            Tool::RateTest => self.rate_test.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
         };
         tab_panel().child(div().flex().child(pick)).child(part)
     }

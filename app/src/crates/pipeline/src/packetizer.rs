@@ -36,6 +36,16 @@ fn one_output_per_packet(kind: CodecKind) -> bool {
     )
 }
 
+/// Where a stream's packets are when one packetizer hands over to the next
+/// (a new encoder on the same stream): the next RTP timestamp, LHDC V5's
+/// packet sequence number and SSC's packet count go on from there
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Continuation {
+    pub timestamp: u32,
+    pub lhdc_seq: u8,
+    pub ssc_packets: u32,
+}
+
 pub struct Packetizer {
     kind: CodecKind,
     header: usize,
@@ -98,6 +108,21 @@ impl Packetizer {
             lhdc_seq: 0,
             ssc_packets: 0,
         }
+    }
+
+    /// Where this packetizer's packets are, with `timestamp` the next
+    /// encoder output's; for the next packetizer of the stream
+    /// ([`Packetizer::resume`]). Frames collected and not sent go: the next
+    /// packet takes their timestamp.
+    pub fn continuation(&self, timestamp: u32) -> Continuation {
+        let timestamp = if self.frames > 0 { self.first_ts } else { timestamp };
+        Continuation { timestamp, lhdc_seq: self.lhdc_seq, ssc_packets: self.ssc_packets }
+    }
+
+    /// Goes on from another packetizer's packets of the same stream
+    pub fn resume(&mut self, c: Continuation) {
+        self.lhdc_seq = c.lhdc_seq;
+        self.ssc_packets = c.ssc_packets;
     }
 
     pub fn reset(&mut self) {
@@ -308,6 +333,27 @@ mod tests {
         p.flush(&mut |pk| out.push(pk.payload().to_vec()));
         assert_eq!(out[0], vec![3 << 2, 0, 1, 2, 3]);
         assert_eq!(out[1], vec![1 << 2, 1, 4]);
+    }
+
+    #[test]
+    fn a_new_packetizer_goes_on_from_the_last_one() {
+        // A new encoder on the same stream: LHDC V5's sequence number and
+        // the RTP timestamp go on; frames collected and not sent give their
+        // timestamp to the next packet
+        let mut p = Packetizer::new(CodecKind::LhdcV5, 1023, 48000);
+        let mut out = Vec::new();
+        p.push(&[1], 1, 0, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
+        p.flush(&mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
+        p.push(&[2], 1, 240, &mut |_| {});
+        let c = p.continuation(480);
+        assert_eq!(c, Continuation { timestamp: 240, lhdc_seq: 1, ssc_packets: 0 });
+        let mut next = Packetizer::new(CodecKind::LhdcV5, 1023, 48000);
+        next.resume(c);
+        next.push(&[3], 1, c.timestamp, &mut |_| {});
+        next.flush(&mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
+        assert_eq!(out[1], (vec![1 << 2, 1, 3], 240));
+        // Nothing collected: the next encoder output's timestamp
+        assert_eq!(next.continuation(720).timestamp, 720);
     }
 
     #[test]

@@ -419,6 +419,24 @@ fn frames_per_packet(sample_rate: u32, kbps: u32, mtu: usize, interval_ms: u32) 
     (mtu / frame_bytes(sample_rate, kbps)).clamp(1, (interval_ms / 5) as usize)
 }
 
+/// The range a bit rate set in developer mode is kept in for `config`: the
+/// sink's limits and the frames that fit the MTU
+pub fn set_kbps_range(config: &EncoderConfig) -> std::ops::RangeInclusive<u32> {
+    let table = bitrate_table(config.sample_rate);
+    let p7 = config.peer.lhdcv5_bitrate_limits;
+    let enc_mtu = usize::from(config.mtu).saturating_sub(MPL_HDR_LEN).min(ffi::LHDC_MTU_MAX as usize);
+    let lo = table[peer_min_bitrate_index(p7) as usize];
+    let hi = table[peer_max_bitrate_index(p7) as usize].min(fitting_kbps(config.sample_rate, enc_mtu)).max(lo);
+    lo..=hi
+}
+
+/// Frames in one packet at `kbps` set in developer mode for `config`
+pub fn set_kbps_frames_per_packet(config: &EncoderConfig, kbps: u32) -> usize {
+    let enc_mtu = usize::from(config.mtu).saturating_sub(MPL_HDR_LEN).min(ffi::LHDC_MTU_MAX as usize);
+    let interval = if config.peer.lhdcv5_low_latency { 10 } else { 20 };
+    frames_per_packet(config.sample_rate, kbps, enc_mtu, interval)
+}
+
 impl LhdcV5Encoder {
     pub fn new(config: &EncoderConfig) -> Result<LhdcV5Encoder, EncoderError> {
         let unsupported = |what: String| EncoderError::Unsupported { codec: CODEC, what };
@@ -518,10 +536,8 @@ impl LhdcV5Encoder {
         // the frames that fit the MTU
         let mut peer_capped = peer_capped;
         if set_kbps != 0 {
-            let table = bitrate_table(config.sample_rate);
-            let sink_max = table[peer_max_bitrate_index(p7) as usize];
-            let lo = table[min_inx as usize];
-            let hi = sink_max.min(fitting_kbps(config.sample_rate, enc_mtu)).max(lo);
+            let sink_max = bitrate_table(config.sample_rate)[peer_max_bitrate_index(p7) as usize];
+            let (lo, hi) = set_kbps_range(config).into_inner();
             let kbps = set_kbps.clamp(lo, hi);
             peer_capped = set_kbps > sink_max;
             match enc.set_bitrate_kbps(kbps) {
