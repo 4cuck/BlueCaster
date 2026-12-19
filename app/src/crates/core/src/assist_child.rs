@@ -613,10 +613,16 @@ fn run_core_side(
         }
         // Till the next feed: the receivers' media commands, to the player
         let next = Instant::now() + FEED_EVERY;
-        while let Ok(m) = player_rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
-            match m {
-                ForCore::Player(from, op) => player_command(host().as_deref(), from, op),
-                ForCore::Volume(delta) => crate::auracast_assist::master_step(delta),
+        loop {
+            match player_rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(ForCore::Player(from, op)) => player_command(host().as_deref(), from, op),
+                Ok(ForCore::Volume(delta)) => crate::auracast_assist::master_step(delta),
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                // Its output closed while it exits: no spinning till then
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                    break;
+                }
             }
         }
     }
