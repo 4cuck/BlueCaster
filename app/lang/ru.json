@@ -721,7 +721,7 @@
   "ui.dev.auracast_adapter_missing": "Выбранный адаптер (не подключён)",
   "ui.dev.auracast_assist_adapter": "Адаптер ассистента",
   "ui.dev.auracast_assist_adapter_same": "Адаптер трансляции",
-  "ui.dev.auracast_assist_adapter_hint": "Приёмники подключаются и получают трансляцию через этот адаптер, в отдельном процессе, а трансляция остаётся на своём: эфир трансляции свободнее, и доступны приёмники, к которым тот не подключается.",
+  "ui.dev.auracast_assist_adapter_hint": "Приёмники подключаются через этот адаптер в отдельном процессе; трансляция остаётся на своём адаптере.",
   "ui.dev.auracast_name": "Имя",
   "ui.dev.auracast_code": "Пароль",
   "ui.dev.auracast_code_none": "Нет",

@@ -721,7 +721,7 @@
   "ui.dev.auracast_adapter_missing": "所选适配器（未连接）",
   "ui.dev.auracast_assist_adapter": "Assistant adapter",
   "ui.dev.auracast_assist_adapter_same": "The broadcast's adapter",
-  "ui.dev.auracast_assist_adapter_hint": "Receivers are connected and told to play through this adapter, in a process of its own, while the broadcast stays on its own adapter: it keeps the broadcast's air free and reaches receivers the other cannot.",
+  "ui.dev.auracast_assist_adapter_hint": "Connects the receivers through this adapter, in a process of its own; the broadcast keeps its own adapter.",
   "ui.dev.auracast_name": "名称",
   "ui.dev.auracast_code": "密码",
   "ui.dev.auracast_code_none": "无",

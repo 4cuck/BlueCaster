@@ -283,10 +283,7 @@ impl RearRun {
         tracing::info!("Auracast: the rear \"{}\" ({}) on this adapter", config.name, config.preset.name);
         matrix_mix::handle(Target::Auracast).set_half(true);
         let started = host.le_start_broadcast(config, &le_silence_set)?;
-        let audio = RearRun::capture(host, rear, &started).map_err(|e| {
-            host.le_stop_broadcast();
-            e
-        })?;
+        let audio = RearRun::capture(host, rear, &started).inspect_err(|_| host.le_stop_broadcast())?;
         Ok(RearRun { audio, rear: rear.clone(), started, ended: false })
     }
 

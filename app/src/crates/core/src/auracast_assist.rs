@@ -1536,6 +1536,7 @@ fn connect_later(
 }
 
 /// One receiver from connection to stop (see the module's description)
+#[allow(clippy::too_many_arguments)]
 fn assist(
     host: &BtHost,
     side: &dyn BroadcastSide,

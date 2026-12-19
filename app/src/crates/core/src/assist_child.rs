@@ -412,6 +412,7 @@ fn spawn(
 
 /// Starts the child, gives it the jobs, then feeds it the broadcast until
 /// it ends. Err: the adapter did not open.
+#[allow(clippy::too_many_arguments)]
 fn run_core_side(
     spec: &ChildSpec,
     inner: &Arc<Inner>,

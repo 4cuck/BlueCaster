@@ -721,7 +721,7 @@
   "ui.dev.auracast_adapter_missing": "Вибраний адаптер (не підключено)",
   "ui.dev.auracast_assist_adapter": "Assistant adapter",
   "ui.dev.auracast_assist_adapter_same": "The broadcast's adapter",
-  "ui.dev.auracast_assist_adapter_hint": "Receivers are connected and told to play through this adapter, in a process of its own, while the broadcast stays on its own adapter: it keeps the broadcast's air free and reaches receivers the other cannot.",
+  "ui.dev.auracast_assist_adapter_hint": "Приймачі підключаються через цей адаптер в окремому процесі; трансляція лишається на своєму адаптері.",
   "ui.dev.auracast_name": "Назва",
   "ui.dev.auracast_code": "Пароль",
   "ui.dev.auracast_code_none": "Немає",
