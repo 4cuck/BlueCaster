@@ -468,6 +468,17 @@ pub(crate) fn usbip_exe() -> Result<PathBuf, String> {
 /// Once `ready` (the adapter's address is known: Windows reads it at once),
 /// has usbip.exe attach the device for Windows
 pub(crate) fn attach(exe: PathBuf, port: u16, ready: impl Fn() -> bool, stop: &AtomicBool) -> Result<(), String> {
+    attach_bus(exe, port, BUSID, ready, stop)
+}
+
+/// Same as [`attach`], for another exported bus id
+pub(crate) fn attach_bus(
+    exe: PathBuf,
+    port: u16,
+    busid: &str,
+    ready: impl Fn() -> bool,
+    stop: &AtomicBool,
+) -> Result<(), String> {
     while !ready() {
         if stop.load(Ordering::Acquire) {
             return Ok(());
@@ -481,7 +492,7 @@ pub(crate) fn attach(exe: PathBuf, port: u16, ready: impl Fn() -> bool, stop: &A
         command.creation_flags(super::CREATE_NO_WINDOW);
     }
     let mut child = command
-        .args(["-t", &port.to_string(), "attach", "-r", "127.0.0.1", "-b", BUSID])
+        .args(["-t", &port.to_string(), "attach", "-r", "127.0.0.1", "-b", busid])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

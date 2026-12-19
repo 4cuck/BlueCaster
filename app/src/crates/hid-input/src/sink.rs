@@ -180,6 +180,10 @@ pub trait InputSink: std::fmt::Debug + Send + Sync {
     /// and says whether Windows took it. Blocks up to about `wait`; never
     /// call it on the BTstack thread.
     fn self_test(&self, wait: Duration) -> SelfTest;
+
+    /// Input of `device` reached Windows by a path other than [`Self::pass`]
+    /// (a virtual HID device Windows enumerates itself). Default: ignored.
+    fn note_delivery(&self, _device: [u8; 6]) {}
 }
 
 /// Input counted only, never passed to Windows
@@ -205,6 +209,10 @@ impl InputSink for DryRunSink {
 
     fn self_test(&self, _wait: Duration) -> SelfTest {
         SelfTest::NotTested
+    }
+
+    fn note_delivery(&self, device: [u8; 6]) {
+        self.log.record(device, None, None);
     }
 }
 
@@ -314,6 +322,11 @@ impl InputSink for LocalSink {
 
     fn delivered(&self, device: &[u8; 6]) -> Option<Delivery> {
         self.log.get(device, &|tick| self.injector.input_since(tick))
+    }
+
+    fn note_delivery(&self, device: [u8; 6]) {
+        let tick = self.injector.tick();
+        self.log.record(device, tick, tick.map(|_| false));
     }
 
     fn self_test(&self, _wait: Duration) -> SelfTest {

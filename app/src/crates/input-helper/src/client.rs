@@ -415,6 +415,10 @@ impl InputSink for HelperSink {
         self.shared.log.get(device, &|_| None)
     }
 
+    fn note_delivery(&self, device: [u8; 6]) {
+        self.shared.log.record(device, None, None);
+    }
+
     /// The test input through the queue, the pipe and the helper: fails
     /// when no helper connects within `wait` (HelperNotStarted), when the
     /// helper's ack says Windows refused it, or when no ack comes in time

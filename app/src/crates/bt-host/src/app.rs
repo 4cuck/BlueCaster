@@ -3325,6 +3325,7 @@ impl HostApp {
         if !any {
             return;
         }
+        self.hid.flush_usb_output(stack);
         self.hid.sync_leds(stack);
         if let Some(le) = self.le.as_mut().filter(|le| le.initialized()) {
             le.run(stack, crate::le::modules::hogp::HogpModule::sync_leds);

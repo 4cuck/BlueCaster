@@ -16,6 +16,7 @@ pub mod reassembly;
 pub mod shared;
 pub mod tcp;
 pub mod usb;
+pub mod usb_hid;
 
 pub use tcp::TcpH4;
 pub use usb::{UsbCandidate, UsbSelector, UsbTransport};

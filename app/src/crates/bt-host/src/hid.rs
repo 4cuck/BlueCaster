@@ -365,6 +365,13 @@ impl HidEngine {
         self.sink.release_all();
     }
 
+    /// Input of `from` reached Windows through the virtual USB keyboard
+    pub fn note_delivery(&self, from: [u8; 6]) {
+        self.counters.reports.fetch_add(1, Ordering::Relaxed);
+        self.counters.injected.fetch_add(1, Ordering::Relaxed);
+        self.sink.note_delivery(from);
+    }
+
     /// An input report of `from`: decoded and passed on, or counted as
     /// undecoded
     pub fn input(
@@ -501,12 +508,42 @@ pub(crate) struct HidHost {
     links: HashMap<u16, Link>,
     /// The keyboard lights each link was sent last, by hid_cid
     leds_sent: HashMap<u16, u8>,
+    /// Virtual USB keyboard so Windows and Orchard see the Apple keyboard
+    usb: Option<hci_transport::usb_hid::UsbHidBridge>,
 }
 
 impl HidHost {
     pub fn new(engine: SharedHid) -> HidHost {
         engine.borrow().counters().active.store(false, Ordering::Release);
-        HidHost { initialized: false, engine, links: HashMap::new(), leds_sent: HashMap::new() }
+        HidHost { initialized: false, engine, links: HashMap::new(), leds_sent: HashMap::new(), usb: None }
+    }
+
+    fn usb_live(&self) -> bool {
+        self.usb.as_ref().is_some_and(|u| u.live())
+    }
+
+    fn publish_usb(&mut self, descriptor: &[u8]) {
+        if self.usb.is_none() && !self.engine.borrow().dry_run() {
+            self.usb = hci_transport::usb_hid::UsbHidBridge::start();
+        }
+        if let Some(usb) = &mut self.usb {
+            usb.set_descriptor(descriptor.to_vec());
+        }
+    }
+
+    /// Output reports Windows sent to the virtual keyboard (lights, vendor)
+    pub fn flush_usb_output(&mut self, stack: &Stack) {
+        let Some(usb) = &self.usb else { return };
+        while let Some(report) = usb.take_output() {
+            let (id, data) = match report.split_first() {
+                Some((&id, rest)) if !rest.is_empty() => (Some(id), rest),
+                Some((_, rest)) => (None, rest),
+                None => continue,
+            };
+            for &cid in self.links.keys() {
+                let _ = stack.hid_host_send_output(cid, id, data);
+            }
+        }
     }
 
     /// Sends the keyboard lights to every connected keyboard that was not
@@ -545,6 +582,17 @@ impl HidHost {
             e.le.len(),
             if e.dry_run() { "is only counted" } else { "goes to Windows" }
         );
+        drop(e);
+        if !self.engine.borrow().dry_run() {
+            self.usb = hci_transport::usb_hid::UsbHidBridge::start();
+            let kept: Vec<Vec<u8>> = {
+                let engine = self.engine.borrow();
+                engine.classic.iter().map(|addr| engine.stored(addr, 0).descriptor).filter(|d| !d.is_empty()).collect()
+            };
+            if let Some(descriptor) = kept.into_iter().next() {
+                self.publish_usb(&descriptor);
+            }
+        }
     }
 
     pub fn connected(&self) -> Vec<[u8; 6]> {
@@ -600,6 +648,7 @@ impl HidHost {
         }
         self.links.clear();
         self.leds_sent.clear();
+        self.usb = None;
         let mut e = self.engine.borrow_mut();
         e.clear_connected();
         e.counters().active.store(false, Ordering::Release);
@@ -648,17 +697,25 @@ impl HidHost {
                     return;
                 }
                 let engine = self.engine.clone();
-                let link = self.links.entry(cid).or_insert_with(|| Link::new(addr));
-                link.opened = true;
-                // The descriptor can be there before the channels are; else
-                // the one kept from the last connection decodes until it is
-                // (a device that connects by itself sends input at once)
-                match stack.hid_host_descriptor(cid) {
-                    Some(d) => engine.borrow().learn(&addr, 0, &mut link.decoder, &d),
-                    None if link.decoder.decoder.is_none() => link.decoder = engine.borrow().stored(&addr, 0),
-                    None => {}
+                let (usb_descriptor, usable) = {
+                    let link = self.links.entry(cid).or_insert_with(|| Link::new(addr));
+                    link.opened = true;
+                    // The descriptor can be there before the channels are; else
+                    // the one kept from the last connection decodes until it is
+                    // (a device that connects by itself sends input at once)
+                    match stack.hid_host_descriptor(cid) {
+                        Some(d) => engine.borrow().learn(&addr, 0, &mut link.decoder, &d),
+                        None if link.decoder.decoder.is_none() => link.decoder = engine.borrow().stored(&addr, 0),
+                        None => {}
+                    }
+                    (
+                        (!link.decoder.descriptor.is_empty()).then(|| link.decoder.descriptor.clone()),
+                        link.decoder.decoder.is_some(),
+                    )
+                };
+                if let Some(descriptor) = usb_descriptor {
+                    self.publish_usb(&descriptor);
                 }
-                let usable = link.decoder.decoder.is_some();
                 tracing::info!(
                     "hid: connected ({} link(s)), report descriptor {}",
                     self.links.len(),
@@ -674,9 +731,13 @@ impl HidHost {
                 let status = u8_at(p, 5).unwrap_or(0xFF);
                 let descriptor = if status == 0 { stack.hid_host_descriptor(cid) } else { None };
                 let engine = self.engine.clone();
+                let mut usb_descriptor = None;
                 if let Some(link) = self.links.get_mut(&cid) {
                     if let Some(d) = &descriptor {
                         engine.borrow().learn(&link.addr, 0, &mut link.decoder, d);
+                    }
+                    if !link.decoder.descriptor.is_empty() {
+                        usb_descriptor = Some(link.decoder.descriptor.clone());
                     }
                     tracing::info!(
                         "hid: report descriptor status 0x{status:02X}, {}",
@@ -687,6 +748,9 @@ impl HidHost {
                         }
                     );
                     link.ready_now(&engine.borrow(), true);
+                }
+                if let Some(descriptor) = usb_descriptor {
+                    self.publish_usb(&descriptor);
                 }
                 self.sync_leds(stack);
             }
@@ -710,11 +774,19 @@ impl HidHost {
         let Some(report) = p.get(7..7 + len as usize) else { return };
         // The HID header: DATA, input report
         let Some((&0xA1, data)) = report.split_first() else { return };
-        let Some(link) = self.links.get_mut(&cid).filter(|l| l.opened) else {
+        let Some(addr) = self.links.get(&cid).filter(|l| l.opened).map(|l| l.addr) else {
             self.engine.borrow().counters().reports.fetch_add(1, Ordering::Relaxed);
             return;
         };
-        self.engine.borrow().input(link.addr, link.decoder.decoder.as_mut(), |d| d.decode(data));
+        if self.usb_live() {
+            if let Some(usb) = &self.usb {
+                usb.push_report(data);
+            }
+            self.engine.borrow().note_delivery(addr);
+            return;
+        }
+        let Some(link) = self.links.get_mut(&cid) else { return };
+        self.engine.borrow().input(addr, link.decoder.decoder.as_mut(), |d| d.decode(data));
     }
 }
 
