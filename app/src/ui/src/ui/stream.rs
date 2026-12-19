@@ -73,6 +73,12 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
+/// A [`tip`] whose text wraps at a narrow width (the tray's)
+pub fn tip_narrow(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |window, cx| Tooltip::new(text.clone()).max_w(px(320.)).build(window, cx)
+}
+
 /// Asks the windows to draw again (a timer ran out, a busy mark cleared)
 fn redraw(cx: &mut AsyncApp) {
     cx.update(|cx| cx.refresh_windows());

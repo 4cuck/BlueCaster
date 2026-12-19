@@ -204,7 +204,7 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
 
 /// A message key the child sent, as the core's own (unknown: the adapter
 /// did not open)
-fn known_key(key: &str) -> &'static str {
+pub(crate) fn known_key(key: &str) -> &'static str {
     match key {
         "error.btstack_init" => "error.btstack_init",
         "error.btstack_no_answer" => "error.btstack_no_answer",
@@ -220,8 +220,13 @@ fn known_key(key: &str) -> &'static str {
 /// BLUECASTER_INSTANCE of the child: the core's own with "-sink" (its
 /// named objects never meet the core's)
 fn child_instance(core_suffix: &str) -> String {
+    tagged_instance(core_suffix, "sink")
+}
+
+/// BLUECASTER_INSTANCE of a child process: the core's own with "-<tag>"
+pub(crate) fn tagged_instance(core_suffix: &str, tag: &str) -> String {
     let core = core_suffix.trim_start_matches('-');
-    let mut v = if core.is_empty() { "sink".to_string() } else { format!("{core}-sink") };
+    let mut v = if core.is_empty() { tag.to_string() } else { format!("{core}-{tag}") };
     // ipc::instance_suffix takes at most 32 characters
     if v.len() > 32 {
         v = v[v.len() - 32..].to_string();
@@ -453,6 +458,12 @@ impl Reader {
 
 /// The child's log lines into the core's log, at their level
 fn relay_log(err: impl Read) {
+    relay_log_as(err, "sink adapter")
+}
+
+/// A child process's log lines into the core's log, at their level, each
+/// after `who`
+pub(crate) fn relay_log_as(err: impl Read, who: &str) {
     for line in BufReader::new(err).lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -461,11 +472,11 @@ fn relay_log(err: impl Read) {
         let line: String = line.chars().take(2000).collect();
         let (level, text) = split_level(&line);
         match level {
-            tracing::Level::ERROR => tracing::error!("sink adapter: {text}"),
-            tracing::Level::WARN => tracing::warn!("sink adapter: {text}"),
-            tracing::Level::INFO => tracing::info!("sink adapter: {text}"),
-            tracing::Level::DEBUG => tracing::debug!("sink adapter: {text}"),
-            tracing::Level::TRACE => tracing::trace!("sink adapter: {text}"),
+            tracing::Level::ERROR => tracing::error!("{who}: {text}"),
+            tracing::Level::WARN => tracing::warn!("{who}: {text}"),
+            tracing::Level::INFO => tracing::info!("{who}: {text}"),
+            tracing::Level::DEBUG => tracing::debug!("{who}: {text}"),
+            tracing::Level::TRACE => tracing::trace!("{who}: {text}"),
         }
     }
 }
@@ -703,15 +714,15 @@ fn start_host(opts: &ChildArgs) -> Result<BtHost, Msg> {
 
 /// The adapter is there, on WinUSB, and no other program has it. Its
 /// instance ID is not logged (it holds the serial number or address).
-fn check_adapter(id: &str) -> Result<(), Msg> {
+pub(crate) fn check_adapter(id: &str) -> Result<(), Msg> {
     let present = crate::adapter::adapters(false, false);
     let Some(a) = present.iter().find(|a| a.device.instance_id.eq_ignore_ascii_case(id.trim())) else {
-        tracing::warn!("sink host: the adapter is not connected");
+        tracing::warn!("second adapter: not connected");
         return Err(Msg::new(UNAVAILABLE));
     };
     if a.device.driver_kind != win_sys::driver::DriverKind::WinUsb {
         tracing::warn!(
-            "sink host: the adapter {:04X}:{:04X} uses driver {:?}, not WinUSB",
+            "second adapter: {:04X}:{:04X} uses driver {:?}, not WinUSB",
             a.device.vid,
             a.device.pid,
             a.device.driver_kind
@@ -719,7 +730,7 @@ fn check_adapter(id: &str) -> Result<(), Msg> {
         return Err(Msg::new(UNAVAILABLE));
     }
     if a.device.in_use() {
-        tracing::warn!("sink host: the adapter {:04X}:{:04X} is in use by another program", a.device.vid, a.device.pid);
+        tracing::warn!("second adapter: {:04X}:{:04X} is in use by another program", a.device.vid, a.device.pid);
         return Err(Msg::new(UNAVAILABLE));
     }
     Ok(())

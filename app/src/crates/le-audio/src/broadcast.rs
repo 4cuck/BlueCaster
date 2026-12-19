@@ -172,6 +172,28 @@ pub struct BroadcastConfig {
     pub broadcast_id: u32,
 }
 
+impl BroadcastConfig {
+    /// Broadcast `i` of a layout of [`SingleMode::halves`] as a
+    /// configuration of its own (0 the rear, 1 the front), with the name
+    /// and Broadcast_ID it has in the whole; None: not such a layout
+    pub fn half(&self, i: usize) -> Option<BroadcastConfig> {
+        let BroadcastLayout::Single(m) = self.layout else { return None };
+        let (rear, front) = m.halves()?;
+        let g = groups(self).into_iter().nth(i)?;
+        let layout = BroadcastLayout::Single(if i == 0 { rear } else { front });
+        // Each at its own configuration (the rear's its own when set), both
+        // with the same presentation delay: they play together
+        let delay =
+            self.preset.presentation_delay_us.max(self.rear_preset.as_ref().map_or(0, |r| r.presentation_delay_us));
+        let mut preset = match &self.rear_preset {
+            Some(r) if i == 0 => r.clone(),
+            _ => self.preset.clone(),
+        };
+        preset.presentation_delay_us = delay;
+        Some(BroadcastConfig { layout, broadcast_id: g.broadcast_id, preset, rear_preset: None, ..self.clone() })
+    }
+}
+
 /// A BIS of a layout: its location and where its audio comes from
 type LayoutBis = (u32, ChannelSource);
 
@@ -260,10 +282,39 @@ pub enum SingleMode {
     /// (a receiver whose sink locations are FL FR takes no Front Center
     /// BIS)
     Center,
+    /// 5.1: six BIS, a subgroup of one mono subwoofer BIS ("Subwoofer"),
+    /// then FL FR and the centre ("Front"), then the rear ("Rear"); the
+    /// centre and the rear without a location (as [`SingleMode::Center`]
+    /// and [`SingleMode::RearMono`]), for receivers an assistant tells
+    /// their BIS
+    Surround,
+    /// 5.1 as two broadcasts of three BIS, for two adapters (the BT600
+    /// takes no BIG of six BIS): "<name> Rear" first, as
+    /// [`SingleMode::SubMono`] with the rear for its pair (a mono
+    /// subwoofer BIS, "Subwoofer", for a receiver left to itself, then RL
+    /// RR located Front Left / Right, "Rear"), then "<name> Front" (FL FR,
+    /// "Front", then the centre without a location, "Center"). On one
+    /// adapter two BIGs; on two ([`SingleMode::halves`]) each adapter
+    /// runs one.
+    SurroundPair,
+    /// [`SingleMode::SurroundPair`]'s rear broadcast alone
+    SurroundRear,
+    /// [`SingleMode::SurroundPair`]'s front broadcast alone
+    SurroundFront,
+    /// 5.1 as two broadcasts the other way round: "<name> Sub" first, 1.1
+    /// (a mono subwoofer BIS for a receiver left to itself, then the
+    /// centre, a subgroup each), on the second adapter with the centre's
+    /// assistant; then "<name> Quad", 4.0 (FL FR then RL RR, two
+    /// subgroups located Front Left / Right)
+    SurroundQuad,
+    /// [`SingleMode::SurroundQuad`]'s 1.1 broadcast alone
+    SurroundLowCenter,
+    /// [`SingleMode::SurroundQuad`]'s 4.0 broadcast alone
+    SurroundFour,
 }
 
 impl SingleMode {
-    pub const ALL: [SingleMode; 7] = [
+    pub const ALL: [SingleMode; 14] = [
         SingleMode::RearMono,
         SingleMode::Located,
         SingleMode::Pairs,
@@ -271,11 +322,52 @@ impl SingleMode {
         SingleMode::Sub,
         SingleMode::SubMono,
         SingleMode::Center,
+        SingleMode::Surround,
+        SingleMode::SurroundPair,
+        SingleMode::SurroundRear,
+        SingleMode::SurroundFront,
+        SingleMode::SurroundQuad,
+        SingleMode::SurroundLowCenter,
+        SingleMode::SurroundFour,
     ];
 
-    /// A subwoofer layout (2.1, 3.1): fed through the crossover
+    /// A subwoofer layout (2.1, 3.1, 5.1): fed through the crossover
     pub fn has_sub(self) -> bool {
-        matches!(self, SingleMode::Sub | SingleMode::SubMono | SingleMode::Center)
+        matches!(
+            self,
+            SingleMode::Sub
+                | SingleMode::SubMono
+                | SingleMode::Center
+                | SingleMode::Surround
+                | SingleMode::SurroundPair
+                | SingleMode::SurroundRear
+                | SingleMode::SurroundFront
+                | SingleMode::SurroundQuad
+                | SingleMode::SurroundLowCenter
+                | SingleMode::SurroundFour
+        )
+    }
+
+    /// A broadcast of 5.1 on two adapters: its mixer has 5.1's outputs
+    /// whatever few of them it sends
+    pub fn is_half(self) -> bool {
+        matches!(
+            self,
+            SingleMode::SurroundRear
+                | SingleMode::SurroundFront
+                | SingleMode::SurroundLowCenter
+                | SingleMode::SurroundFour
+        )
+    }
+
+    /// Its broadcasts each as a layout of its own, for two adapters (the
+    /// first, the rear, on the second adapter); None: one adapter's
+    pub fn halves(self) -> Option<(SingleMode, SingleMode)> {
+        match self {
+            SingleMode::SurroundPair => Some((SingleMode::SurroundRear, SingleMode::SurroundFront)),
+            SingleMode::SurroundQuad => Some((SingleMode::SurroundLowCenter, SingleMode::SurroundFour)),
+            _ => None,
+        }
     }
 
     /// The layout's name: "single" + this
@@ -288,6 +380,13 @@ impl SingleMode {
             SingleMode::Sub => "_2_1",
             SingleMode::SubMono => "_2_1_mono",
             SingleMode::Center => "_3_1",
+            SingleMode::Surround => "_5_1",
+            SingleMode::SurroundPair => "_5_1_pair",
+            SingleMode::SurroundRear => "_5_1_rear",
+            SingleMode::SurroundFront => "_5_1_front",
+            SingleMode::SurroundQuad => "_5_1_quad",
+            SingleMode::SurroundLowCenter => "_5_1_low_center",
+            SingleMode::SurroundFour => "_5_1_four",
         }
     }
 }
@@ -426,7 +525,7 @@ impl BroadcastLayout {
     ];
 
     /// The forms [`BroadcastLayout::parse`] takes, for an error message
-    pub const NAMES: &'static str = "stereo, mono, split, split_located, single, single_located, single_pairs, single_per_bis, single_2_1, single_2_1_mono, single_3_1, \
+    pub const NAMES: &'static str = "stereo, mono, split, split_located, single, single_located, single_pairs, single_per_bis, single_2_1, single_2_1_mono, single_3_1, single_5_1, single_5_1_pair, single_5_1_quad, \
                                       matrix_<front>_<rear> (each stereo, separate, subgroups or off), quad, \
                                       front_rear, pairs, rear_subgroups, subgroups";
 
@@ -470,9 +569,26 @@ impl BroadcastLayout {
     }
 
     /// Whose rear may run at a configuration of its own (a broadcast of
-    /// its own): a [`BroadcastLayout::Matrix`]
-    fn rear_apart(self) -> bool {
-        matches!(self, BroadcastLayout::Matrix { .. })
+    /// its own): a [`BroadcastLayout::Matrix`], and 5.1 as two broadcasts
+    /// (the rear's with the subwoofer)
+    pub fn rear_apart(self) -> bool {
+        match self {
+            BroadcastLayout::Matrix { .. } => true,
+            BroadcastLayout::Single(m) => m.halves().is_some(),
+            _ => false,
+        }
+    }
+
+    /// Two broadcasts for two adapters ([`SingleMode::halves`])
+    pub fn two_halves(self) -> bool {
+        matches!(self, BroadcastLayout::Single(m) if m.halves().is_some())
+    }
+
+    /// Whether broadcast `index` of it (its BIS `bis`) runs at the rear's
+    /// configuration: the second adapter's of [`SingleMode::halves`] (the
+    /// first), a matrix's with the rear
+    fn rear_group(self, index: usize, bis: &[LayoutBis]) -> bool {
+        if self.two_halves() { index == 0 } else { bis.iter().any(|(_, s)| s.is_rear()) }
     }
 
     /// The BIS in plan order: (location, source) each, and its broadcasts
@@ -503,13 +619,47 @@ impl BroadcastLayout {
                 vec![(MONO, SubMono), (FL, Left), (FR, Right), (MONO, Center)],
                 vec![LayoutBroadcast { suffix: None, bis: 4, subgroup_size: 3, lead: 1 }],
             ),
+            BroadcastLayout::Single(SingleMode::Surround) => (
+                vec![(MONO, SubMono), (FL, Left), (FR, Right), (MONO, Center), (MONO, RearLeft), (MONO, RearRight)],
+                vec![LayoutBroadcast { suffix: None, bis: 6, subgroup_size: 3, lead: 1 }],
+            ),
+            BroadcastLayout::Single(SingleMode::SurroundPair) => {
+                let (mut bis, mut broadcasts) = BroadcastLayout::Single(SingleMode::SurroundRear).spec();
+                let (front_bis, front) = BroadcastLayout::Single(SingleMode::SurroundFront).spec();
+                bis.extend(front_bis);
+                broadcasts.extend(front);
+                (bis, broadcasts)
+            }
+            BroadcastLayout::Single(SingleMode::SurroundQuad) => {
+                let (mut bis, mut broadcasts) = BroadcastLayout::Single(SingleMode::SurroundLowCenter).spec();
+                let (four_bis, four) = BroadcastLayout::Single(SingleMode::SurroundFour).spec();
+                bis.extend(four_bis);
+                broadcasts.extend(four);
+                (bis, broadcasts)
+            }
+            BroadcastLayout::Single(SingleMode::SurroundLowCenter) => (
+                vec![(MONO, SubMono), (MONO, Center)],
+                vec![LayoutBroadcast { suffix: Some("Sub"), bis: 2, subgroup_size: 1, lead: 1 }],
+            ),
+            BroadcastLayout::Single(SingleMode::SurroundFour) => (
+                vec![(FL, Left), (FR, Right), (FL, RearLeft), (FR, RearRight)],
+                vec![LayoutBroadcast { suffix: Some("Quad"), bis: 4, subgroup_size: 2, lead: 0 }],
+            ),
+            BroadcastLayout::Single(SingleMode::SurroundRear) => (
+                vec![(MONO, SubMono), (FL, RearLeft), (FR, RearRight)],
+                vec![LayoutBroadcast { suffix: Some("Rear"), bis: 3, subgroup_size: 2, lead: 1 }],
+            ),
+            BroadcastLayout::Single(SingleMode::SurroundFront) => (
+                vec![(FL, Left), (FR, Right), (MONO, Center)],
+                vec![LayoutBroadcast { suffix: Some("Front"), bis: 3, subgroup_size: 1, lead: 2 }],
+            ),
             BroadcastLayout::Single(m) => {
                 let (fl, fr, bl, br, size) = match m {
                     SingleMode::RearMono => (FL, FR, MONO, MONO, 0),
                     SingleMode::Located => (FL, FR, LOCATION_BACK_LEFT, LOCATION_BACK_RIGHT, 0),
                     SingleMode::Pairs => (FL, FR, FL, FR, 2),
                     SingleMode::PerBis => (MONO, MONO, MONO, MONO, 1),
-                    SingleMode::Sub | SingleMode::SubMono | SingleMode::Center => unreachable!(),
+                    _ => unreachable!(),
                 };
                 (
                     vec![(fl, Left), (fr, Right), (bl, RearLeft), (br, RearRight)],
@@ -720,7 +870,8 @@ pub fn pbp_features(config: &BroadcastConfig) -> u8 {
 /// The configuration one broadcast runs at: a matrix's rear its own
 pub fn group_preset<'a>(config: &'a BroadcastConfig, group: &BroadcastGroup) -> &'a StreamPreset {
     let (channels, _) = config.layout.spec();
-    let rear = channels.get(group.bis.clone()).is_some_and(|c| c.iter().any(|&(_, s)| s.is_rear()));
+    let index = groups(config).iter().position(|g| g.bis == group.bis).unwrap_or(0);
+    let rear = channels.get(group.bis.clone()).is_some_and(|c| config.layout.rear_group(index, c));
     match &config.rear_preset {
         Some(r) if rear && config.layout.rear_apart() => r,
         _ => &config.preset,
@@ -797,10 +948,13 @@ pub fn plan(config: &BroadcastConfig) -> StreamPlan {
     // The rear's own configuration, when it differs (a matrix layout)
     let rear = config.rear_preset.as_ref().filter(|r| **r != config.preset && config.layout.rear_apart()).map(held);
     let mut cis = Vec::with_capacity(channels.len());
-    for g in groups(config) {
+    for (index, g) in groups(config).into_iter().enumerate() {
+        // A broadcast with the rear runs at its configuration, all its BIS
+        // (5.1's subwoofer too)
+        let rear_group = config.layout.rear_group(index, &channels[g.bis.clone()]);
         for (i, &(allocation, source)) in channels[g.bis].iter().enumerate() {
             let mut b = bis(i as u8 + 1, allocation, source);
-            if source.is_rear() {
+            if rear_group {
                 b.preset = rear.clone();
             }
             cis.push(b);
@@ -1153,6 +1307,7 @@ mod tests {
         for (mode, n, masks, labels) in [
             (SingleMode::SubMono, 3, vec![0b001, 0b110], ("Subwoofer", "Front")),
             (SingleMode::Center, 4, vec![0b0001, 0b1110], ("Subwoofer", "Front")),
+            (SingleMode::Surround, 6, vec![0b000001, 0b001110, 0b110000], ("Subwoofer", "Front")),
         ] {
             let mut c = config(true, "32_2_2", None);
             c.layout = BroadcastLayout::Single(mode);
@@ -1161,7 +1316,8 @@ mod tests {
             let g = groups(&c);
             assert_eq!(g[0].subgroup_bis(), masks, "{mode:?}");
             let base = base_with_lead(&group_plan(&p, &g[0]), g[0].subgroup_size, g[0].lead);
-            assert_eq!(base[3], 2);
+            // Subgroups: the subwoofer, the front (and the rear)
+            assert_eq!(usize::from(base[3]), masks.len());
             let found = |s: &str| base.windows(s.len()).any(|w| w == s.as_bytes());
             assert!(found(labels.0) && found(labels.1), "{mode:?}");
             let locations: Vec<_> = p.cis.iter().map(|b| b.allocation()).collect();
@@ -1487,5 +1643,86 @@ mod tests {
         assert!(find_preset(DEFAULT_PRESET).is_some());
         assert!(find_preset(STANDARD_PRESET).is_some());
         assert!(find_preset("48_4_1").is_none());
+    }
+
+    #[test]
+    fn surround_as_one_one_and_four_is_two_broadcasts() {
+        use ChannelSource::*;
+        let mut c = config(true, "32_2_2", None);
+        c.layout = BroadcastLayout::Single(SingleMode::SurroundQuad);
+        assert_eq!(BroadcastLayout::parse("single_5_1_quad"), Some(c.layout));
+        let g = groups(&c);
+        assert!(g[0].name.ends_with(" Sub") && g[1].name.ends_with(" Quad"));
+        // The subwoofer first (a receiver left to itself takes it), then
+        // the centre; FL FR, then RL RR
+        assert_eq!((g[0].subgroup_bis(), g[1].subgroup_bis()), (vec![0b01, 0b10], vec![0b0011, 0b1100]));
+        assert_eq!(
+            c.layout.bis_map(),
+            [(0, 1, SubMono), (0, 2, Center), (1, 1, Left), (1, 2, Right), (1, 3, RearLeft), (1, 4, RearRight)]
+        );
+        // The second adapter's (1.1) at its own rate, the 4.0 with the
+        // rear at the front's
+        c.rear_preset = find_preset("24_2_2");
+        let p = plan(&c);
+        let rates: Vec<u32> =
+            p.cis.iter().map(|b| b.preset.as_ref().map_or(p.preset.sampling_hz, |r| r.sampling_hz)).collect();
+        assert_eq!(rates, [24000, 24000, 32000, 32000, 32000, 32000]);
+        let (low, four) = (c.half(0).unwrap(), c.half(1).unwrap());
+        assert_eq!(low.layout, BroadcastLayout::Single(SingleMode::SurroundLowCenter));
+        assert_eq!((low.preset.sampling_hz, four.preset.sampling_hz), (24000, 32000));
+        assert_eq!((plan(&low).cis.len(), plan(&four).cis.len()), (2, 4));
+        assert_eq!(group_preset(&c, &g[1]).sampling_hz, 32000);
+        assert_eq!(group_preset(&c, &g[0]).sampling_hz, 24000);
+    }
+
+    #[test]
+    fn surround_on_two_adapters_is_a_rear_and_a_front_broadcast() {
+        use ChannelSource::*;
+        let mut c = config(true, "32_2_2", None);
+        c.layout = BroadcastLayout::Single(SingleMode::SurroundPair);
+        let g = groups(&c);
+        assert_eq!(g.len(), 2);
+        assert!(g[0].name.ends_with(" Rear") && g[1].name.ends_with(" Front"));
+        assert_eq!((g[0].subgroup_bis(), g[1].subgroup_bis()), (vec![0b001, 0b110], vec![0b011, 0b100]));
+        assert_eq!(
+            c.layout.bis_map(),
+            [(0, 1, SubMono), (0, 2, RearLeft), (0, 3, RearRight), (1, 1, Left), (1, 2, Right), (1, 3, Center)]
+        );
+        let p = plan(&c);
+        let locations: Vec<_> = p.cis.iter().map(|b| b.allocation()).collect();
+        assert_eq!(
+            locations,
+            [
+                LOCATION_MONO,
+                LOCATION_FRONT_LEFT,
+                LOCATION_FRONT_RIGHT,
+                LOCATION_FRONT_LEFT,
+                LOCATION_FRONT_RIGHT,
+                LOCATION_MONO
+            ]
+        );
+        // Each half alone: the same name and Broadcast_ID as in the whole
+        for (i, whole) in g.iter().enumerate() {
+            let half = c.half(i).unwrap();
+            let own = groups(&half);
+            assert_eq!(own.len(), 1);
+            assert_eq!((&own[0].name, own[0].broadcast_id), (&whole.name, whole.broadcast_id));
+            assert_eq!(own[0].subgroup_bis(), whole.subgroup_bis());
+            assert_eq!(plan(&half).cis.len(), 3);
+            assert_eq!(BroadcastLayout::parse(&half.layout.as_str()), Some(half.layout));
+        }
+        assert_eq!(c.half(2), None);
+        // Each its own rate, the rear's with the subwoofer
+        c.rear_preset = find_preset("24_2_2");
+        let p = plan(&c);
+        let rates: Vec<u32> =
+            p.cis.iter().map(|b| b.preset.as_ref().map_or(p.preset.sampling_hz, |r| r.sampling_hz)).collect();
+        assert_eq!(rates, [24000, 24000, 24000, 32000, 32000, 32000]);
+        let (rear, front) = (c.half(0).unwrap(), c.half(1).unwrap());
+        assert_eq!((rear.preset.sampling_hz, front.preset.sampling_hz), (24000, 32000));
+        assert_eq!(rear.preset.presentation_delay_us, front.preset.presentation_delay_us);
+        assert_eq!((rear.rear_preset, front.rear_preset), (None, None));
+        c.layout = BroadcastLayout::Single(SingleMode::Center);
+        assert_eq!(c.half(0), None);
     }
 }

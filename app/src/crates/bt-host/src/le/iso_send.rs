@@ -1223,6 +1223,9 @@ impl IsoSender {
             if self.slow_windows == 1 && !self.stopping {
                 tracing::info!("LE Audio: BIG rounds dipped to {pct} % of the frame rate ({span} ms)");
             }
+            // Receivers may drop their BIS now: the assistants tell them
+            // again rather than take it for their own pause
+            crate::le::broadcast::note_big_slow();
             tracing::debug!(
                 "LE Audio: {} BIG round(s) in {span} ms ({pct} % of the intervals), {} slow window(s) in a row",
                 self.rate_rounds,

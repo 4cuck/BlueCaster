@@ -27,11 +27,43 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use ipc::{AuracastReceiverStatus, Method};
 use ui_model::i18n::t;
-use ui_model::view::auracast::{channel_label, receiver_status_line, receiver_status_short, receiver_status_text};
+use ui_model::view::auracast::{RxTone, channel_label, receiver_status_line, receiver_status_text, receiver_tone};
 
 use crate::app::{self, NoticeKind};
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::{self, ButtonKind, IconName};
+
+/// What choosing a receiver in a [`Picker`] does (its address, "": none)
+pub type OnPick = std::rc::Rc<dyn Fn(&str, &mut App)>;
+
+/// The Auracast screen: the list a row's receiver is chosen from (its place
+/// in the broadcast), in the place of its name
+#[derive(Clone)]
+pub struct Picker {
+    /// The place's key, for the ids
+    pub key: String,
+    /// The address chosen ("": none)
+    pub value: String,
+    /// (address, label): the chosen one's label is its state while the
+    /// broadcast runs
+    pub choices: Vec<(String, String)>,
+    pub locked: bool,
+    pub on_pick: OnPick,
+}
+
+impl PartialEq for Picker {
+    fn eq(&self, o: &Picker) -> bool {
+        (&self.key, &self.value, &self.choices, self.locked) == (&o.key, &o.value, &o.choices, o.locked)
+    }
+}
+
+impl Eq for Picker {}
+
+impl std::fmt::Debug for Picker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Picker").field("key", &self.key).field("value", &self.value).finish_non_exhaustive()
+    }
+}
 
 /// A receiver to show: chosen for the broadcast, and what it does while
 /// one runs
@@ -45,6 +77,8 @@ pub struct RxRow {
     pub status: Option<AuracastReceiverStatus>,
     /// Its own volume (%): as it reports it, else as kept for it
     pub volume: Option<u8>,
+    /// The Auracast screen: its receiver chosen on its row
+    pub pick: Option<Picker>,
 }
 
 impl RxRow {
@@ -57,6 +91,7 @@ impl RxRow {
             channels: s.channels.clone(),
             status: Some(s.clone()),
             volume: s.volume.or(kept),
+            pick: None,
         }
     }
 }
@@ -72,7 +107,7 @@ struct Widths {
     again: Option<f32>,
 }
 
-const WIDE: Widths = Widths { outputs: 156., percent: 44., again: Some(156.) };
+const WIDE: Widths = Widths { outputs: 104., percent: 44., again: None };
 const NARROW: Widths = Widths { outputs: 84., percent: 36., again: None };
 
 /// The side of the flyout's small square buttons
@@ -97,6 +132,9 @@ pub struct ReceiverList {
     allowed: Vec<String>,
     /// A set's earbuds each at its own volume (the setting); else together
     apart: bool,
+    /// The speakers' buttons move the broadcast's volume (the setting):
+    /// their own volumes within 1..99 %
+    sync: bool,
 }
 
 impl ReceiverList {
@@ -110,19 +148,24 @@ impl ReceiverList {
             volumes: HashMap::new(),
             allowed: Vec::new(),
             apart: false,
+            sync: false,
         }
     }
 
     /// What to show; `live`: the broadcast runs (the outputs speak,
     /// Reconnect works)
     pub fn set(&mut self, rows: Vec<RxRow>, live: bool, cx: &mut Context<Self>) {
-        for r in &rows {
+        for r in rows.iter().filter(|r| !r.address.is_empty()) {
             let v = self
                 .volumes
                 .entry(r.address.clone())
                 .or_insert_with(|| cx.new(|cx| RxVolume::new(r.address.clone(), cx)))
                 .clone();
-            v.update(cx, |v, cx| v.set_known(r.volume, cx));
+            let sync = self.sync;
+            v.update(cx, |v, cx| {
+                v.set_known(r.volume, cx);
+                v.set_range(sync, cx);
+            });
         }
         self.volumes.retain(|a, _| rows.iter().any(|r| r.address == *a));
         // A set's earbuds: each moves the others, unless kept apart
@@ -147,6 +190,18 @@ impl ReceiverList {
         }
     }
 
+    /// The speakers' volumes within 1..99 % (their buttons move the
+    /// broadcast's volume), as the setting has it
+    pub fn set_sync(&mut self, sync: bool, cx: &mut Context<Self>) {
+        if self.sync != sync {
+            self.sync = sync;
+            for v in self.volumes.values() {
+                v.update(cx, |v, cx| v.set_range(sync, cx));
+            }
+            cx.notify();
+        }
+    }
+
     /// A set's earbuds each at its own volume, as the setting has it
     pub fn set_apart(&mut self, apart: bool, cx: &mut Context<Self>) {
         if self.apart != apart {
@@ -161,10 +216,6 @@ impl ReceiverList {
             self.allowed = allowed.to_vec();
             cx.notify();
         }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
     }
 }
 
@@ -181,27 +232,50 @@ impl Render for ReceiverList {
                     || self.rows.get(ix + 1).and_then(set_of).is_some_and(|a| a == self.rows[ix].address)
             })
             .collect();
+        // The lists as wide as the longest name chosen (about: a character
+        // of the list's font, its padding and caret)
+        let longest = self
+            .rows
+            .iter()
+            .map(|r| match &r.pick {
+                Some(pk) => pk.choices.iter().find(|(v, _)| *v == pk.value).map_or(0, |(_, l)| l.chars().count()),
+                None => r.name.chars().count(),
+            })
+            .max()
+            .unwrap_or(0);
+        let pick_w = (longest as f32 * 8.0 + 64.).clamp(140., 460.);
         let rows = self.rows.iter().enumerate().map(|(ix, r)| {
             let member = in_set[ix];
             let heads = member && set_of(r).is_none();
             let phase = r.status.as_ref().map_or("", |s| s.phase.as_str());
-            let bad = matches!(phase, "failed" | "not_found" | "no_bass" | "refused");
+            // Its name in its state's colour, the state itself in the tooltip
+            let tone = r.status.as_ref().map_or(RxTone::Plain, receiver_tone);
+            let color = match tone {
+                RxTone::Plain => p.text,
+                RxTone::Good => p.good_text,
+                RxTone::Warn => p.warn_text,
+                RxTone::Bad => p.bad_text,
+            };
+            let tip = r.status.as_ref().map(|s| if member { receiver_status_line(s) } else { receiver_status_text(s) });
+            // None chosen for its place: nothing to do with it
+            let none = r.address.is_empty();
             // Not while it is being reached already
             let busy = matches!(phase, "waiting" | "looking" | "connecting");
             // The tray: its name (or side) and its state, no BIS
             let narrow = self.narrow;
             let text = match &r.status {
-                // Its side, then its state
+                // Its side
                 Some(s) if member => {
                     let side: Vec<String> = s.channels.iter().map(|c| channel_label(c)).collect();
-                    let state = if narrow { receiver_status_short(s) } else { receiver_status_line(s) };
-                    format!("{}: {state}", side.join(", "))
+                    side.join(", ")
                 }
-                Some(s) if narrow => {
-                    let who = if s.name.is_empty() { s.address.clone() } else { s.name.clone() };
-                    format!("{who}: {}", receiver_status_short(s))
+                Some(s) => {
+                    if s.name.is_empty() {
+                        s.address.clone()
+                    } else {
+                        s.name.clone()
+                    }
                 }
-                Some(s) => receiver_status_text(s),
                 None => {
                     let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
                     let outputs: Vec<String> = r.channels.iter().map(|c| channel_label(c)).collect();
@@ -217,7 +291,7 @@ impl Render for ReceiverList {
                 ui::button(SharedString::from(format!("{id}-say-{ix}-{n}")), label, ButtonKind::Default)
                     .when(narrow, |b| b.small().h(px(SQUARE)))
                     .w(px(each))
-                    .disabled(!live)
+                    .disabled(!live || none)
                     .tooltip(format!("{}: {}", channel_label(ch), t("ui.dev.auracast_rx_say_hint")))
                     .on_click(move |_, _, cx| say(channel.clone(), spoken.clone(), cx))
             });
@@ -233,7 +307,7 @@ impl Render for ReceiverList {
                     ButtonKind::Default,
                 )
                 .w(px(width))
-                .disabled(!live || busy)
+                .disabled(!live || busy || none)
                 .tooltip(t("ui.dev.auracast_rx_again_hint"))
                 .on_click(reconnect)
                 .into_any_element(),
@@ -258,6 +332,7 @@ impl Render for ReceiverList {
                 .collect();
             let mute_set = set.clone();
             let control = square(format!("{id}-control-{ix}"), IconName::Play, allowed, narrow)
+                .disabled(none)
                 .accessibility_label(t("ui.dev.auracast_rx_control"))
                 .tooltip(t(if allowed { "ui.dev.auracast_rx_control_on" } else { "ui.dev.auracast_rx_control_off" }))
                 .on_click(move |_, _, cx| {
@@ -306,6 +381,85 @@ impl Render for ReceiverList {
                         ),
                 )
             });
+            // Its state: its name in its state's colour, the state in the
+            // tooltip (the tray), or (the Auracast screen) its list
+            let state = div()
+                .id(SharedString::from(format!("{id}-state-{ix}")))
+                .min_w_0()
+                .truncate()
+                .text_color(color)
+                .when_some(tip.clone(), |d, tip| d.tooltip(crate::ui::stream::tip_narrow(tip)))
+                .child(text.clone());
+            if !narrow {
+                // Its receiver's list (locked while the broadcast runs), by
+                // the device's name; a set's other earbud: its name
+                let place = match &r.pick {
+                    Some(pk) => {
+                        let on_pick = pk.on_pick.clone();
+                        div()
+                            .w(px(pick_w))
+                            .flex_none()
+                            .child(ui::select_wide(
+                                SharedString::from(format!("{id}-pick-{}", pk.key)),
+                                r.channels.iter().map(|c| channel_label(c)).collect::<Vec<_>>().join(", "),
+                                &pk.value,
+                                pk.choices.iter().map(|(v, l)| ui::Choice::new(v.clone(), l.clone())).collect(),
+                                pk.locked,
+                                move |v: &String, _, cx| on_pick(v, cx),
+                            ))
+                            .into_any_element()
+                    }
+                    None => div()
+                        .w(px(pick_w))
+                        .flex_none()
+                        .h(px(30.))
+                        .flex()
+                        .items_center()
+                        .gap(theme::S2)
+                        .px(theme::S3)
+                        .child(div().flex_1().min_w_0().truncate().child(if r.name.is_empty() {
+                            r.address.clone()
+                        } else {
+                            r.name.clone()
+                        }))
+                        .children(together)
+                        .into_any_element(),
+                };
+                // Under its volume: its state in its colour, whole in the tooltip
+                let line = r.status.as_ref().map(|s| {
+                    let line = receiver_status_line(s);
+                    div()
+                        .id(SharedString::from(format!("{id}-state-{ix}")))
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color)
+                        .tooltip(crate::ui::stream::tip(receiver_status_text(s)))
+                        .child(line)
+                });
+                return div()
+                    .flex()
+                    .items_start()
+                    .gap(theme::S2)
+                    // A set's earbuds together: a bar beside them
+                    .border_l_2()
+                    .pl(theme::S2)
+                    .border_color(if member { p.border_strong } else { gpui_kit::transparent_black() })
+                    .child(div().flex_none().flex().gap(px(4.)).w(px(w.outputs)).children(outputs))
+                    .child(place)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .children(volume.map(|v| RxVolumeView { v, percent: w.percent }))
+                            .children(line),
+                    )
+                    .child(div().flex_none().child(mute))
+                    .child(div().flex_none().child(control))
+                    .child(div().flex_none().child(again))
+                    .into_any_element();
+            }
             let head = heads.then(|| {
                 let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
                 div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(who)
@@ -320,15 +474,7 @@ impl Render for ReceiverList {
                         .flex()
                         .items_center()
                         .gap(theme::S2)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .when(member, |d| d.pl(theme::S3))
-                                .when(bad, |d| d.text_color(p.bad_text))
-                                .child(text),
-                        )
+                        .child(state.flex_1().when(member, |d| d.pl(theme::S3)))
                         .children(together)
                         // The tray: its battery level above Reconnect
                         .children(battery.map(|b| div().flex_none().text_color(p.text_2).child(format!("{b}%")))),
@@ -346,6 +492,7 @@ impl Render for ReceiverList {
                         .child(div().flex_none().child(control))
                         .child(div().flex_none().child(again)),
                 )
+                .into_any_element()
         });
         div().flex().flex_col().gap(theme::S3).text_size(theme::FS_SMALL).children(rows)
     }
@@ -403,6 +550,20 @@ impl RxVolume {
         }
     }
 
+    /// 1..99 % (`sync`) or the whole range
+    fn set_range(&mut self, sync: bool, cx: &mut Context<Self>) {
+        let (lo, hi) = if sync { (1., 99.) } else { (0., 100.) };
+        let s = self.slider.read(cx);
+        if s.min_value() == lo && s.max_value() == hi {
+            return;
+        }
+        self.slider.update(cx, |s, cx| {
+            *s = SliderState::new().min(lo).max(hi).step(1.);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     fn set_known(&mut self, v: Option<u8>, cx: &mut Context<Self>) {
         if self.known != v {
             self.known = v;
@@ -411,6 +572,11 @@ impl RxVolume {
     }
 
     fn send(&mut self, pct: u8, cx: &mut Context<Self>) {
+        let (lo, hi) = {
+            let s = self.slider.read(cx);
+            (s.min_value() as u8, s.max_value() as u8)
+        };
+        let pct = pct.clamp(lo, hi);
         self.pending = None;
         let go = move |this: &mut RxVolume, cx: &mut Context<Self>| {
             this.last_sent = Some(cx.background_executor().now());

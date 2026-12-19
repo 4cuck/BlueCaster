@@ -2677,6 +2677,7 @@ fn apply_dev_overrides(settings: &Settings) {
     let debug = if settings.debug_mode { settings.dev_debug.clone() } else { Default::default() };
     // At once: the broadcast running takes the receivers let to control it
     crate::auracast_assist::apply_control(&debug.auracast_control_receivers);
+    crate::auracast_assist::set_sync_master_volume(debug.auracast_sync_master_volume);
     hci_transport::iso_intr::set_config(hci_transport::iso_intr::IsoInterfaceConfig {
         bulk: debug.mtk_iso_bulk,
         pad_to: debug.mtk_iso_pad.into(),
@@ -3188,7 +3189,52 @@ impl Service {
     /// core's own, and the A2DP sink tool's
     pub fn adapters_in_use(&self) -> Vec<String> {
         let own = self.host().and_then(|_| hci_transport::usb::last_opened_instance());
-        own.into_iter().chain(self.inner.sink.own_adapter()).collect()
+        own.into_iter().chain(self.inner.sink.own_adapter()).chain(crate::assist_child::own_adapter()).collect()
+    }
+
+    /// The Auracast assistants' own adapter (developer mode,
+    /// Settings::auracast_assist_adapter_id) when they are to run there: set,
+    /// connected, and neither the broadcast's (Bluetooth moves there for it,
+    /// off the headphones' adapter, which the assistants may then have) nor
+    /// the A2DP sink tool's. None: they run on the broadcast's adapter (a
+    /// reason is logged).
+    pub fn assist_child_spec(&self) -> Option<crate::assist_child::ChildSpec> {
+        use crate::sink_child::ChildTransport;
+        let s = self.settings();
+        let id = s.auracast_assist_adapter_id.trim().to_string();
+        if !s.debug_mode || id.is_empty() {
+            return None;
+        }
+        if self.inner.opts.hci_tcp.is_some() {
+            tracing::info!("Auracast assistant: no second adapter beside the emulator");
+            return None;
+        }
+        // The broadcast's adapter: the one chosen for broadcasts, else the
+        // one Bluetooth runs on now (none chosen: the one it opened)
+        let broadcast = crate::adapter::adapter_for(&s, true).trim().to_string();
+        let broadcast = if broadcast.is_empty() {
+            self.host().and_then(|_| hci_transport::usb::last_opened_instance()).unwrap_or_default()
+        } else {
+            broadcast
+        };
+        if broadcast.eq_ignore_ascii_case(&id) {
+            tracing::warn!("Auracast assistant: its adapter is the broadcast's, the assistants run there");
+            return None;
+        }
+        if self.inner.sink.own_adapter().is_some_and(|a| a.eq_ignore_ascii_case(&id)) {
+            tracing::warn!(
+                "Auracast assistant: its adapter is the A2DP sink tool's, the assistants run on the broadcast's"
+            );
+            return None;
+        }
+        if !crate::adapter::chosen_present(&id, self.inner.adapter_filter()) {
+            tracing::warn!("Auracast assistant: its adapter is not connected, the assistants run on the broadcast's");
+            return None;
+        }
+        Some(crate::assist_child::ChildSpec {
+            transport: ChildTransport::Usb(id),
+            config_dir: self.inner.opts.config_dir.clone(),
+        })
     }
 
     /// The tool's own process for the adapter `id`: the emulator's second
@@ -4137,6 +4183,7 @@ impl Service {
             while !host.le_ready() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(100));
             }
+            bt_host::set_le_side_names(self.settings().debug_mode);
             le_scan = host.le_scan_start();
             if !le_scan {
                 tracing::warn!("Bluetooth LE not ready, LE scan skipped");
@@ -4240,14 +4287,22 @@ impl Service {
                 self.inner.notify(StreamState::Idle, Msg::with("status.scan_complete", &[&(classic.len() + le_found)]));
                 return Ok(list);
             }
+            // LE Audio advertisers only: others' devices nearby stay out of
+            // the log
             for r in results.iter().filter(|r| r.le_audio) {
                 tracing::debug!(
-                    "le scan: advertiser {} {} appearance 0x{:04X}, connectable {}, UUIDs {:04X?}",
+                    "le scan: advertiser {} {} LE Audio {}, appearance 0x{:04X}, connectable {}, UUIDs {:04X?}, RSI {}, {}, RSSI {}, adv {:02X?}, scan response {:02X?}",
                     r.addr,
                     crate::diag::quoted(&r.name),
+                    r.le_audio,
                     r.appearance,
                     r.connectable,
-                    r.uuids16
+                    r.uuids16,
+                    r.rsi.is_some(),
+                    r.advert_kind(),
+                    r.rssi,
+                    r.adv,
+                    r.scan_rsp
                 );
             }
             let (mut entries, found) = le_scan_entries(&results, &saved_le, &own, &sets);

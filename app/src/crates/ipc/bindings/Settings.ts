@@ -190,6 +190,12 @@ adapter_id: string,
  */
 auracast_adapter_id: string, 
 /**
+ * The adapter a broadcast's assistants reach its receivers through
+ * (developer mode), an AdapterInfo::instance_id: a process of its own
+ * beside the broadcast; empty: the broadcast's own adapter
+ */
+auracast_assist_adapter_id: string, 
+/**
  * auto, off, or Wi-Fi channels such as "6,11"
  */
 afh: string, remote_sink: string, 

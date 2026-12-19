@@ -386,7 +386,7 @@ impl LeAudioPath {
         self.stop_now();
     }
 
-    fn stop_now(&mut self) {
+    pub(crate) fn stop_now(&mut self) {
         if let Some(c) = self.capture.take() {
             c.stop();
         }
@@ -2008,6 +2008,23 @@ pub fn broadcast_config(le: &LeRequest) -> Result<BroadcastConfig, String> {
         None => None,
     };
     let layout = if b.mono { broadcast::BroadcastLayout::Mono } else { b.layout };
+    // One audio stream feeds front and rear: a rear at another sample rate
+    // stopped the broadcast ("LC3 32000 Hz next to 48000 Hz in one
+    // stream"); it takes the front's quality then. 5.1 on two adapters
+    // keeps it (each adapter's process encodes its own; on one adapter
+    // see surround_rear::own_part).
+    let two_streams = layout.two_halves();
+    let rear_preset = match rear_preset {
+        Some(r) if r.sampling_hz != preset.sampling_hz && !two_streams => {
+            tracing::warn!(
+                "Auracast: rear quality {} at another sample rate than the front's {}: the front's used",
+                r.name,
+                preset.name
+            );
+            None
+        }
+        other => other,
+    };
     let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
     let broadcast_id = broadcast_id_of(&computer, &name, b.code.as_deref().unwrap_or_default(), layout);
     Ok(BroadcastConfig { name, code, preset, rear_preset, layout, broadcast_id })
@@ -2175,7 +2192,20 @@ fn broadcast_once(
         return BroadcastEnd::NotStarted(Msg::new("error.le_audio_unavailable"));
     }
 
-    let mut started = match host.le_start_broadcast(config.clone(), &le_silence_set) {
+    // 5.1 on two adapters: the front alone, once the rear is up on the
+    // second adapter
+    let own = match crate::surround_rear::own_part(config, &stopped) {
+        Ok(c) => c,
+        Err(why) if !stopped() => return BroadcastEnd::NotStarted(Msg::with("error.auracast", &[&why])),
+        Err(_) => return BroadcastEnd::Stopped,
+    };
+    if stopped() {
+        return BroadcastEnd::Stopped;
+    }
+    let split = own.layout != config.layout;
+    crate::matrix_mix::handle(crate::matrix_mix::Target::Auracast)
+        .set_half(matches!(own.layout, broadcast::BroadcastLayout::Single(m) if m.is_half()));
+    let mut started = match host.le_start_broadcast(own, &le_silence_set) {
         Ok(s) => s,
         Err(e) => {
             return if stopped() {
@@ -2218,10 +2248,10 @@ fn broadcast_once(
         let channels = plan.channel_count() as u32;
         let rate = plan.top_sampling_hz();
         let rear = plan.cis.iter().flat_map(|c| &c.channels).any(|c| c.source.is_third_lane_on());
-        let sub = crate::matrix_mix::sub_of(pipeline::mix::outputs_for(
-            plan.cis.iter().flat_map(|c| &c.channels).map(|c| c.source),
-            rear,
-        ));
+        let sub = crate::matrix_mix::sub_of(
+            crate::matrix_mix::handle(crate::matrix_mix::Target::Auracast)
+                .outputs(plan.cis.iter().flat_map(|c| &c.channels).map(|c| c.source), rear),
+        );
         let format = audio.format();
         if layout.is_matrix() {
             crate::matrix_mix::set_live(
@@ -2289,7 +2319,18 @@ fn broadcast_once(
                         le.broadcast.as_ref().map(|b| b.latency).unwrap_or_default()
                     );
                     audio.stop_now();
-                    match host.le_reconfigure_broadcast(next.clone(), &le_silence_set) {
+                    let own = match next.half(1).filter(|_| split) {
+                        Some(front) => {
+                            // The rear's process takes its half
+                            if let Some(rear) = next.half(0) {
+                                crate::surround_rear::want_rear(&rear);
+                            }
+                            front
+                        }
+                        // One adapter sends both: one audio stream
+                        None => crate::surround_rear::one_stream(&next),
+                    };
+                    match host.le_reconfigure_broadcast(own, &le_silence_set) {
                         Ok(s) => {
                             started = s;
                             *config = next;
@@ -2928,7 +2969,7 @@ mod tests {
             preset: Some("48_2_2".into()),
             broadcast: Some(bt_host::LeBroadcast {
                 name: "Speakers".into(),
-                rear_preset: Some("24_2_2".into()),
+                rear_preset: Some("48_4_2".into()),
                 latency,
                 ..Default::default()
             }),
@@ -2942,6 +2983,14 @@ mod tests {
             (values(&low.preset), values(low.rear_preset.as_ref().unwrap())),
             ((20_000, 20, 2), (20_000, 20, 2))
         );
+        // A rear at another sample rate: the front's for one audio stream,
+        // its own for 5.1 on two adapters
+        let mut other = le(bt_host::BroadcastLatency::Normal);
+        other.broadcast.as_mut().unwrap().rear_preset = Some("24_2_2".into());
+        assert_eq!(broadcast_config(&other).unwrap().rear_preset, None);
+        other.broadcast.as_mut().unwrap().layout =
+            broadcast::BroadcastLayout::Single(broadcast::SingleMode::SurroundPair);
+        assert_eq!(broadcast_config(&other).unwrap().rear_preset.map(|r| r.sampling_hz), Some(24000));
         let lowest = broadcast_config(&le(bt_host::BroadcastLatency::Lowest)).unwrap();
         assert_eq!(values(&lowest.preset), (10_000, 10, 1));
         assert_eq!(lowest.preset.octets, 100);

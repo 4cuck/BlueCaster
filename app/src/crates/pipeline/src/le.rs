@@ -252,8 +252,13 @@ pub fn downmix(ch: &[f32]) -> (f32, f32) {
 }
 
 /// Lanes the encoder fills per input frame: front left and right (the
-/// stereo downmix, or the front speakers), rear left and right
-pub const LANES: usize = 4;
+/// stereo downmix, or the front speakers), rear left and right (or a 2.1
+/// subwoofer's left and right), the centre and the subwoofer (mono)
+pub const LANES: usize = 6;
+/// The centre's lane (3.1, 5.1)
+pub const CENTER_LANE: usize = 4;
+/// A mono subwoofer's lane (2.1 mono, 3.1, 5.1)
+pub const SUB_LANE: usize = 5;
 
 // Input channels the encoder reads (more are ignored), and the speaker of
 // each by the channel mask (crate speaker-layout, shared with the PC audio
@@ -263,9 +268,10 @@ pub use speaker_layout::speaker;
 pub(crate) use speaker_layout::{MAX_INPUT, speakers};
 
 /// Gains of the input channels for each lane, front left / right / rear
-/// left / right, for a source of `channels` with the speakers of `mask`.
-/// The centre goes to both fronts at -3 dB and the LFE at -6 dB (as the
-/// downmix); back and side make the rear (-3 dB each when both are there).
+/// left / right / centre / LFE, for a source of `channels` with the
+/// speakers of `mask`. The centre goes to both fronts at -3 dB and the LFE
+/// at -6 dB (as the downmix), and each to its own lane as it is; back and
+/// side make the rear (-3 dB each when both are there).
 /// A source without rear speakers plays its front on the rear too. Also
 /// says whether it has rear speakers.
 pub fn speaker_matrix(channels: usize, mask: u32) -> ([[f32; MAX_INPUT]; LANES], bool) {
@@ -279,8 +285,8 @@ pub fn speaker_matrix(channels: usize, mask: u32) -> ([[f32; MAX_INPUT]; LANES],
             _ if mono => m.iter_mut().for_each(|lane| lane[i] = 1.0),
             FRONT_LEFT | FRONT_LEFT_OF_CENTER => m[0][i] = 1.0,
             FRONT_RIGHT | FRONT_RIGHT_OF_CENTER => m[1][i] = 1.0,
-            FRONT_CENTER => (m[0][i], m[1][i]) = (MINUS_3DB, MINUS_3DB),
-            LOW_FREQUENCY => (m[0][i], m[1][i]) = (0.5, 0.5),
+            FRONT_CENTER => (m[0][i], m[1][i], m[CENTER_LANE][i]) = (MINUS_3DB, MINUS_3DB, 1.0),
+            LOW_FREQUENCY => (m[0][i], m[1][i], m[SUB_LANE][i]) = (0.5, 0.5, 1.0),
             BACK_LEFT => m[2][i] = if has(SIDE_LEFT) { MINUS_3DB } else { 1.0 },
             SIDE_LEFT => m[2][i] = if has(BACK_LEFT) { MINUS_3DB } else { 1.0 },
             BACK_RIGHT => m[3][i] = if has(SIDE_RIGHT) { MINUS_3DB } else { 1.0 },
@@ -319,7 +325,7 @@ impl Mix {
         match self {
             Mix::Stereo => {
                 let (l, r) = downmix(ch);
-                [l, r, 0.0, 0.0]
+                [l, r, 0.0, 0.0, 0.0, 0.0]
             }
             Mix::Speakers(m) => std::array::from_fn(|lane| ch.iter().zip(&m[lane]).map(|(x, g)| x * g).sum()),
         }
@@ -390,7 +396,7 @@ impl LinearResampler {
     /// One input sample pair; `out` gets the output sample pairs it yields
     #[inline]
     pub fn process(&mut self, l: f32, r: f32, out: &mut impl FnMut(f32, f32)) {
-        self.process_lanes(&[l, r, 0.0, 0.0], &mut |s| out(s[0], s[1]));
+        self.process_lanes(&[l, r, 0.0, 0.0, 0.0, 0.0], &mut |s| out(s[0], s[1]));
     }
 
     /// One input sample of every lane; `out` gets the output samples
@@ -546,12 +552,14 @@ struct FrameEncoder {
 /// The audio of an output that plays `source` (`mono`: the mono mix,
 /// filled by the caller)
 fn lane_of<'a>(lanes: &'a [Vec<f32>; LANES], mono: &'a [f32], source: ChannelSource) -> &'a [f32] {
-    let [l, r, rl, rr] = lanes;
+    let [l, r, rl, rr, c, sub] = lanes;
     match source {
         ChannelSource::Left => l,
         ChannelSource::Right => r,
-        ChannelSource::RearLeft | ChannelSource::SubLeft | ChannelSource::Center => rl,
-        ChannelSource::RearRight | ChannelSource::SubRight | ChannelSource::SubMono => rr,
+        ChannelSource::RearLeft | ChannelSource::SubLeft => rl,
+        ChannelSource::RearRight | ChannelSource::SubRight => rr,
+        ChannelSource::Center => c,
+        ChannelSource::SubMono => sub,
         ChannelSource::Mono => mono,
     }
 }
@@ -837,7 +845,7 @@ impl FrameEncoder {
         let channels = self.channels.get();
         let Self { layout, encoders, rates, lanes, mono, pcm16, errors, sets, .. } = self;
         for ((slot, enc), rate) in layout.channels.iter().zip(encoders.iter_mut()).zip(rates.iter_mut()) {
-            let [l, r, rl, rr] = &*lanes;
+            let [l, r, rl, rr, c, sub] = &*lanes;
             let source = channels.source(slot.source, alone);
             let lane: &[f32] = match source {
                 ChannelSource::Left => l,
@@ -848,10 +856,10 @@ impl FrameEncoder {
                 // fourth outputs
                 ChannelSource::SubLeft => rl,
                 ChannelSource::SubRight => rr,
-                // 3.1: the centre on the third output; a mono subwoofer
-                // (2.1 or 3.1) on the fourth
-                ChannelSource::Center => rl,
-                ChannelSource::SubMono => rr,
+                // 3.1, 5.1: the centre on the fifth output; a mono
+                // subwoofer (2.1, 3.1, 5.1) on the sixth
+                ChannelSource::Center => c,
+                ChannelSource::SubMono => sub,
                 ChannelSource::Mono => {
                     for (m, (&l, &r)) in mono.iter_mut().zip(l.iter().zip(r)) {
                         *m = 0.5 * (l + r);
@@ -1078,7 +1086,7 @@ impl LeEncoder {
     pub fn with_mixer(mut self, handle: crate::mix::MixHandle) -> LeEncoder {
         use crate::mix::Outputs;
         let speakers = matches!(self.mix, Mix::Speakers(_));
-        let outputs = crate::mix::outputs_for(self.frame.layout.channels.iter().map(|c| c.source), speakers);
+        let outputs = handle.outputs(self.frame.layout.channels.iter().map(|c| c.source), speakers);
         let channels = usize::from(self.input.channels);
         tracing::info!(
             "LE Audio: matrix mixer: {channels} ch (mask 0x{:x}), {}",
@@ -1087,8 +1095,9 @@ impl LeEncoder {
                 Outputs::Front => "2 outputs",
                 Outputs::Rear => "4 outputs",
                 Outputs::Sub => "2.1 (the subwoofer's left and right on outputs 3 and 4)",
-                Outputs::SubMono => "2.1 (a mono subwoofer on output 4)",
-                Outputs::Center => "3.1 (the centre on output 3, a mono subwoofer on output 4)",
+                Outputs::SubMono => "2.1 (a mono subwoofer on output 6)",
+                Outputs::Center => "3.1 (the centre on output 5, a mono subwoofer on output 6)",
+                Outputs::Surround => "5.1 (front, rear, the centre on output 5, a mono subwoofer on output 6)",
             }
         );
         self.mixer = Some(crate::mix::Mixer::new(handle, channels, self.mask, outputs, self.input.sample_rate));
@@ -1260,6 +1269,9 @@ impl LeEncoder {
                     if let Some(g) = gain.as_mut() {
                         g.apply(&mut all);
                     }
+                    if let Some(m) = mixer.as_mut() {
+                        m.limit(&mut all);
+                    }
                     resampler.process_lanes(&all, &mut |s| frame.add(s, sink));
                 }
                 f0 += n;
@@ -1282,6 +1294,9 @@ impl LeEncoder {
                 }
                 if let Some(g) = gain.as_mut() {
                     g.apply(&mut s);
+                }
+                if let Some(m) = mixer.as_mut() {
+                    m.limit(&mut s);
                 }
                 resampler.process_lanes(&s, &mut |s| frame.add(s, sink));
             }
@@ -2061,22 +2076,25 @@ mod tests {
         assert!((l[1] - (0.2 + h * 0.3 + 0.5 * 0.4)).abs() < 1e-6);
         assert_eq!((l[2], l[3]), (0.5, 0.6));
         // 5.1 (side): the same places are SL / SR
-        assert_eq!(&lanes(6, 0x60F, &f)[2..], &[0.5, 0.6]);
+        assert_eq!(&lanes(6, 0x60F, &f)[2..4], &[0.5, 0.6]);
         // 7.1: back and side both make the rear
         let f = [0.0, 0.0, 0.0, 0.0, 0.1, 0.2, 0.3, 0.4];
         let l = lanes(8, 0x63F, &f);
         assert!((l[2] - h * (0.1 + 0.3)).abs() < 1e-6 && (l[3] - h * (0.2 + 0.4)).abs() < 1e-6);
         assert_eq!((l[0], l[1]), (0.0, 0.0));
         // Quad
-        assert_eq!(lanes(4, 0x33, &[0.1, 0.2, 0.3, 0.4]), [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(lanes(4, 0x33, &[0.1, 0.2, 0.3, 0.4]), [0.1, 0.2, 0.3, 0.4, 0.0, 0.0]);
         // Stereo: no rear, the rear plays the front
-        assert_eq!(lanes(2, 0x3, &[0.1, 0.2]), [0.1, 0.2, 0.1, 0.2]);
+        assert_eq!(lanes(2, 0x3, &[0.1, 0.2]), [0.1, 0.2, 0.1, 0.2, 0.0, 0.0]);
         assert!(!speaker_matrix(2, 0x3).1 && speaker_matrix(6, 0x3F).1);
         // Mono: everywhere
-        assert_eq!(lanes(1, 0x4, &[0.5]), [0.5; 4]);
+        assert_eq!(lanes(1, 0x4, &[0.5]), [0.5; LANES]);
         // No mask, or one that does not match: the usual one of the count
-        assert_eq!(lanes(6, 0, &[0.0, 0.0, 0.0, 0.0, 0.5, 0.6])[2..], [0.5, 0.6]);
-        assert_eq!(lanes(4, 0x3, &[0.1, 0.2, 0.3, 0.4]), [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(lanes(6, 0, &[0.0, 0.0, 0.0, 0.0, 0.5, 0.6])[2..4], [0.5, 0.6]);
+        assert_eq!(lanes(4, 0x3, &[0.1, 0.2, 0.3, 0.4]), [0.1, 0.2, 0.3, 0.4, 0.0, 0.0]);
+        // 5.1: the centre and the LFE also on lanes of their own
+        let l = lanes(6, 0x3F, &[0.0, 0.0, 0.3, 0.4, 0.0, 0.0]);
+        assert_eq!((l[CENTER_LANE], l[SUB_LANE]), (0.3, 0.4));
     }
 
     #[test]
@@ -2088,7 +2106,7 @@ mod tests {
         let input = InputFormat { sample_rate: rate, channels: 6, sample: SampleType::F32 };
         let enc = LeEncoder::new(&quad, input).unwrap().with_channel_mask(0x60F);
         assert_eq!(enc.mix, Mix::Speakers(speaker_matrix(6, 0x60F).0));
-        assert_eq!(enc.mix.lanes(), 4);
+        assert_eq!(enc.mix.lanes(), LANES);
         let stereo = plan(preset(rate, 10000, 60), vec![cis(1, &[L, R])]);
         let enc = LeEncoder::new(&stereo, input).unwrap().with_channel_mask(0x60F);
         assert_eq!(enc.mix, Mix::Stereo);

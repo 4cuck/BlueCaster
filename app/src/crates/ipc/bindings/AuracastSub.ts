@@ -3,4 +3,4 @@
 /**
  * The subwoofer of a broadcast, as the mixer feeds it
  */
-export type AuracastSub = "none" | "stereo" | "mono" | "center";
+export type AuracastSub = "none" | "stereo" | "mono" | "center" | "surround";

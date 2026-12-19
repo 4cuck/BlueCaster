@@ -461,7 +461,7 @@ impl LeModule for McpModule {
             if write.handle == self.h.cp
                 && let Some(&op) = write.value.first()
             {
-                use le_audio::mcp_model::{OP_PAUSE, OP_PLAY, RESULT_SUCCESS, STATE_PAUSED, STATE_PLAYING};
+                use le_audio::mcp_model::{OP_PAUSE, OP_PLAY, STATE_PAUSED, STATE_PLAYING};
                 // Its own pause / play: shown to it alone, the player goes on
                 let own = match op {
                     OP_PAUSE => Some(STATE_PAUSED),
@@ -475,7 +475,7 @@ impl LeModule for McpModule {
                         crate::addr_str(&addr)
                     );
                     self.show_own_state(write.con, state);
-                    (self.reply_later)(write.con, op, RESULT_SUCCESS);
+                    (self.reply_later)(write.con, op, le_audio::mcp_model::RESULT_SUCCESS);
                 } else {
                     tracing::info!(
                         "MCP: {} from {} ignored (Auracast receiver)",
@@ -498,6 +498,17 @@ impl LeModule for McpModule {
         {
             super::super::broadcast::note_command(addr, op);
         }
+        // The assistants' own process: the core's player carries it out
+        if write.handle == self.h.cp
+            && let Some(forward) = super::super::broadcast::player_forward()
+            && let (Some(&op), Some(addr)) = (write.value.first(), ctx.peer_identity(write.con))
+            && mcp_button(op).is_some()
+        {
+            tracing::info!("MCP: {} from {} handed to the core's player", opcode_name(op), crate::addr_str(&addr));
+            forward(addr, op);
+            (self.reply_later)(write.con, op, le_audio::mcp_model::RESULT_SUCCESS);
+            return Ok(());
+        }
         if write.handle == self.h.cp {
             self.on_control_point(write.con, write.value, ctx.media_keys())
         } else if write.handle == self.h.position {
@@ -513,6 +524,15 @@ impl LeModule for McpModule {
 /// sends no command); as a control point write would, the media keys
 /// setting heeded. False: no MCP server, or the keys off.
 pub(crate) fn player_command(ctx: &mut LeCtx<'_>, from: [u8; 6], op: u8) -> bool {
+    if let Some(forward) = super::super::broadcast::player_forward() {
+        tracing::info!(
+            "MCP: {} for an Auracast receiver that left the BIS or came back, to the core's player",
+            opcode_name(op)
+        );
+        forward(from, op);
+        super::super::broadcast::note_command(from, op);
+        return true;
+    }
     let keys = ctx.media_keys();
     let Some(m) = ctx.module_mut::<McpModule>() else { return false };
     if !keys && !m.dry_run {

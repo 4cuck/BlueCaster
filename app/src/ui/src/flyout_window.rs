@@ -230,12 +230,23 @@ fn fit(height: Pixels, cx: &mut App) {
     if !height.is_finite() {
         return;
     }
-    let height = height.clamp(FLYOUT_MIN_HEIGHT, FLYOUT_MAX_HEIGHT).ceil();
+    let height = height.clamp(FLYOUT_MIN_HEIGHT, max_height(cx)).ceil();
     if flyout(cx).height.is_some_and(|now| (now - height).abs() < 1.) {
         return;
     }
     flyout(cx).height = Some(height);
     place(cx);
+}
+
+/// The tallest the flyout gets: the work area's height (less a margin above
+/// and below), at least [`FLYOUT_MAX_HEIGHT`]
+fn max_height(cx: &mut App) -> f32 {
+    let hwnd = flyout(cx).hwnd;
+    let (Some(dpi), Some(area)) = (native::dpi(hwnd), native::primary_work_area()) else {
+        return FLYOUT_MAX_HEIGHT;
+    };
+    let logical = (area.bottom - area.top) as f32 * 96. / dpi as f32 - 2. * FLYOUT_MARGIN;
+    logical.max(FLYOUT_MAX_HEIGHT)
 }
 
 // ---- Quick Settings ---------------------------------------------------------
