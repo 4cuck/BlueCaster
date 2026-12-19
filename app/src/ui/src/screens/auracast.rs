@@ -12,8 +12,9 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, AsyncApp, AsyncWindowContext, Context, Entity, EntityId, Global, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div,
+    AnyElement, App, AppContext as _, AsyncApp, AsyncWindowContext, Context, Entity, EntityId, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
 use ipc::{AudioDevice, AuracastReceiverCandidate, AuracastReceiverStatus, AuracastReceivers, Method, StreamStatus};
 use ui_model::i18n::t;
@@ -29,7 +30,7 @@ use crate::app;
 use crate::core::Core;
 use crate::screens::auracast_mixer::AuracastMixer;
 use crate::theme::{self, ActivePalette as _};
-use crate::ui::receivers::{ReceiverList, RxRow};
+use crate::ui::receivers::{OnPick, Picker, ReceiverList, RxRow};
 use crate::ui::stream::VolumeControl;
 use crate::ui::{self, ButtonKind, Choice, IconName, icon};
 
@@ -567,32 +568,6 @@ impl Render for Auracast {
         };
         let live = s.live(&st);
         let locked = s.locked(&st);
-        // The receivers: those of the broadcast running, else those chosen
-        // (their volume settable ahead)
-        let kept = |a: &str| self.candidates.iter().find(|x| x.address.eq_ignore_ascii_case(a)).and_then(|x| x.volume);
-        let rows: Vec<RxRow> = if live && !self.live_receivers.is_empty() {
-            self.live_receivers.iter().map(|r| RxRow::live(r, kept(&r.address))).collect()
-        } else {
-            c.slots()
-                .iter()
-                .filter_map(|slot| {
-                    c.receiver_of(slot).map(|pick| RxRow {
-                        address: pick.address.clone(),
-                        name: pick.name.clone(),
-                        channels: slot.channels.iter().map(|x| (*x).to_owned()).collect(),
-                        status: None,
-                        volume: kept(&pick.address),
-                    })
-                })
-                .collect()
-        };
-        let allowed = snap.settings.dev_debug.auracast_control_receivers.clone();
-        let apart = snap.settings.dev_debug.auracast_set_volume_apart;
-        self.rx_list.update(cx, |l, cx| {
-            l.set_apart(apart, cx);
-            l.set(rows, live, cx);
-            l.set_allowed(&allowed, cx);
-        });
         let (name_error, code_error) = (c.name_error(), c.code_error());
         let session = self.session.downgrade();
         let set = move |patch: Box<dyn FnOnce(&mut Choices)>, cx: &mut App| {
@@ -602,6 +577,19 @@ impl Render for Auracast {
             });
         };
         let set = std::rc::Rc::new(set);
+        // A row per place: its outputs, its receiver's list (the state of
+        // the one chosen as its label while the broadcast runs), its
+        // volume and buttons; a set's other earbuds under it
+        let rows = self.receiver_rows(&c, locked, live, &set);
+        let allowed = snap.settings.dev_debug.auracast_control_receivers.clone();
+        let apart = snap.settings.dev_debug.auracast_set_volume_apart;
+        let sync = snap.settings.dev_debug.auracast_sync_master_volume;
+        self.rx_list.update(cx, |l, cx| {
+            l.set_apart(apart, cx);
+            l.set_sync(sync, cx);
+            l.set(rows, live, cx);
+            l.set_allowed(&allowed, cx);
+        });
 
         let start = ui::button(
             "auracast-start",
@@ -875,6 +863,24 @@ impl Render for Auracast {
                             .w(ui::CELL_COLUMN),
                     )
                     .child(ui::cell(
+                        t("ui.dev.auracast_sync_master_volume"),
+                        None,
+                        div()
+                            .id("auracast-sync-volume")
+                            .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_sync_master_volume_hint")))
+                            .child(ui::check(
+                                "auracast-sync-volume-check",
+                                t("ui.state_on"),
+                                snap.settings.dev_debug.auracast_sync_master_volume,
+                                false,
+                                |v: &bool, _, cx| {
+                                    let v = *v;
+                                    app::save_settings(move |s| s.dev_debug.auracast_sync_master_volume = v, cx);
+                                },
+                            )),
+                        cx,
+                    ))
+                    .child(ui::cell(
                         t("ui.dev.auracast_follow"),
                         None,
                         ui::check(
@@ -989,6 +995,79 @@ impl Render for Auracast {
 }
 
 impl Auracast {
+    /// [`ReceiverList`]'s rows for the places of the broadcast (see render)
+    fn receiver_rows(
+        &self,
+        c: &Choices,
+        locked: bool,
+        live: bool,
+        set: &std::rc::Rc<impl Fn(Box<dyn FnOnce(&mut Choices)>, &mut App) + 'static>,
+    ) -> Vec<RxRow> {
+        let kept = |a: &str| self.candidates.iter().find(|x| x.address.eq_ignore_ascii_case(a)).and_then(|x| x.volume);
+        let status = |a: &str| {
+            live.then(|| self.live_receivers.iter().find(|r| r.address.eq_ignore_ascii_case(a)).cloned()).flatten()
+        };
+        let options = receiver_options(&self.candidates);
+        let names: std::rc::Rc<Vec<(String, String)>> =
+            std::rc::Rc::new(self.candidates.iter().map(|c| (c.address.clone(), c.name.clone())).collect());
+        let mut rows = Vec::new();
+        let mut shown: Vec<String> = Vec::new();
+        for slot in c.slots() {
+            let pick = c.receiver_of(&slot);
+            let address = pick.map(|r| r.address.clone()).unwrap_or_default();
+            let st = (!address.is_empty()).then(|| status(&address)).flatten();
+            let mut choices = options.clone();
+            // One chosen before that is no longer listed (removed, no BASS)
+            if !address.is_empty() && !choices.iter().any(|(v, _)| *v == address) {
+                let name = pick.map(|r| r.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| address.clone());
+                choices.push((address.clone(), name));
+            }
+            let (set_r, names, key) = (set.clone(), names.clone(), slot.key);
+            let on_pick: OnPick = std::rc::Rc::new(move |v: &str, cx: &mut App| {
+                let pick = (!v.is_empty()).then(|| ReceiverPick {
+                    address: v.to_owned(),
+                    name: names.iter().find(|(a, _)| a == v).map(|(_, n)| n.clone()).unwrap_or_default(),
+                });
+                set_r(Box::new(move |c| c.set_receiver(key, pick)), cx);
+            });
+            rows.push(RxRow {
+                address: address.clone(),
+                name: pick.map(|r| r.name.clone()).unwrap_or_default(),
+                // A set's earbud plays its own side: the set's place shows that one
+                channels: st
+                    .as_ref()
+                    .filter(|s| !s.channels.is_empty())
+                    .map(|s| s.channels.clone())
+                    .unwrap_or_else(|| slot.channels.iter().map(|x| (*x).to_owned()).collect()),
+                volume: st.as_ref().and_then(|s| s.volume).or_else(|| kept(&address)),
+                status: st,
+                pick: Some(Picker { key: key.to_owned(), value: address.clone(), choices, locked, on_pick }),
+            });
+            if address.is_empty() {
+                continue;
+            }
+            shown.push(address.to_ascii_uppercase());
+            // Its set's other earbuds, each a receiver of its own
+            if live {
+                for m in self
+                    .live_receivers
+                    .iter()
+                    .filter(|r| r.set_of.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(&address)))
+                {
+                    shown.push(m.address.to_ascii_uppercase());
+                    rows.push(RxRow::live(m, kept(&m.address)));
+                }
+            }
+        }
+        // Any other the broadcast has (5.1's second adapter, ...)
+        if live {
+            for r in self.live_receivers.iter().filter(|r| !shown.contains(&r.address.to_ascii_uppercase())) {
+                rows.push(RxRow::live(r, kept(&r.address)));
+            }
+        }
+        rows
+    }
+
     /// The receivers an Auracast assistant tells: who plays what, a saved
     /// device for each place, and what each does while the broadcast runs
     fn receivers_section(
@@ -1017,45 +1096,14 @@ impl Auracast {
                 },
             ));
         }
-        let options = receiver_options(&self.candidates);
-        for slot in c.slots() {
-            let chosen = c.receiver_of(&slot).map(|r| r.address.clone()).unwrap_or_default();
-            let mut choices: Vec<Choice<String>> =
-                options.iter().map(|(v, l)| Choice::new(v.clone(), l.clone())).collect();
-            // One chosen before that is no longer listed (removed, no BASS)
-            if !chosen.is_empty() && !options.iter().any(|(v, _)| *v == chosen) {
-                let name = c.receiver_of(&slot).map(|r| r.name.clone()).unwrap_or_default();
-                choices.push(Choice::new(chosen.clone(), if name.is_empty() { chosen.clone() } else { name }));
-            }
-            let set_r = set.clone();
-            let names: Vec<(String, String)> =
-                self.candidates.iter().map(|c| (c.address.clone(), c.name.clone())).collect();
-            let key = slot.key;
-            section = section.child(ui::field(
-                t(slot.label_key),
-                None,
-                None,
-                ui::select(
-                    SharedString::from(format!("auracast-rx-{key}")),
-                    &chosen,
-                    choices,
-                    locked,
-                    move |v: &String, _, cx| {
-                        let pick = (!v.is_empty()).then(|| ReceiverPick {
-                            address: v.clone(),
-                            name: names.iter().find(|(a, _)| a == v).map(|(_, n)| n.clone()).unwrap_or_default(),
-                        });
-                        set_r(Box::new(move |c| c.set_receiver(key, pick)), cx);
-                    },
-                ),
-                cx,
-            ));
-        }
+        // A row per place: its receiver chosen on it
+        section = section.child(self.rx_list.clone());
         if let Some(e) = c.receiver_error() {
             section = section.child(ui::hint(e, cx).text_color(p.bad_text));
         }
         let set_l = set.clone();
-        section = section.child(ui::toggle(
+        let mut toggles = Vec::new();
+        toggles.push(ui::toggle(
             "auracast-leave-receivers",
             t("ui.dev.auracast_leave_receivers"),
             Some(t("ui.dev.auracast_leave_receivers_hint").into()),
@@ -1068,7 +1116,7 @@ impl Auracast {
             cx,
         ));
         // A setting, not part of the broadcast: the next BIG takes it
-        section = section.child(ui::toggle(
+        toggles.push(ui::toggle(
             "auracast-big-interleaved",
             t("ui.dev.auracast_big_interleaved"),
             Some(t("ui.dev.auracast_big_interleaved_hint").into()),
@@ -1080,7 +1128,7 @@ impl Auracast {
             },
             cx,
         ));
-        section = section.child(ui::toggle(
+        toggles.push(ui::toggle(
             "auracast-set-volume-together",
             t("ui.dev.auracast_set_volume_together"),
             Some(t("ui.dev.auracast_set_volume_together_hint").into()),
@@ -1092,7 +1140,7 @@ impl Auracast {
             },
             cx,
         ));
-        section = section.child(ui::toggle(
+        toggles.push(ui::toggle(
             "auracast-check-receivers",
             t("ui.dev.auracast_check_receivers"),
             Some(t("ui.dev.auracast_check_receivers_hint").into()),
@@ -1105,7 +1153,7 @@ impl Auracast {
             cx,
         ));
         // Read when the BIG sends slowly: changes while it runs
-        section = section.child(ui::toggle(
+        toggles.push(ui::toggle(
             "auracast-keep-big",
             t("ui.dev.auracast_keep_big"),
             Some(t("ui.dev.auracast_keep_big_hint").into()),
@@ -1117,9 +1165,14 @@ impl Auracast {
             },
             cx,
         ));
-        if !self.rx_list.read(cx).is_empty() {
-            section = section.child(self.rx_list.clone());
-        }
+        // Two equal columns: no hint wraps on a full screen
+        section = section.child(
+            div()
+                .grid()
+                .grid_cols(2)
+                .gap_x(theme::S6)
+                .children(toggles.into_iter().map(|t| t.mx(px(0.)).mt(px(0.)).px(px(0.)))),
+        );
         section.into_any_element()
     }
 }

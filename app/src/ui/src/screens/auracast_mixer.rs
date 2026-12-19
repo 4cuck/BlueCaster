@@ -771,12 +771,22 @@ impl AuracastMixer {
             }),
         )
         .tooltip(t("ui.dev.auracast_mix_mains_full_range_hint"));
-        ui::setting_cells(cx).child(ui::cell(t("ui.dev.auracast_mix_crossover"), None, freq, cx)).child(ui::cell(
-            t("ui.dev.auracast_mix_mains_full_range"),
-            None,
-            full_range,
-            cx,
-        ))
+        let lfe_only = ui::check(
+            "mix-sub-lfe-only",
+            t("ui.state_on"),
+            mix.sub_lfe_only,
+            false,
+            cx.listener(|this, v: &bool, window, cx| {
+                if let Some(mix) = this.mix().cloned() {
+                    this.change(AuracastMix { sub_lfe_only: *v, ..mix }, window, cx);
+                }
+            }),
+        )
+        .tooltip(t("ui.dev.auracast_mix_sub_lfe_only_hint"));
+        ui::setting_cells(cx)
+            .child(ui::cell(t("ui.dev.auracast_mix_crossover"), None, freq, cx))
+            .child(ui::cell(t("ui.dev.auracast_mix_mains_full_range"), None, full_range, cx))
+            .child(ui::cell(t("ui.dev.auracast_mix_sub_lfe_only"), None, lfe_only, cx))
     }
 
     /// 5.1: the rear's high pass: the fronts', the full range, or its own

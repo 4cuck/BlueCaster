@@ -496,6 +496,11 @@ pub struct DevDebug {
     /// Auracast: each earbud of a set (one receiver each) has its own
     /// volume; off: the set's earbuds move together
     pub auracast_set_volume_apart: bool,
+    /// Auracast: the volume buttons of a receiver that may control the
+    /// player (auracast_control_receivers) move the broadcast's volume, its
+    /// own level put back (the balance kept); off: they set its own volume
+    #[serde(default)]
+    pub auracast_sync_master_volume: bool,
     /// LE Audio jitter buffer: frames buffered over the prefill base
     /// at the start (0..=7); None: the default (3)
     pub le_buffer_margin: Option<u8>,

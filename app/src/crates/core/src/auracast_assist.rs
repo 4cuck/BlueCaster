@@ -106,10 +106,22 @@ const SLOW_TIMEOUT: u16 = 2000;
 /// How long after the slow link was asked its interval is logged
 const SLOW_CHECK_AFTER: Duration = Duration::from_secs(5);
 
-/// `BLUECASTER_AURACAST_ASSIST_FAST=1` (a test knob): the links keep the
-/// interval they were set up with
+/// The assistants run on an adapter of their own (the second adapter's
+/// process): their links take no air from a BIG there
+static OWN_ADAPTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The assistants of this process run on an adapter without the broadcast:
+/// their links keep the interval they were set up with (receivers closed
+/// links slowed to 300 ms after a few minutes, 0x13)
+pub fn set_own_adapter(on: bool) {
+    OWN_ADAPTER.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// The links keep the interval they were set up with: on an adapter of
+/// their own, or `BLUECASTER_AURACAST_ASSIST_FAST=1` (a test knob)
 fn slow_link_off() -> bool {
-    std::env::var("BLUECASTER_AURACAST_ASSIST_FAST").is_ok_and(|v| v.trim() == "1")
+    OWN_ADAPTER.load(std::sync::atomic::Ordering::Acquire)
+        || std::env::var("BLUECASTER_AURACAST_ASSIST_FAST").is_ok_and(|v| v.trim() == "1")
 }
 
 /// A receiver that played and lost its BIS (the BIG set up again after slow
@@ -140,6 +152,16 @@ const REJOIN_FOR: Duration = Duration::from_secs(30);
 /// How often a receiver's link is checked while the broadcast runs; down at
 /// two checks in a row, it is connected again
 const LINK_CHECK_EVERY: Duration = Duration::from_secs(1);
+/// A receiver that closed its link by itself (0x13) while it played: shown
+/// playing ([`LINK_CLOSED_BY_IT`]), as it goes on doing (the speakers seen
+/// so close it 2-5 min after Add Source and stop advertising), and looked
+/// for this often, without "looking" / "not found" in its state
+const UNLINKED_LOOK_EVERY: Duration = Duration::from_secs(60);
+/// Its detail then (shown translated by the app)
+pub const LINK_CLOSED_BY_IT: &str = "link closed by it";
+/// HCI reason: Remote User Terminated Connection
+const REMOTE_USER_TERMINATED: u8 = 0x13;
+
 /// A receiver not reached again is looked for once more after this long:
 /// some closed the slow link by themselves (0x13) and kept the source, and
 /// without a link one that does not resync after the BIG is set up again
@@ -997,6 +1019,7 @@ fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: 
         out(&format!("Assistant {who}: no Volume Control Service; its volume stays"));
         return true;
     };
+    let setting = in_range(setting);
     for _ in 0..2 {
         let s = match read_volume(host, i, link.id, vcs) {
             Ok(s) => s,
@@ -1044,9 +1067,13 @@ fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str
     }
     *answers = match wanted_volume(i) {
         Some(v) => write_volume(host, i, link, v, who, out),
-        None => link
-            .vcs
-            .is_none_or(|vcs| read_volume(host, i, link.id, vcs).map_or_else(|e| !hangs(host, link, e), |_| true)),
+        None => match link.vcs.map(|vcs| read_volume(host, i, link.id, vcs)) {
+            None => true,
+            Some(Err(e)) => !hangs(host, link, e),
+            // Out of 1..99 % while its buttons move the broadcast's volume
+            Some(Ok(s)) if in_range(s.setting) != s.setting => write_volume(host, i, link, s.setting, who, out),
+            Some(Ok(_)) => true,
+        },
     };
 }
 
@@ -1062,11 +1089,87 @@ fn hangs(host: &BtHost, link: &Link, e: u8) -> bool {
 /// later) left them by itself: its own mute or pause button (HomeBuddy,
 /// Xiaomi Buds 5), not told again. Sooner it lost them so: told again.
 const SET_UP_SETTLES: Duration = Duration::from_secs(10);
+/// A receiver out of its BIS (PA kept) this long paused or muted itself;
+/// shorter, the BIG dropped it for a moment (seen for 0.1..0.6 s). Longer
+/// waits miss a pause pressed and let go of soon (HomeBuddy at 3 s).
+const OWN_PAUSE_AFTER: Duration = Duration::from_secs(1);
 
 /// It may control the player (Developer > Debug's
 /// auracast_control_receivers)
 fn controls(address: &str) -> bool {
-    bt_host::parse_addr(address).is_some_and(|a| !bt_host::receiver_silenced(&a))
+    let Some(a) = bt_host::parse_addr(address) else { return false };
+    match &*FED_SILENCED.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some(list) => !list.contains(&a),
+        None => !bt_host::receiver_silenced(&a),
+    }
+}
+
+/// The second adapter's process: the receivers not let to control the
+/// player, as the core told them (None: this process's own list)
+static FED_SILENCED: Mutex<Option<Vec<[u8; 6]>>> = Mutex::new(None);
+
+pub fn set_fed_silenced(list: Option<Vec<[u8; 6]>>) {
+    *FED_SILENCED.lock().unwrap_or_else(|e| e.into_inner()) = list;
+}
+
+/// A receiver let to control the player moves the broadcast's volume with
+/// its own buttons; its own level is put back (Developer > Debug's
+/// auracast_sync_master_volume)
+static SYNC_MASTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_sync_master_volume(on: bool) {
+    SYNC_MASTER.store(on, std::sync::atomic::Ordering::Release);
+}
+
+pub fn sync_master_volume() -> bool {
+    SYNC_MASTER.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Where a step of the broadcast's volume goes (the second adapter's
+/// process: to the core); None: [`crate::broadcast_volume`] here
+type MasterStep = Arc<dyn Fn(i16) + Send + Sync>;
+static MASTER_FORWARD: Mutex<Option<MasterStep>> = Mutex::new(None);
+
+pub fn set_master_forward(forward: Option<MasterStep>) {
+    *MASTER_FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = forward;
+}
+
+/// Moves the broadcast's volume (0..=127) by `delta`
+pub fn master_step(delta: i16) {
+    let forward = MASTER_FORWARD.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match forward {
+        Some(f) => f(delta),
+        None => {
+            let max = i16::from(crate::broadcast_volume::MAX_LEVEL);
+            let level = (i16::from(crate::broadcast_volume::level()) + delta).clamp(0, max);
+            crate::broadcast_volume::set_level(level as u8);
+        }
+    }
+}
+
+/// A receiver's volume step (0..=255) as a step of the broadcast's
+/// (0..=127), at least one. At its end (0 or 255) the step was cut short:
+/// `last` (its steps before) is taken.
+fn master_delta(from: u8, to: u8, last: &mut i16) -> i16 {
+    let raw = i16::from(to) - i16::from(from);
+    if to == 0 || to == 255 {
+        return raw.signum() * *last;
+    }
+    let d = raw / 2;
+    let d = if d == 0 { raw.signum() } else { d };
+    *last = d.abs().max(1);
+    d
+}
+
+/// Volume_Setting at 1 % and 99 %
+const SYNC_LOW: u8 = 3;
+const SYNC_HIGH: u8 = 252;
+
+/// While its buttons move the broadcast's volume ([`sync_master_volume`])
+/// each receiver is kept within 1..99 %: one at 0 or 100 % could not step
+/// that way any more (all of them, so that their levels stay alike)
+fn in_range(setting: u8) -> u8 {
+    if sync_master_volume() { setting.clamp(SYNC_LOW, SYNC_HIGH) } else { setting }
 }
 
 /// A receiver that plays on but paused the player itself (JBL Tour Pro 3
@@ -1158,6 +1261,22 @@ fn connect(
     out: &dyn Fn(&str),
     keep: Option<u32>,
 ) -> Option<Link> {
+    connect_as(host, i, who, cancel, turn, out, keep, false)
+}
+
+/// [`connect`]; `quiet`: its state is left as it is while it is looked for
+/// and connected to (one shown playing whose link it closed)
+#[allow(clippy::too_many_arguments)]
+fn connect_as(
+    host: &BtHost,
+    i: At,
+    who: &str,
+    cancel: &dyn Fn() -> bool,
+    turn: &Mutex<()>,
+    out: &dyn Fn(&str),
+    keep: Option<u32>,
+    quiet: bool,
+) -> Option<Link> {
     use le_audio::defs::{UUID_CHR_BASS_CONTROL_POINT, UUID_CHR_BROADCAST_RECEIVE_STATE, UUID_SERVICE_BASS};
     // Battery Service, Battery Level
     const UUID_SERVICE_BATTERY: u16 = 0x180F;
@@ -1173,13 +1292,19 @@ fn connect(
         return None;
     }
     out(&format!("Assistant {who}: looking for it..."));
-    set_phase(i, Phase::Looking, "");
+    if !quiet {
+        set_phase(i, Phase::Looking, "");
+    }
     let Some(found) = host.le_find(parsed, FIND_TIMEOUT) else {
         out(&format!("Assistant {who}: not seen advertising in {} s", FIND_TIMEOUT.as_secs()));
-        set_phase(i, Phase::NotFound, "");
+        if !quiet {
+            set_phase(i, Phase::NotFound, "");
+        }
         return None;
     };
-    set_phase(i, Phase::Connecting, "");
+    if !quiet {
+        set_phase(i, Phase::Connecting, "");
+    }
     let id = match host.le_connect_bare(found.addr, &found.name, CONNECT_TIMEOUT) {
         Ok(id) => id,
         Err(e) => {
@@ -1644,12 +1769,22 @@ fn assist(
     let mut paused = false;
     // Off its BIS by itself or by [`mute`]: not told again
     let mut muted = false;
+    // Since when it is out of its BIS with the PA kept: its own pause once
+    // that lasted OWN_PAUSE_AFTER (a moment out is the BIG's doing)
+    let mut out_of_bis: Option<Instant> = None;
+    // Its volume being put back to this (its buttons moved the broadcast's)
+    let mut restoring: Option<u8> = None;
+    // Its volume buttons' step, as the broadcast's
+    let mut volume_step: i16 = 8;
     let mut resyncs = 0u32;
     let mut last_resync: Option<Instant> = None;
     // The link down at this many checks in a row; when to connect again
     let mut link_check = Instant::now();
     let mut down_checks = 0u32;
     let mut reconnect_at: Option<Instant> = None;
+    // It closed the link by itself while it played: shown playing, looked
+    // for every [`UNLINKED_LOOK_EVERY`]
+    let mut unlinked = false;
     // Receive states read when it was connected again
     let mut read: Vec<(u16, Vec<u8>)> = Vec::new();
     // [`Job::check`] with [`Job::leave`]: when its closed link was last
@@ -1760,6 +1895,29 @@ fn assist(
                 if let Some(s) = VolumeState::parse(&v) {
                     let mut was = None;
                     update(i, |r| was = r.volume.replace(s.setting));
+                    // Its own level put back (below): told back, nothing more
+                    if restoring.take() == Some(s.setting) {
+                        continue;
+                    }
+                    // Its buttons move the broadcast's volume, its own level
+                    // is put back: the balance stays
+                    if let Some(w) = was.filter(|w| *w != s.setting)
+                        && sync_master_volume()
+                        && controls(&job.address)
+                    {
+                        let delta = master_delta(w, s.setting, &mut volume_step);
+                        let w = in_range(w);
+                        out(&format!(
+                            "Assistant {who}: its volume {w} -> {}: the broadcast's volume {delta:+}, its own put back",
+                            s.setting
+                        ));
+                        master_step(delta);
+                        restoring = Some(w);
+                        if !write_volume(host, i, &link, w, who, out) {
+                            restoring = None;
+                        }
+                        continue;
+                    }
                     if was.is_some_and(|w| w != s.setting) {
                         keep_volume(i, s.setting);
                         if let Some(config) = &job.config
@@ -1769,6 +1927,14 @@ fn assist(
                         }
                     }
                 }
+            }
+        }
+        // The option turned on while it plays: into 1..99 %
+        if vcs_answers && restoring.is_none() && link.vcs.is_some() {
+            let mut now = None;
+            update(i, |r| now = r.volume);
+            if let Some(v) = now.filter(|v| in_range(*v) != *v) {
+                vcs_answers = write_volume(host, i, &link, v, who, out);
             }
         }
         let mut got = std::mem::take(&mut read);
@@ -1814,12 +1980,15 @@ fn assist(
                     {
                         host.le_player_command(a, le_audio::mcp_model::OP_PLAY);
                     }
-                    (paused, muted) = (false, false);
+                    (paused, muted, out_of_bis) = (false, false, None);
                     update(i, |r| r.muted = false);
                     played = true;
                     (lost_since, resyncs, last_resync) = (None, 0, None);
                 } else if played && left_its_bis(&s) && (muted || !side.set_up_within(SET_UP_SETTLES)) {
-                    if !muted {
+                    if !muted && out_of_bis.get_or_insert_with(Instant::now).elapsed() < OWN_PAUSE_AFTER {
+                        // Looked at again below, without a new state
+                    } else if !muted {
+                        out_of_bis = None;
                         muted = true;
                         update(i, |r| r.muted = true);
                         if controls(&job.address) {
@@ -1873,6 +2042,28 @@ fn assist(
                 }
             }
         }
+        // Out of its BIS a while: its own pause or mute, unless the BIGs
+        // were set up again meanwhile (then it is told again)
+        if !muted && out_of_bis.is_some_and(|t| t.elapsed() >= OWN_PAUSE_AFTER) {
+            out_of_bis = None;
+            if side.set_up_within(SET_UP_SETTLES + OWN_PAUSE_AFTER) {
+                lost_since.get_or_insert_with(Instant::now);
+            } else {
+                muted = true;
+                update(i, |r| r.muted = true);
+                if controls(&job.address) {
+                    out(&format!("Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"));
+                    // It sends no command (Xiaomi Buds 5): the player pauses
+                    if let Some(a) = bt_host::parse_addr(&job.address) {
+                        host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
+                    }
+                    paused = true;
+                } else {
+                    out(&format!("Assistant {who}: it left the BIS with the PA kept (muted on it): left as it is"));
+                }
+                set_phase(i, Phase::Synced, if paused { "paused on it" } else { "muted on it" });
+            }
+        }
         // Its PAUSE / PLAY to the player come between its states
         set_paused_by_command(i, &job.address);
         let wait = if all_asked { LEAVE_AFTER } else { LEAVE_AFTER_OTHER_BIS };
@@ -1910,10 +2101,21 @@ fn assist(
         }
         if !left && down_checks >= 2 && reconnect_at.is_none_or(|t| Instant::now() >= t) {
             if reconnect_at.is_none() {
-                out(&format!("Assistant {who}: its link went down; connecting again"));
+                let reason = host.le_down_reason(id);
+                unlinked = playing_since.is_some() && reason == Some(REMOTE_USER_TERMINATED);
+                if unlinked {
+                    out(&format!(
+                        "Assistant {who}: it closed the link while playing (0x13); shown playing, looked for every {} s",
+                        UNLINKED_LOOK_EVERY.as_secs()
+                    ));
+                    set_phase(i, Phase::Playing, LINK_CLOSED_BY_IT);
+                } else {
+                    out(&format!("Assistant {who}: its link went down; connecting again"));
+                }
             }
-            match connect(host, i, who, stopped, turn, out, Some(g.broadcast_id)) {
+            match connect_as(host, i, who, stopped, turn, out, Some(g.broadcast_id), unlinked) {
                 Some(mut l) => {
+                    unlinked = false;
                     read = std::mem::take(&mut l.kept);
                     (id, cp) = (l.id, l.cp);
                     link = l;
@@ -1931,7 +2133,10 @@ fn assist(
                         (source_id, code_sent) = (None, false);
                     }
                 }
-                None => reconnect_at = Some(Instant::now() + RECONNECT_EVERY),
+                None => {
+                    let every = if unlinked { UNLINKED_LOOK_EVERY } else { RECONNECT_EVERY };
+                    reconnect_at = Some(Instant::now() + every);
+                }
             }
             continue;
         }
@@ -2060,6 +2265,16 @@ mod tests {
     use le_audio::broadcast::{PairMode, SingleMode};
 
     use super::*;
+
+    #[test]
+    fn a_volume_step_at_the_end_takes_the_steps_before() {
+        let mut last = 8;
+        assert_eq!(master_delta(191, 223, &mut last), 16);
+        assert_eq!(last, 16);
+        assert_eq!(master_delta(252, 255, &mut last), 16);
+        assert_eq!(master_delta(3, 0, &mut last), -16);
+        assert_eq!(master_delta(100, 101, &mut last), 1);
+    }
 
     #[test]
     fn a_classic_device_with_bass_only_is_a_candidate() {

@@ -177,7 +177,8 @@ pub use le::bap::{
 };
 pub use le::broadcast::{
     big_disturbed_ago, big_disturbed_within, big_set_up_ago, big_set_up_within, broadcast_on_air, last_player_command,
-    note_big_slow, receiver_silenced, set_big_interleaved, set_keep_big_with_links, set_silenced_receivers,
+    note_big_slow, receiver_silenced, set_big_interleaved, set_keep_big_with_links, set_player_forward,
+    set_silenced_receivers, silenced_receivers,
 };
 pub use le::core::{LeLinkParams, set_le_side_names};
 pub use le::gatt_cache as le_gatt_cache;

@@ -221,6 +221,7 @@ pub fn settings(m: &AuracastMix) -> MixSettings {
             _ => None,
         },
         mains_full_range: m.mains_full_range,
+        sub_lfe_only: m.sub_lfe_only,
         // The LFE to the speakers of the fronts and the rear only
         full_range: if m.full_range.is_empty() {
             FULL_RANGE_DEFAULT
@@ -267,6 +268,7 @@ pub fn to_ipc(s: &MixSettings) -> AuracastMix {
             None => 0.0,
         },
         mains_full_range: s.mains_full_range,
+        sub_lfe_only: s.sub_lfe_only,
         full_range: s.full_range.to_vec(),
         width: s.width.to_vec(),
         width_rear: s.width_rear.map(|w| w.to_vec()).unwrap_or_default(),

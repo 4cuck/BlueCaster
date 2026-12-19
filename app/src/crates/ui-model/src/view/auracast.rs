@@ -521,7 +521,39 @@ pub fn receiver_status_short(r: &AuracastReceiverStatus) -> String {
         | "refused" | "failed") => t(&format!("ui.dev.auracast_rx_{p}")),
         other => other.to_owned(),
     };
-    if r.detail.is_empty() { phase } else { format!("{phase} ({})", r.detail) }
+    if r.detail.is_empty() { phase } else { format!("{phase} ({})", detail_text(&r.detail)) }
+}
+
+/// How a receiver's name is coloured (its state is in its tooltip)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RxTone {
+    /// Being reached, or between states: the plain text colour
+    Plain,
+    /// It plays, the assistant's link up (or closed by the assistant)
+    Good,
+    /// It plays, but closed the assistant's link: not reached from here
+    Warn,
+    /// Not reached at all, or it refused
+    Bad,
+}
+
+pub fn receiver_tone(r: &AuracastReceiverStatus) -> RxTone {
+    match r.phase.as_str() {
+        "playing" if r.detail == "link closed by it" => RxTone::Warn,
+        "playing" => RxTone::Good,
+        "not_found" | "no_bass" | "refused" | "failed" => RxTone::Bad,
+        _ => RxTone::Plain,
+    }
+}
+
+/// A receiver's detail as shown: the assistant's known ones translated,
+/// any other as it came
+fn detail_text(detail: &str) -> String {
+    match detail {
+        "link closed" => t("ui.dev.auracast_rx_link_closed"),
+        "link closed by it" => t("ui.dev.auracast_rx_link_closed_by_it"),
+        other => other.to_owned(),
+    }
 }
 
 /// [`receiver_status_text`] without the receiver's name (an earbud shown
@@ -535,7 +567,7 @@ pub fn receiver_status_line(r: &AuracastReceiverStatus) -> String {
         other => other.to_owned(),
     };
     let asked = if r.asked.is_empty() { String::new() } else { t!("ui.dev.auracast_rx_asked", bis(&r.asked)) };
-    let detail = if r.detail.is_empty() { String::new() } else { format!(" ({})", r.detail) };
+    let detail = if r.detail.is_empty() { String::new() } else { format!(" ({})", detail_text(&r.detail)) };
     let battery = r.battery.map_or(String::new(), |b| t!("ui.dev.auracast_rx_battery", b));
     format!("{phase}{detail}{asked}{battery}")
 }
@@ -1363,6 +1395,38 @@ pub fn heard(solo: &[bool], mute: &[bool], i: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_receiver_that_closed_its_link_shows_it_plays_on() {
+        use super::*;
+
+        let r = AuracastReceiverStatus {
+            address: "C0:00:00:00:00:01".into(),
+            name: "Rear".into(),
+            asked: vec![3],
+            channels: vec!["RL".into()],
+            volume: None,
+            phase: "playing".into(),
+            bis: vec![3],
+            // bluecaster_core::auracast_assist::LINK_CLOSED_BY_IT
+            detail: "link closed by it".into(),
+            battery: None,
+            set_of: None,
+            muted: false,
+        };
+        let short = receiver_status_short(&r);
+        assert!(short.starts_with(&t("ui.dev.auracast_rx_playing_short")), "{short}");
+        assert!(short.contains(&t("ui.dev.auracast_rx_link_closed_by_it")), "{short}");
+        assert!(receiver_status_line(&r).contains(&t("ui.dev.auracast_rx_link_closed_by_it")));
+        assert_eq!(receiver_tone(&r), RxTone::Warn);
+        // another detail as it came
+        let other = AuracastReceiverStatus { detail: "paused on it".into(), ..r };
+        assert!(receiver_status_short(&other).ends_with("(paused on it)"));
+        assert_eq!(receiver_tone(&other), RxTone::Good);
+        let lost = AuracastReceiverStatus { phase: "not_found".into(), ..other.clone() };
+        assert_eq!(receiver_tone(&lost), RxTone::Bad);
+        assert_eq!(receiver_tone(&AuracastReceiverStatus { phase: "looking".into(), ..other }), RxTone::Plain);
+    }
+
     #[test]
     fn every_quality_goes_out_and_comes_back() {
         use super::*;

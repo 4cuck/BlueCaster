@@ -48,6 +48,11 @@ rear_crossover_hz: number,
  */
 mains_full_range: boolean, 
 /**
+ * A broadcast with a subwoofer, auto: the subwoofer plays the source's
+ * LFE alone and the fronts the full range
+ */
+sub_lfe_only: boolean, 
+/**
  * Auto without a subwoofer: per output, the LFE goes to it (missing:
  * the fronts)
  */

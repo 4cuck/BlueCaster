@@ -1360,6 +1360,9 @@ pub struct AuracastMix {
     pub rear_crossover_hz: f32,
     /// 2.1 broadcast: the fronts play the full range (no high pass)
     pub mains_full_range: bool,
+    /// A broadcast with a subwoofer, auto: the subwoofer plays the source's
+    /// LFE alone and the fronts the full range
+    pub sub_lfe_only: bool,
     /// Auto without a subwoofer: per output, the LFE goes to it (missing:
     /// the fronts)
     pub full_range: Vec<bool>,
@@ -2059,6 +2062,11 @@ pub struct DevDebug {
     /// volume; off: a set's earbuds move together
     #[serde(default)]
     pub auracast_set_volume_apart: bool,
+    /// Auracast: the volume buttons of a receiver that may control the
+    /// player move the broadcast's volume (stream.set_volume's), its own
+    /// level put back; off: they set its own volume
+    #[serde(default)]
+    pub auracast_sync_master_volume: bool,
     /// LE Audio jitter buffer: frames over the prefill base at the
     /// start (0..=7); None: the default (3)
     #[ts(optional = nullable)]

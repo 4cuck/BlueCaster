@@ -222,6 +222,11 @@ pub struct MixSettings {
     /// 2.1: the fronts play the full range (no high pass), for speakers
     /// with a low end of their own
     pub mains_full_range: bool,
+    /// Auto with a subwoofer: it plays the source's LFE alone, none of the
+    /// other speakers' low end, and the fronts play the full range (no
+    /// high pass: their low end is theirs). A source without an LFE leaves
+    /// it silent.
+    pub sub_lfe_only: bool,
     /// Auto without a subwoofer: per output, the LFE goes to it (at
     /// `lfe_db`)
     pub full_range: [bool; LANES],
@@ -262,6 +267,7 @@ impl Default for MixSettings {
             sub_limit_db: None,
             rear_crossover_hz: None,
             mains_full_range: false,
+            sub_lfe_only: false,
             full_range: FULL_RANGE_DEFAULT,
             width: [1.0; 2],
             width_rear: None,
@@ -490,7 +496,21 @@ pub fn auto_matrix(present: &[bool; INPUTS], mono: bool, outputs: Outputs, s: &M
     // loud as the source has it at the default LFE level, louder or quieter
     // with that level. The rows changed are normalized again.
     let lfe_to_sub = |m: &mut Matrix, subs: &[usize]| {
-        if mono || !present[3] {
+        let lfe = !mono && present[3];
+        if s.sub_lfe_only {
+            for (l, row) in m.iter_mut().enumerate() {
+                if subs.contains(&l) {
+                    *row = [0.0; INPUTS];
+                    if lfe {
+                        row[3] = db_to_lin(s.lfe_db - LFE_DEFAULT_DB).min(MAX_GAIN);
+                    }
+                } else if lfe {
+                    row[3] = 0.0;
+                }
+            }
+            return;
+        }
+        if !lfe {
             return;
         }
         for (l, row) in m.iter_mut().enumerate() {
@@ -961,6 +981,8 @@ impl Mixer {
             s.invert,
             if !self.outputs.has_sub() {
                 String::new()
+            } else if s.sub_lfe_only {
+                format!(", the subwoofer the LFE alone (to {} Hz), the fronts full range", s.sub_cut_hz())
             } else if s.mains_full_range {
                 format!(", crossover {} Hz (the subwoofer only, the fronts full range)", s.sub_cut_hz())
             } else if s.sub_cut_hz() != s.crossover_hz {
@@ -1008,7 +1030,7 @@ impl Mixer {
             let c = match band {
                 Band::Full => None,
                 Band::Main if surround && (2..4).contains(&l) && rear.is_some() => rear.flatten(),
-                Band::Main if s.mains_full_range => None,
+                Band::Main if s.mains_full_range || s.sub_lfe_only => None,
                 Band::Main => Some(high),
                 Band::Low => Some(low),
             };
@@ -1572,6 +1594,22 @@ mod tests {
         mx.reset();
         let low = tone_peaks(&mut mx, 30.0, rate);
         assert!(low[0] > 0.99 && low[2] > 0.9, "{low:?}");
+        // The subwoofer the LFE alone: a stereo source leaves it silent,
+        // the fronts full range
+        let mut s = handle.get();
+        (s.mains_full_range, s.sub_lfe_only) = (false, true);
+        handle.set(s);
+        mx.refresh();
+        mx.reset();
+        assert_eq!(mx.apply(&[0.1, 0.2]), [0.1, 0.2, 0.0, 0.0, 0.0, 0.0]);
+        let low = tone_peaks(&mut mx, 30.0, rate);
+        assert!(low[0] > 0.99, "{low:?}");
+        // A 5.1 source: the LFE alone on the subwoofer, not in the fronts
+        let six = Mixer::new(handle.clone(), 6, 0x3f, Outputs::SubMono, rate);
+        assert_eq!(
+            six.apply(&[0.1, 0.2, 0.3, 0.4, 0.0, 0.0]),
+            [0.1 + 0.3 * db_to_lin(CENTER_DEFAULT_DB), 0.2 + 0.3 * db_to_lin(CENTER_DEFAULT_DB), 0.0, 0.0, 0.0, 0.4]
+        );
         // A mono subwoofer: half of each front on the sixth output; 3.1:
         // a stereo source's centre (the fifth) is half of each front, high
         // passed

@@ -210,11 +210,23 @@ struct Worker {
     manager_logged: bool,
     /// AUMID -> display name
     names: HashMap<String, String>,
+    /// The last Pause went out as the Play/Pause media key (Windows' media
+    /// session was not playing: a player without one, VLC 3, plays): the
+    /// Play after it goes the same way, not to that session
+    keyed_pause: bool,
 }
 
 impl Worker {
     fn new(shared: Arc<Shared>, changed: ChangedFn) -> Worker {
-        Worker { shared, changed, manager: None, manager_tried: None, manager_logged: false, names: HashMap::new() }
+        Worker {
+            shared,
+            changed,
+            manager: None,
+            manager_tried: None,
+            manager_logged: false,
+            names: HashMap::new(),
+            keyed_pause: false,
+        }
     }
 
     fn current(&self) -> MediaInfo {
@@ -376,10 +388,34 @@ impl Worker {
             }
             return RESULT_SUCCESS;
         };
+        // Pause while the session does not play: something without a
+        // session plays (VLC 3), the key reaches it; its Play as well
+        let keyed = match op {
+            OP_PAUSE => {
+                self.keyed_pause = cur.state != STATE_PLAYING;
+                self.keyed_pause
+            }
+            OP_PLAY => std::mem::take(&mut self.keyed_pause) && cur.state != STATE_PLAYING,
+            _ => {
+                self.keyed_pause = false;
+                false
+            }
+        };
+        if keyed {
+            let key = MediaKey::PlayPause;
+            tracing::info!(
+                "MCP: {} -> media key {key:?} (\"{}\" does not play: another player)",
+                mcp_model::opcode_name(op),
+                cur.player
+            );
+            if let Err(e) = win_sys::media_keys::send(key) {
+                tracing::warn!("MCP: media key {key:?}: {e}");
+            }
+            return RESULT_SUCCESS;
+        }
         let ok: Option<bool> = match op {
             OP_PLAY if cur.state == STATE_PLAYING => Some(true),
             OP_PLAY => wait_result!(s.TryPlayAsync()),
-            OP_PAUSE if cur.state == STATE_PAUSED => Some(true),
             OP_PAUSE => wait_result!(s.TryPauseAsync()),
             OP_STOP => {
                 // MCS: Stop = paused at the start of the track

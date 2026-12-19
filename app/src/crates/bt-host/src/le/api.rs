@@ -942,6 +942,13 @@ impl BtHost {
         self.le_run(RUN_TIMEOUT, move |ctx| ctx.device(device).is_some_and(|d| d.connected())).unwrap_or(false)
     }
 
+    /// Why the LE link of `device` went down (the HCI reason of its last
+    /// disconnection), while it is down; None while it is up
+    pub fn le_down_reason(&self, device: LeDeviceId) -> Option<u8> {
+        self.le_run(RUN_TIMEOUT, move |ctx| ctx.device(device).filter(|d| !d.connected()).map(|d| d.last_error))
+            .flatten()
+    }
+
     /// The connection interval of the LE link of `device` (1.25 ms units)
     pub fn le_link_interval(&self, device: LeDeviceId) -> Option<u16> {
         self.le_run(RUN_TIMEOUT, move |ctx| {

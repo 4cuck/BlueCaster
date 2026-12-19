@@ -74,6 +74,12 @@ auracast_control_receivers: Array<string>,
  */
 auracast_set_volume_apart: boolean, 
 /**
+ * Auracast: the volume buttons of a receiver that may control the
+ * player move the broadcast's volume (stream.set_volume's), its own
+ * level put back; off: they set its own volume
+ */
+auracast_sync_master_volume: boolean, 
+/**
  * LE Audio jitter buffer: frames over the prefill base at the
  * start (0..=7); None: the default (3)
  */

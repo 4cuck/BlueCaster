@@ -14,7 +14,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, div, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use ipc::{ErrorInfo, StreamState};
 use ui_model::i18n::{t, tm};
@@ -466,6 +466,29 @@ impl Render for Flyout {
                 // As on Home: the volume while a device is in use
                 if parts.volume {
                     body.push(self.volume.clone().into_any_element());
+                    // A broadcast: the controlling speaker's buttons move this volume
+                    if broadcasting(self.core.read(cx)) {
+                        let sync =
+                            self.core.read(cx).snap().is_some_and(|s| s.settings.dev_debug.auracast_sync_master_volume);
+                        body.push(
+                            div()
+                                .id("fly-sync-volume")
+                                .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_sync_master_volume_hint")))
+                                .child(
+                                    gpui_kit::component::checkbox::Checkbox::new("fly-sync-volume-box")
+                                        .label(t("ui.dev.auracast_sync_master_volume"))
+                                        .checked(sync)
+                                        .on_change(|v: &bool, _, cx| {
+                                            let v = *v;
+                                            app::save_settings(
+                                                move |s| s.dev_debug.auracast_sync_master_volume = v,
+                                                cx,
+                                            );
+                                        }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
                 }
                 body.push(self.actions(cx).into_any_element());
                 // More headphones' TWS pair: its two sides, their volumes
@@ -483,6 +506,8 @@ impl Render for Flyout {
                 // A broadcast's receivers: what each does, its channels, Reconnect
                 if !self.receivers.is_empty() && broadcasting(self.core.read(cx)) {
                     let rows = self.receivers.iter().map(|r| crate::ui::receivers::RxRow::live(r, None)).collect();
+                    let sync =
+                        self.core.read(cx).snap().is_some_and(|s| s.settings.dev_debug.auracast_sync_master_volume);
                     let (allowed, apart) = self
                         .core
                         .read(cx)
@@ -496,6 +521,7 @@ impl Render for Flyout {
                         .unwrap_or_default();
                     self.rx_list.update(cx, |l, cx| {
                         l.set_apart(apart, cx);
+                        l.set_sync(sync, cx);
                         l.set(rows, true, cx);
                         l.set_allowed(&allowed, cx);
                     });

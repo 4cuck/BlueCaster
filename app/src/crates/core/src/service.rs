@@ -2677,6 +2677,7 @@ fn apply_dev_overrides(settings: &Settings) {
     let debug = if settings.debug_mode { settings.dev_debug.clone() } else { Default::default() };
     // At once: the broadcast running takes the receivers let to control it
     crate::auracast_assist::apply_control(&debug.auracast_control_receivers);
+    crate::auracast_assist::set_sync_master_volume(debug.auracast_sync_master_volume);
     hci_transport::iso_intr::set_config(hci_transport::iso_intr::IsoInterfaceConfig {
         bulk: debug.mtk_iso_bulk,
         pad_to: debug.mtk_iso_pad.into(),

@@ -137,6 +137,23 @@ enum FromChild {
     Rear {
         error: Option<String>,
     },
+    /// A receiver's Media Control Point opcode (or Play / Pause for one
+    /// that left its BIS or came back): the core's player carries it out
+    Player {
+        from: [u8; 6],
+        op: u8,
+    },
+    /// A receiver's volume buttons: the broadcast's volume moves by this
+    /// (0..=127 scale)
+    Volume {
+        delta: i16,
+    },
+}
+
+/// What the child asked of the core's player and volume
+enum ForCore {
+    Player([u8; 6], u8),
+    Volume(i16),
 }
 
 /// The broadcast as the core runs it
@@ -153,6 +170,12 @@ struct WireBroadcast {
     /// With a rear here: its configuration asked for since it started
     #[serde(default)]
     rear_config: Option<WireConfig>,
+    /// The receivers not let to control the player
+    #[serde(default)]
+    silenced: Option<Vec<[u8; 6]>>,
+    /// Receivers let to control the player move the broadcast's volume
+    #[serde(default)]
+    sync_volume: bool,
 }
 
 /// [`BroadcastGroup`] on the pipe
@@ -204,6 +227,8 @@ fn broadcast_of(host: Option<&BtHost>) -> WireBroadcast {
         set_up_ms_ago: bt_host::big_disturbed_ago().map(|d| d.as_millis().min(u64::MAX as u128) as u64),
         sound: None,
         rear_config: None,
+        silenced: Some(bt_host::silenced_receivers()),
+        sync_volume: crate::auracast_assist::sync_master_volume(),
     }
 }
 
@@ -509,6 +534,7 @@ fn run_core_side(
         return Err(Msg::new(UNAVAILABLE));
     };
     let (ready_tx, ready_rx) = mpsc::channel();
+    let (player_tx, player_rx) = mpsc::channel::<ForCore>();
     let reader = std::thread::Builder::new().name("assist-child".into()).spawn(move || {
         let mut ready = Some(ready_tx);
         for line in BufReader::new(stdout).lines() {
@@ -530,6 +556,12 @@ fn run_core_side(
                     if let Some(start) = rear_start {
                         crate::surround_rear::set_rear(start, error.map_or(RearState::Up, RearState::Failed));
                     }
+                }
+                Ok(FromChild::Player { from, op }) => {
+                    let _ = player_tx.send(ForCore::Player(from, op));
+                }
+                Ok(FromChild::Volume { delta }) => {
+                    let _ = player_tx.send(ForCore::Volume(delta));
                 }
                 Err(_) => {}
             }
@@ -579,9 +611,32 @@ fn run_core_side(
         if !running || !inner.send(&ToChild::Broadcast(feed(host().as_deref()))) {
             break;
         }
-        std::thread::sleep(FEED_EVERY);
+        // Till the next feed: the receivers' media commands, to the player
+        let next = Instant::now() + FEED_EVERY;
+        while let Ok(m) = player_rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            match m {
+                ForCore::Player(from, op) => player_command(host().as_deref(), from, op),
+                ForCore::Volume(delta) => crate::auracast_assist::master_step(delta),
+            }
+        }
     }
     Ok(())
+}
+
+/// A media command a receiver on the second adapter gave: carried out on
+/// the core's player, unless that receiver may not control it
+fn player_command(host: Option<&BtHost>, from: [u8; 6], op: u8) {
+    let name = le_audio::mcp_model::opcode_name(op);
+    if bt_host::receiver_silenced(&from) {
+        tracing::info!(
+            "Auracast assistant: {name} from a receiver on the second adapter ignored (not let to control the player)"
+        );
+        return;
+    }
+    match host {
+        Some(h) if h.le_player_command(from, op) => {}
+        _ => tracing::info!("Auracast assistant: {name} from a receiver on the second adapter not carried out"),
+    }
 }
 
 // ---- The child ---------------------------------------------------------
@@ -641,6 +696,8 @@ impl Fed {
         s.public = b.public;
         s.set_up_at = b.set_up_ms_ago.and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
         s.at = now;
+        crate::auracast_assist::set_fed_silenced(b.silenced.clone());
+        crate::auracast_assist::set_sync_master_volume(b.sync_volume);
     }
 }
 
@@ -740,6 +797,22 @@ pub fn run_child(args: &[String]) -> i32 {
                 jobs.clear();
             }
         }
+    }
+    // No BIG here (no rear): the links need not give it air
+    crate::auracast_assist::set_own_adapter(rear_run.is_none());
+    // The receivers' media buttons work the core's player (this process
+    // has only a simulated one)
+    {
+        let core = core.clone();
+        bt_host::set_player_forward(Some(Arc::new(move |from, op| {
+            core.send(&FromChild::Player { from, op });
+        })));
+    }
+    {
+        let core = core.clone();
+        crate::auracast_assist::set_master_forward(Some(Arc::new(move |delta| {
+            core.send(&FromChild::Volume { delta });
+        })));
     }
     let fed = Arc::new(Fed::new(&broadcast));
     let out: Out = {
@@ -889,6 +962,8 @@ mod tests {
             set_up_ms_ago: Some(1500),
             sound: None,
             rear_config: None,
+            silenced: None,
+            sync_volume: false,
         };
         let msg = ToChild::Broadcast(w.clone());
         let back: ToChild = serde_json::from_slice(&line_of(&msg)).unwrap();
