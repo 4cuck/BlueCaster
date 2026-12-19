@@ -818,7 +818,7 @@
   "ui.dev.auracast_rx_playing": "воспроизводит BIS %s",
   "ui.dev.auracast_rx_playing_short": "играет",
   "ui.dev.auracast_rx_link_closed": "связь закрыта",
-  "ui.dev.auracast_rx_link_closed_by_it": "колонка закрыла связь, но играет",
+  "ui.dev.auracast_rx_link_closed_by_it": "колонка закрыла связь",
   "ui.dev.auracast_rx_asked": ", запрошен BIS %s",
   "ui.dev.auracast_rx_battery": ", заряд %d%%",
   "ui.dev.auracast_rx_waiting": "ожидание",
