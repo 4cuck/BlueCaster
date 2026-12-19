@@ -385,11 +385,21 @@ pub(crate) enum ToRadio {
     Stop,
 }
 
-/// Whether a connection may import the device, by the process that owns
-/// its client end (None: unknown): usbip-win2's driver, whose socket
-/// belongs to System, and nothing else
-fn may_import(owner: Option<u32>) -> bool {
-    owner == Some(SYSTEM_PID)
+/// Who may import our devices: usbip-win2's driver, whose socket belongs
+/// to System. usbip.exe only asks the driver to attach; it never connects
+/// itself, so its PID is never the owner.
+pub(crate) const IMPORTERS: &[u32] = &[SYSTEM_PID];
+
+/// Whether a connection may import a device, by the process that owns its
+/// client end: one of `allowed`. An owner not found (None) is refused.
+pub(crate) fn may_import(owner: Option<u32>, allowed: &[u32]) -> bool {
+    owner.is_some_and(|pid| allowed.contains(&pid))
+}
+
+/// The process that owns the client end of a connection our loopback
+/// server accepted (None: unknown)
+pub(crate) fn client_owner(s: &TcpStream) -> Option<u32> {
+    tcp_owner::loopback_client_pid(s.local_addr().ok()?.port(), s.peer_addr().ok()?.port())
 }
 
 /// Accepts usbip-win2's connections until `stop`: the device list, and
@@ -397,15 +407,13 @@ fn may_import(owner: Option<u32>) -> bool {
 pub(crate) fn serve(listener: TcpListener, radio: Sender<ToRadio>, stop: Arc<AtomicBool>) {
     let attached = Arc::new(AtomicBool::new(false));
     let refused = Arc::new(AtomicU32::new(0));
-    // None: no owner can be found, every import is refused
-    let port = listener.local_addr().ok().map(|a| a.port());
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok((stream, peer)) => {
+            Ok((stream, _)) => {
                 let (radio, attached, refused) = (radio.clone(), attached.clone(), refused.clone());
-                let owner = move || tcp_owner::loopback_client_pid(port?, peer.port());
                 thread::spawn(move || {
-                    if let Err(e) = connection(stream, &radio, &attached, owner, &refused) {
+                    let owner = client_owner(&stream);
+                    if let Err(e) = connection(stream, &radio, &attached, move || owner, &refused) {
                         tracing::debug!(target: "shared_radio", "USB/IP connection: {e}");
                     }
                 });
@@ -454,7 +462,7 @@ fn connection(
             let mut r = Vec::new();
             r.extend_from_slice(&VERSION.to_be_bytes());
             r.extend_from_slice(&3u16.to_be_bytes());
-            if &bus[..end] == BUSID.as_bytes() && !may_import(owner()) {
+            if &bus[..end] == BUSID.as_bytes() && !may_import(owner(), IMPORTERS) {
                 let n = refused.fetch_add(1, Ordering::Relaxed) + 1;
                 tracing::warn!(target: "shared_radio", "Refused an import of the virtual controller by another program ({n} so far)");
                 r.extend_from_slice(&1u32.to_be_bytes());
@@ -691,10 +699,12 @@ mod tests {
 
     #[test]
     fn only_the_driver_may_import() {
-        assert!(may_import(Some(SYSTEM_PID)));
-        assert!(!may_import(Some(std::process::id())));
-        assert!(!may_import(Some(0)));
-        assert!(!may_import(None));
+        assert!(may_import(Some(SYSTEM_PID), IMPORTERS));
+        assert!(!may_import(Some(std::process::id()), IMPORTERS));
+        assert!(!may_import(Some(0), IMPORTERS));
+        assert!(!may_import(None, IMPORTERS));
+        assert!(may_import(Some(7), &[SYSTEM_PID, 7]));
+        assert!(!may_import(Some(7), &[]));
     }
 
     /// An import of `bus` on a loopback connection of this process's own,
