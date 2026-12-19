@@ -2847,17 +2847,26 @@ fn parse_ad(r: &mut LeScanResult, data: &[u8]) {
             r.note = "audio appearance, LE Audio not advertised".into();
         }
     }
-    // Nothing of LE Audio advertised, but a name that tells the LE side of
-    // a dual-mode device (a Philips TAZ6000 advertises "Philips
-    // TAZ6000-LE" with its name and maker data only): a candidate as well,
-    // connecting tells
-    if !r.le_audio && r.connectable && le_side_name(&r.name) {
+    // Developer mode: nothing of LE Audio advertised, but a name that tells
+    // the LE side of a dual-mode device (a Philips TAZ6000 advertises
+    // "Philips TAZ6000-LE" with its name and maker data only): a candidate
+    // as well, connecting tells. A name is no proof, so not for everyone.
+    if !r.le_audio && r.connectable && LE_SIDE_NAMES.load(Ordering::Relaxed) && le_side_name(&r.name) {
         r.le_audio = true;
         r.appearance_only = r.rsi.is_none();
         if r.note.is_empty() {
             r.note = "LE side by its name, LE Audio not advertised".into();
         }
     }
+}
+
+/// [`set_le_side_names`]
+static LE_SIDE_NAMES: AtomicBool = AtomicBool::new(false);
+
+/// Developer mode: a connectable advertiser whose name ends like an LE
+/// side's ("-LE", " LEA") is listed as LE Audio, without advertising it
+pub fn set_le_side_names(on: bool) {
+    LE_SIDE_NAMES.store(on, Ordering::Relaxed);
 }
 
 /// A name that ends in "-LE", " LE", "_LE" or "-LEA" (any case)
@@ -3663,7 +3672,9 @@ mod tests {
         // ... until its other report advertises PACS
         parse_ad(&mut e, &[3, 0x03, 0x50, 0x18]);
         assert!(e.le_audio && !e.appearance_only);
-        // A name that tells an LE side, nothing else: a candidate too
+        // A name that tells an LE side, nothing else: a candidate too (in
+        // developer mode)
+        set_le_side_names(true);
         let mut n = LeScanResult { connectable: true, ..LeScanResult::default() };
         let mut ad = vec![2, 0x01, 0x06, 19, 0x09];
         ad.extend_from_slice(b"Philips TAZ6000-LE");

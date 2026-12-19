@@ -4182,6 +4182,7 @@ impl Service {
             while !host.le_ready() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(100));
             }
+            bt_host::set_le_side_names(self.settings().debug_mode);
             le_scan = host.le_scan_start();
             if !le_scan {
                 tracing::warn!("Bluetooth LE not ready, LE scan skipped");
@@ -4285,11 +4286,9 @@ impl Service {
                 self.inner.notify(StreamState::Idle, Msg::with("status.scan_complete", &[&(classic.len() + le_found)]));
                 return Ok(list);
             }
-            // Every advertiser that tells something of itself: what a device
-            // missing from the list advertised instead
-            for r in results.iter().filter(|r| {
-                r.le_audio || !r.name.is_empty() || !r.uuids16.is_empty() || r.appearance != 0 || r.rsi.is_some()
-            }) {
+            // LE Audio advertisers only: others' devices nearby stay out of
+            // the log
+            for r in results.iter().filter(|r| r.le_audio) {
                 tracing::debug!(
                     "le scan: advertiser {} {} LE Audio {}, appearance 0x{:04X}, connectable {}, UUIDs {:04X?}, RSI {}, {}, RSSI {}, adv {:02X?}, scan response {:02X?}",
                     r.addr,

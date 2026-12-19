@@ -106,15 +106,7 @@ pub(crate) fn rear_ended(start: u64) {
 /// come up (why).
 pub fn own_part(config: &BroadcastConfig, stopped: &dyn Fn() -> bool) -> Result<BroadcastConfig, String> {
     let Some(front) = config.half(1) else { return Ok(config.clone()) };
-    // On one adapter one audio stream feeds both: the front's sample rate
-    let one = || {
-        let mut c = config.clone();
-        if c.rear_preset.as_ref().is_some_and(|r| r.sampling_hz != c.preset.sampling_hz) {
-            tracing::warn!("Auracast: 5.1 on one adapter: the rear at the front's sample rate");
-            c.rear_preset = None;
-        }
-        c
-    };
+    let one = || one_stream(config);
     if rear_state().is_none() {
         return Ok(one());
     }
@@ -134,6 +126,17 @@ pub fn own_part(config: &BroadcastConfig, stopped: &dyn Fn() -> bool) -> Result<
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// `config` sent whole from one adapter: one audio stream feeds both
+/// halves, so the rear takes the front's sample rate
+pub fn one_stream(config: &BroadcastConfig) -> BroadcastConfig {
+    let mut c = config.clone();
+    if c.rear_preset.as_ref().is_some_and(|r| r.sampling_hz != c.preset.sampling_hz) {
+        tracing::warn!("Auracast: 5.1 on one adapter: the rear at the front's sample rate");
+        c.rear_preset = None;
+    }
+    c
 }
 
 /// The rear's configuration on the pipe ([`BroadcastConfig`] of its half)

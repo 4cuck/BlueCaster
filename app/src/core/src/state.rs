@@ -2247,8 +2247,10 @@ pub fn broadcast_request(b: &BroadcastStream, legacy_max_media_payload: u16) -> 
 /// for its receiver goes on its own)
 const ASSISTANT_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// The same for assistants on their own adapter (assist_child): their
-/// process takes the sources off, then ends and frees the adapter
-const ASSISTANT_CHILD_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+/// process takes the sources off, then ends (or is ended) and frees the
+/// adapter before Bluetooth may go back to it
+const ASSISTANT_CHILD_STOP_WAIT: std::time::Duration =
+    bluecaster_core::assist_child::EXIT_WAIT.saturating_add(std::time::Duration::from_secs(2));
 
 /// The assistants' jobs of stream.start_broadcast's receivers, for the
 /// layout `req` broadcasts; error stream.bad_receiver for a channel it has
@@ -4894,7 +4896,7 @@ impl CoreState {
         use bluecaster_core::auracast_assist::Assistants;
         let mut slot = self.assistants.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = slot.take() {
-            old.signal_stop();
+            old.replace();
         }
         if !jobs.is_empty() {
             tracing::info!("Auracast assistant: {} receiver(s)", jobs.len());
@@ -4964,7 +4966,7 @@ impl CoreState {
         // assistants take the source off them and let go of their links (a
         // new broadcast starts its own after this)
         if let Some(old) = self.assistants.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            old.signal_stop();
+            old.replace();
         }
         // The profile's playback EQ and LE Audio channels (none for a
         // stream without one)

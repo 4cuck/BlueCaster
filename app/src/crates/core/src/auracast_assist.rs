@@ -362,11 +362,6 @@ fn known(address: &str) -> bool {
     RECEIVERS.lock().unwrap_or_else(|e| e.into_inner()).1.iter().any(|r| r.address.eq_ignore_ascii_case(address.trim()))
 }
 
-/// Another start came after `run`
-pub fn superseded_run(run: u64) -> bool {
-    superseded(run)
-}
-
 /// The receivers of assistants that run in another process: a new start
 /// listed as waiting, as [`Assistants::start`] lists its own, with the
 /// asks for them carried by `ask`. Returns its run ([`show_receivers`]).
@@ -847,6 +842,16 @@ impl Assistants {
         }
     }
 
+    /// Assistants replaced by a new broadcast's: [`Assistants::signal_stop`],
+    /// and those in another process are waited for on a thread of their own
+    /// (ended past their limit), so that their adapter is freed for the next
+    pub fn replace(self) {
+        self.signal_stop();
+        if self.is_remote() {
+            let _ = std::thread::Builder::new().name("le-assist-replaced".into()).spawn(move || self.stop());
+        }
+    }
+
     /// [`Assistants::signal_stop`] and waits for them, at most `limit` (one
     /// still looking for its receiver or connecting ends with that, later)
     pub fn stop_within(self, limit: Duration) {
@@ -973,10 +978,12 @@ struct Link {
 }
 
 /// The receiver's own volume read through `vcs` (shown with its state)
-fn read_volume(host: &BtHost, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Option<VolumeState> {
-    let s = host.le_read(id, vcs.0).ok().and_then(|v| VolumeState::parse(&v))?;
+/// Err: the ATT error, [`bt_host::LE_NO_ANSWER`] for none, 0 for a value
+/// that is no Volume State
+fn read_volume(host: &BtHost, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Result<VolumeState, u8> {
+    let s = VolumeState::parse(&host.le_read(id, vcs.0)?).ok_or(0)?;
     update(i, |r| r.volume = Some(s.setting));
-    Some(s)
+    Ok(s)
 }
 
 /// Sets the receiver's own volume (and unmutes it above 0): Set Absolute
@@ -991,9 +998,16 @@ fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: 
         return true;
     };
     for _ in 0..2 {
-        let Some(s) = read_volume(host, i, link.id, vcs) else {
-            out(&format!("Assistant {who}: its volume not read; left alone from now"));
-            return false;
+        let s = match read_volume(host, i, link.id, vcs) {
+            Ok(s) => s,
+            Err(e) if hangs(host, link, e) => {
+                out(&format!("Assistant {who}: no answer to the volume read; left alone from now"));
+                return false;
+            }
+            Err(e) => {
+                out(&format!("Assistant {who}: volume not read (0x{e:02X})"));
+                return true;
+            }
         };
         if s.setting == setting && (!s.mute || setting == 0) {
             return true;
@@ -1003,7 +1017,7 @@ fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: 
                 Err(ATT_ERROR_INVALID_CHANGE_COUNTER) => continue,
                 Err(e) => {
                     out(&format!("Assistant {who}: volume not set (0x{e:02X})"));
-                    return e != bt_host::LE_NO_ANSWER;
+                    return !hangs(host, link, e);
                 }
                 Ok(()) => out(&format!("Assistant {who}: volume {} -> {setting} of 255", s.setting)),
             }
@@ -1030,8 +1044,17 @@ fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str
     }
     *answers = match wanted_volume(i) {
         Some(v) => write_volume(host, i, link, v, who, out),
-        None => link.vcs.is_none_or(|vcs| read_volume(host, i, link.id, vcs).is_some()),
+        None => link
+            .vcs
+            .is_none_or(|vcs| read_volume(host, i, link.id, vcs).map_or_else(|e| !hangs(host, link, e), |_| true)),
     };
+}
+
+/// A GATT request on `link` failed with `e` because the receiver hangs on
+/// it: no answer while its link stays up (a link that went down tells
+/// nothing of that)
+fn hangs(host: &BtHost, link: &Link, e: u8) -> bool {
+    e == bt_host::LE_NO_ANSWER && host.le_connected(link.id)
 }
 
 /// A Broadcast Receive State told; the state when it has a source

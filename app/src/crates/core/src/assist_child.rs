@@ -33,7 +33,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use bt_host::{BtHost, HostConfig, TransportConfig};
@@ -58,8 +58,10 @@ const FEED_LOST: Duration = Duration::from_secs(5);
 const REPORT_EVERY: Duration = Duration::from_millis(300);
 /// How long the jobs may take to come once the child is ready
 const START_WAIT: Duration = Duration::from_secs(30);
-/// After stop: the child takes the sources off the receivers and ends
-const EXIT_WAIT: Duration = Duration::from_secs(30);
+/// After stop: the child takes the sources off the receivers and ends,
+/// or is ended past this (the core's stop waits a little longer, so that
+/// the adapter is free when Bluetooth goes back to it)
+pub const EXIT_WAIT: Duration = Duration::from_secs(10);
 /// No console window for the child (the core has none)
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The error for an adapter that did not open
@@ -71,6 +73,21 @@ static OWN_ADAPTER: Mutex<Option<String>> = Mutex::new(None);
 /// The USB adapter the assistants' process has open or is about to
 pub fn own_adapter() -> Option<String> {
     OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The children started, ended or not (dropped once they are)
+static CHILDREN: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
+
+/// Another child than `me` has the adapter `id` open or is about to: a
+/// broadcast's before, still taking its sources off
+fn other_child_on(id: &str, me: &Arc<Inner>) -> bool {
+    let mut list = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|w| w.strong_count() > 0);
+    list.iter().filter_map(Weak::upgrade).any(|c| {
+        !Arc::ptr_eq(&c, me)
+            && !c.ended.load(Ordering::Acquire)
+            && c.adapter.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id))
+    })
 }
 
 /// The child's folder for its own data (GATT cache, classic keys)
@@ -217,12 +234,6 @@ impl Report {
             list.into_iter().map(|r| Receiver { phase: assist::Phase::Failed, detail: why.into(), ..r }).collect(),
         );
     }
-
-    fn superseded(self) -> bool {
-        match self {
-            Report::Whole(run) | Report::Apart(run) => assist::superseded_run(run),
-        }
-    }
 }
 
 fn line_of<T: Serialize>(msg: &T) -> Vec<u8> {
@@ -241,6 +252,8 @@ struct Inner {
     stopping: AtomicBool,
     /// The child ended
     ended: AtomicBool,
+    /// The USB adapter it opens (instance ID)
+    adapter: Option<String>,
 }
 
 impl Inner {
@@ -322,7 +335,7 @@ pub fn start(
     jobs: Vec<Job>,
     out: Out,
 ) -> Assistants {
-    let inner = new_inner();
+    let inner = new_inner(&spec);
     let run = assist::begin_elsewhere(&jobs, ask_of(&inner));
     spawn(spec, &inner, host, jobs, None, Report::Whole(run), out);
     Assistants::elsewhere(run, Box::new(ChildAssistants(inner)))
@@ -341,19 +354,25 @@ pub fn start_rear(
     run: u64,
     out: Out,
 ) -> Box<dyn assist::Remote> {
-    let inner = new_inner();
+    let inner = new_inner(&spec);
     assist::begin_apart(run, &jobs, ask_of(&inner));
     spawn(spec, &inner, host, jobs, Some((rear, start)), Report::Apart(run), out);
     Box::new(ChildAssistants(inner))
 }
 
-fn new_inner() -> Arc<Inner> {
-    Arc::new(Inner {
+fn new_inner(spec: &ChildSpec) -> Arc<Inner> {
+    let inner = Arc::new(Inner {
         process: Mutex::new(None),
         stdin: Mutex::new(None),
         stopping: AtomicBool::new(false),
         ended: AtomicBool::new(false),
-    })
+        adapter: match &spec.transport {
+            ChildTransport::Usb(id) => Some(id.clone()),
+            ChildTransport::Tcp(_) => None,
+        },
+    });
+    CHILDREN.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&inner));
+    inner
 }
 
 fn ask_of(inner: &Arc<Inner>) -> assist::AskElsewhere {
@@ -373,10 +392,7 @@ fn spawn(
     let starter = inner.clone();
     let rear_start = rear.as_ref().map(|r| r.1);
     let rear = rear.map(|r| r.0);
-    let usb = match &spec.transport {
-        ChildTransport::Usb(id) => Some(id.clone()),
-        ChildTransport::Tcp(_) => None,
-    };
+    let usb = inner.adapter.clone();
     *OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner()) = usb.clone();
     let spawned = std::thread::Builder::new().name("assist-child".into()).spawn(move || {
         if let Err(msg) = run_core_side(&spec, &starter, host, jobs, rear, rear_start, report, out.clone()) {
@@ -391,13 +407,23 @@ fn spawn(
             crate::surround_rear::rear_ended(start);
         }
         // Its process ended (or never started): the adapter is free, unless
-        // a newer broadcast's child took it
-        if let Some(p) = starter.process.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            let _ = p.wait();
+        // a newer broadcast's child took it. Polled, so that a stop that
+        // waits for it can still end it (Inner::wait)
+        loop {
+            let running = starter
+                .process
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_mut()
+                .is_some_and(|p| matches!(p.try_wait(), Ok(None)));
+            if !running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
         starter.ended.store(true, Ordering::Release);
         let mut own = OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner());
-        if *own == usb && !report.superseded() {
+        if own.is_some() && *own == usb && !usb.as_deref().is_some_and(|id| other_child_on(id, &starter)) {
             *own = None;
         }
     });
@@ -444,16 +470,19 @@ fn run_core_side(
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
     // The core's stack leaves this adapter for the broadcast's (it was the
-    // headphones'): the child opens it once it is closed
+    // headphones'), and a broadcast's child before takes its sources off:
+    // the child opens it once both closed it
     if let ChildTransport::Usb(id) = &spec.transport {
         let deadline = Instant::now() + READY_WAIT;
-        while hci_transport::usb::last_opened_instance().is_some_and(|o| o.eq_ignore_ascii_case(id)) || host().is_none()
+        while hci_transport::usb::last_opened_instance().is_some_and(|o| o.eq_ignore_ascii_case(id))
+            || host().is_none()
+            || other_child_on(id, inner)
         {
             if inner.stopping.load(Ordering::Acquire) {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                tracing::warn!("Auracast assistant: Bluetooth did not leave the assistant's adapter in time");
+                tracing::warn!("Auracast assistant: the assistant's adapter was not free in time");
                 return Err(Msg::new("error.sink_adapter_in_use"));
             }
             std::thread::sleep(Duration::from_millis(200));

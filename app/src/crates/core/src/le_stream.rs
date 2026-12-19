@@ -2327,7 +2327,8 @@ fn broadcast_once(
                             }
                             front
                         }
-                        None => next.clone(),
+                        // One adapter sends both: one audio stream
+                        None => crate::surround_rear::one_stream(&next),
                     };
                     match host.le_reconfigure_broadcast(own, &le_silence_set) {
                         Ok(s) => {
