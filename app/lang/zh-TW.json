@@ -569,6 +569,8 @@
   "ui.dev.hid_section": "藍牙鍵盤和滑鼠",
   "ui.dev.hid_toggle": "透過 BlueCaster 連線藍牙鍵盤和滑鼠",
   "ui.dev.hid_toggle_hint": "危險：關閉 BlueCaster 後，透過 BlueCaster 連線的鍵盤和滑鼠將停止運作。",
+  "ui.dev.hid_virtual_keyboard": "在 Windows 中將 Magic Keyboard 顯示為 USB 鍵盤",
+  "ui.dev.hid_virtual_keyboard_hint": "適用於需要真正 Apple 鍵盤的應用程式，例如地球鍵工具。需要 usbip-win2。",
   "ui.dev.hid_toggle_hint_service": "危險：BlueCaster 服務停止後，透過 BlueCaster 連線的鍵盤和滑鼠將停止運作。",
   "ui.dev.hid_enable_title": "要開啟危險功能嗎？",
   "ui.dev.hid_enable_lead": "您可能會無法操作電腦。藍牙鍵盤和滑鼠只有在 BlueCaster 執行時才能使用。",

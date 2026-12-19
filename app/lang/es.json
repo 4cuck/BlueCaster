@@ -569,6 +569,8 @@
   "ui.dev.hid_section": "Teclados y ratones Bluetooth",
   "ui.dev.hid_toggle": "Conectar teclados y ratones Bluetooth mediante BlueCaster",
   "ui.dev.hid_toggle_hint": "Peligroso: los teclados y ratones conectados a través de BlueCaster dejan de funcionar al cerrar BlueCaster.",
+  "ui.dev.hid_virtual_keyboard": "Mostrar un Magic Keyboard en Windows como teclado USB",
+  "ui.dev.hid_virtual_keyboard_hint": "Para aplicaciones que necesitan un teclado Apple real, como las de la tecla del globo. Requiere usbip-win2.",
   "ui.dev.hid_toggle_hint_service": "Peligroso: los teclados y ratones conectados a través de BlueCaster dejan de funcionar cuando se detiene el servicio de BlueCaster.",
   "ui.dev.hid_enable_title": "¿Activar una función peligrosa?",
   "ui.dev.hid_enable_lead": "Podría quedarse sin acceso a su PC. Los teclados y ratones Bluetooth solo funcionarán mientras BlueCaster esté en ejecución.",

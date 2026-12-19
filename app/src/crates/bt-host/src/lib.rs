@@ -2547,6 +2547,16 @@ impl BtHost {
         self.post(move |app, s| app.hid.disconnect(s, addr));
     }
 
+    /// Shows the connected classic keyboard `addr` to Windows as a virtual
+    /// USB keyboard (developer mode; None: none). Only for a model
+    /// [`hci_transport::usb_hid::serves`] names; see
+    /// `HidHost::virtual_keyboard`.
+    pub fn hid_virtual_keyboard(&self, addr: Option<[u8; 6]>) {
+        if self.hid_on {
+            self.post(move |app, _| app.hid.virtual_keyboard(addr));
+        }
+    }
+
     /// The user adds the keyboard or mouse `addr`: until
     /// [`BtHost::hid_pairing_end`], its pairing may show a number the user
     /// types on it ([`HidEvent::Passkey`]). Every other device pairs as

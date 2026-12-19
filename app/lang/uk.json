@@ -569,6 +569,8 @@
   "ui.dev.hid_section": "Bluetooth-клавіатури й миші",
   "ui.dev.hid_toggle": "Підключати Bluetooth-клавіатури й миші через BlueCaster",
   "ui.dev.hid_toggle_hint": "Небезпечно: клавіатури й миші, підключені через BlueCaster, перестають працювати, коли BlueCaster закривається.",
+  "ui.dev.hid_virtual_keyboard": "Показувати Magic Keyboard у Windows як USB-клавіатуру",
+  "ui.dev.hid_virtual_keyboard_hint": "Для застосунків, яким потрібна справжня клавіатура Apple, наприклад для клавіші глобуса. Потрібен usbip-win2.",
   "ui.dev.hid_toggle_hint_service": "Небезпечно: клавіатури й миші, підключені через BlueCaster, перестають працювати, коли служба BlueCaster зупиняється.",
   "ui.dev.hid_enable_title": "Увімкнути небезпечну функцію?",
   "ui.dev.hid_enable_lead": "Ви можете втратити доступ до ПК. Bluetooth-клавіатури й миші працюватимуть, лише поки запущено BlueCaster.",

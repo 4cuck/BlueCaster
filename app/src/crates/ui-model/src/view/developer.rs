@@ -288,12 +288,24 @@ pub fn pairing_keys_switch() -> FeatureSwitch {
     ))
 }
 
+/// Keyboards and mice, while they are on: a Magic Keyboard shows in
+/// Windows as a USB keyboard
+pub fn virtual_keyboard_switch() -> FeatureSwitch {
+    setting(switch(
+        "hid-virtual-keyboard",
+        "ui.dev.hid_virtual_keyboard",
+        Some("ui.dev.hid_virtual_keyboard_hint"),
+        |s| s.dev_features.virtual_keyboard,
+        |s, v| s.dev_features.virtual_keyboard = v,
+    ))
+}
+
 /// Every switch of Developer, wherever it is
 pub fn every_switch() -> Vec<FeatureSwitch> {
     let mut all: Vec<FeatureSwitch> = feature_groups().into_iter().flat_map(|g| g.items).map(setting).collect();
     all.extend(tool_switches());
     all.extend(adapter_switches());
-    all.extend([developer_codecs_switch(), services_switch(), pairing_keys_switch()]);
+    all.extend([developer_codecs_switch(), services_switch(), pairing_keys_switch(), virtual_keyboard_switch()]);
     all
 }
 

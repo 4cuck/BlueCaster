@@ -569,6 +569,8 @@
   "ui.dev.hid_section": "Bluetooth klavye ve fareler",
   "ui.dev.hid_toggle": "Bluetooth klavye ve fareleri BlueCaster üzerinden bağla",
   "ui.dev.hid_toggle_hint": "Tehlikeli: BlueCaster üzerinden bağlanan klavye ve fareler, BlueCaster kapandığında çalışmayı durdurur.",
+  "ui.dev.hid_virtual_keyboard": "Magic Keyboard'u Windows'ta USB klavye olarak göster",
+  "ui.dev.hid_virtual_keyboard_hint": "Küre tuşu araçları gibi gerçek bir Apple klavyesi gerektiren uygulamalar için. usbip-win2 gerekir.",
   "ui.dev.hid_toggle_hint_service": "Tehlikeli: BlueCaster üzerinden bağlanan klavye ve fareler, BlueCaster hizmeti durduğunda çalışmayı durdurur.",
   "ui.dev.hid_enable_title": "Tehlikeli bir özellik açılsın mı?",
   "ui.dev.hid_enable_lead": "Bilgisayarınızı kullanamaz hale gelebilirsiniz. Bluetooth klavye ve fareler yalnızca BlueCaster çalışırken çalışır.",

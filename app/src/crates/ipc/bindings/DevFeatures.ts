@@ -88,4 +88,10 @@ gaia: boolean,
  * Developer > Tools > Bit rate test: steps the stream through bit
  * rates and counts the drops of each (issue #897)
  */
-rate_test: boolean, };
+rate_test: boolean, 
+/**
+ * Keyboards and mice (developer mode): a Magic Keyboard connected
+ * through BlueCaster shows in Windows as a USB keyboard (usbip-win2),
+ * so Apple's own keyboard drivers work with it
+ */
+virtual_keyboard: boolean, };

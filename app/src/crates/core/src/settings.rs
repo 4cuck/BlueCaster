@@ -878,6 +878,12 @@ impl Settings {
         self.debug_mode && self.dev_features.measure
     }
 
+    /// A Magic Keyboard connected through BlueCaster shows in Windows as a
+    /// USB keyboard (developer mode, keyboards and mice on)
+    pub fn virtual_keyboard(&self) -> bool {
+        self.hid_host() && self.dev_features.virtual_keyboard
+    }
+
     /// Developer > Tools > GAIA is offered (developer mode and its feature
     /// are on)
     pub fn gaia(&self) -> bool {

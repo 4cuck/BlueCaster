@@ -1,23 +1,28 @@
-//! A virtual USB Magic Keyboard for Windows, fed by BlueCaster's HID host.
+//! A virtual USB Magic Keyboard for Windows, fed by BlueCaster's HID host
+//! (developer mode, its own switch).
 //!
 //! Orchard and its globe key driver bind only to a real Apple HID device
 //! (`USB\VID_05AC&PID_0322&MI_01` or the matching Bluetooth HID id).
 //! `SendInput` never creates that device. This module serves a composite
-//! USB keyboard over USB/IP (usbip-win2) with Apple's USB IDs and the
-//! keyboard's USB report descriptor, then forwards interrupt reports both
+//! USB keyboard over USB/IP (usbip-win2) with Apple's USB IDs and that
+//! keyboard's USB report descriptors, then forwards interrupt reports both
 //! ways.
+//!
+//! The descriptors and the report layout are those of one model, so the
+//! bridge serves only a keyboard whose Device ID record names that model
+//! ([`serves`]); every other keyboard and mouse stays on `SendInput`.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::shared::{attach_bus, usbip_exe};
+use crate::shared::{IMPORTERS, attach_bus, client_owner, may_import, usbip_exe};
 
 const BUSID: &str = "1-2";
 const VERSION: u16 = 0x0111;
@@ -32,6 +37,20 @@ const UNLINKED: i32 = -104;
 const QUEUE_MAX: usize = 64;
 const VID: u16 = 0x05AC;
 const PID: u16 = 0x0322;
+/// Apple's Bluetooth SIG company id (a Device ID record's source 1)
+const APPLE_BLUETOOTH: u16 = 0x004C;
+/// USB/IP connections served at once: usbip-win2 needs one; more come
+/// only from other programs
+const CONNECTIONS_MAX: usize = 2;
+
+/// Whether the bridge serves a keyboard with this Device ID record (source
+/// 1: Bluetooth SIG company id, 2: USB vendor id): only the model whose
+/// descriptors and report layout it has (Magic Keyboard with Touch ID and
+/// Numeric Keypad). Never decided by the device's name.
+pub fn serves(source: u16, vendor: u16, product: u16) -> bool {
+    let apple = matches!((source, vendor), (1, APPLE_BLUETOOTH) | (2, VID));
+    apple && product == PID
+}
 
 const STRINGS: [&str; 5] = ["", "Apple Inc.", "Magic Keyboard", "BlueCasterHID2", "Keyboard"];
 
@@ -63,7 +82,8 @@ const MI02_REPORT: &[u8] = &[
     0x85, 0x22, 0x95, 0x3E, 0x75, 0x08, 0x81, 0x02, 0xC0,
 ];
 
-/// Windows-facing virtual keyboard. Dropping it detaches the device.
+/// Windows-facing virtual keyboard. Dropping it ends the USB/IP connection,
+/// which Windows sees as the keyboard unplugged; dropping never blocks.
 pub struct UsbHidBridge {
     state: Arc<Mutex<BridgeState>>,
     stop: Arc<AtomicBool>,
@@ -75,7 +95,6 @@ pub struct UsbHidBridge {
 }
 
 struct BridgeState {
-    descriptor: Vec<u8>,
     last: HashMap<u8, Vec<u8>>,
     pending_in: [VecDeque<(u32, usize)>; 3],
     reports: VecDeque<Vec<u8>>,
@@ -105,13 +124,14 @@ struct Urb {
 }
 
 impl UsbHidBridge {
-    /// Starts the USB/IP server and asks usbip-win2 to attach the keyboard.
-    /// `None` when USBip is not installed: the HID host keeps using SendInput.
+    /// Starts the USB/IP server; [`Self::attach`] then has usbip-win2
+    /// attach the keyboard. `None` when usbip-win2 is not installed: the
+    /// HID host keeps using SendInput.
     pub fn start() -> Option<Self> {
         let exe = match usbip_exe() {
             Ok(exe) => exe,
             Err(e) => {
-                tracing::warn!("hid: {e}; Orchard needs USBip to see the keyboard");
+                tracing::warn!("hid: {e}; the virtual USB keyboard needs usbip-win2");
                 return None;
             }
         };
@@ -135,15 +155,8 @@ impl UsbHidBridge {
         Some(Self { state, stop, tx, threads, port, exe, attached: Arc::new(AtomicBool::new(false)) })
     }
 
-    /// The report descriptor Windows should parse (the Bluetooth keyboard's).
-    /// Windows reads it at enumeration, so the device is attached only after
-    /// the real descriptor is known.
-    pub fn set_descriptor(&mut self, descriptor: Vec<u8>) {
-        if descriptor.is_empty() {
-            return;
-        }
-        let _ = descriptor;
-        lock(&self.state).descriptor = MI01_REPORT.to_vec();
+    /// Has usbip-win2 attach the keyboard for Windows (once)
+    pub fn attach(&mut self) {
         if self.attached.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -190,26 +203,24 @@ impl UsbHidBridge {
 }
 
 impl Drop for UsbHidBridge {
+    /// Runs on the BTstack thread: the connection closes at once (Windows
+    /// unplugs the keyboard); the threads are joined in the background
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         let _ = self.tx.send(ToBridge::Stop);
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
         lock(&self.state).close();
-        if self.attached.load(Ordering::Acquire)
-            && let Ok(exe) = usbip_exe()
-        {
-            let _ = std::process::Command::new(exe).args(["detach", "-p", "01"]).status();
-        }
-        for t in self.threads.drain(..) {
-            let _ = t.join();
-        }
+        let threads = std::mem::take(&mut self.threads);
+        thread::spawn(move || {
+            for t in threads {
+                let _ = t.join();
+            }
+        });
     }
 }
 
 impl BridgeState {
     fn new() -> Self {
         Self {
-            descriptor: MI01_REPORT.to_vec(),
             last: HashMap::new(),
             pending_in: Default::default(),
             reports: VecDeque::new(),
@@ -238,14 +249,22 @@ fn lock(state: &Mutex<BridgeState>) -> std::sync::MutexGuard<'_, BridgeState> {
 
 fn serve(listener: TcpListener, tx: Sender<ToBridge>, stop: Arc<AtomicBool>) {
     let attached = Arc::new(AtomicBool::new(false));
+    let open = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let (tx, attached) = (tx.clone(), attached.clone());
+                if open.load(Ordering::Acquire) >= CONNECTIONS_MAX {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                }
+                open.fetch_add(1, Ordering::AcqRel);
+                let (tx, attached, open) = (tx.clone(), attached.clone(), open.clone());
                 thread::spawn(move || {
-                    if let Err(e) = connection(stream, &tx, &attached) {
+                    let owner = client_owner(&stream);
+                    if let Err(e) = connection(stream, &tx, &attached, owner) {
                         tracing::debug!("hid: USB/IP keyboard connection: {e}");
                     }
+                    open.fetch_sub(1, Ordering::AcqRel);
                 });
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(50)),
@@ -254,7 +273,9 @@ fn serve(listener: TcpListener, tx: Sender<ToBridge>, stop: Arc<AtomicBool>) {
     }
 }
 
-fn connection(mut s: TcpStream, tx: &Sender<ToBridge>, attached: &AtomicBool) -> io::Result<()> {
+/// One USB/IP connection; `owner` is the process at its client end (only
+/// usbip-win2's driver may import the keyboard: see [`may_import`])
+fn connection(mut s: TcpStream, tx: &Sender<ToBridge>, attached: &AtomicBool, owner: Option<u32>) -> io::Result<()> {
     s.set_nonblocking(false)?;
     s.set_nodelay(true)?;
     let mut h = [0u8; 8];
@@ -281,7 +302,17 @@ fn connection(mut s: TcpStream, tx: &Sender<ToBridge>, attached: &AtomicBool) ->
             let mut r = Vec::new();
             r.extend_from_slice(&VERSION.to_be_bytes());
             r.extend_from_slice(&3u16.to_be_bytes());
-            if &bus[..end] != BUSID.as_bytes() || attached.swap(true, Ordering::AcqRel) {
+            if &bus[..end] != BUSID.as_bytes() {
+                r.extend_from_slice(&1u32.to_be_bytes());
+                return s.write_all(&r);
+            }
+            // Another program would receive every keystroke
+            if !may_import(owner, IMPORTERS) {
+                tracing::warn!("hid: refused an import of the virtual USB keyboard by another program");
+                r.extend_from_slice(&1u32.to_be_bytes());
+                return s.write_all(&r);
+            }
+            if attached.swap(true, Ordering::AcqRel) {
                 r.extend_from_slice(&1u32.to_be_bytes());
                 return s.write_all(&r);
             }
@@ -369,7 +400,7 @@ fn control(s: &mut BridgeState, u: &Urb) -> io::Result<()> {
             let (kind, n) = ((value >> 8) as u8, (value & 0xFF) as usize);
             let d = match kind {
                 1 => Some(device_descriptor()),
-                2 => Some(config_descriptor(&s.descriptor)),
+                2 => Some(config_descriptor()),
                 3 => string_descriptor(n),
                 _ => None,
             };
@@ -389,7 +420,7 @@ fn control(s: &mut BridgeState, u: &Urb) -> io::Result<()> {
             let kind = (value >> 8) as u8;
             let iface = index as usize;
             let d = match kind {
-                0x21 => Some(hid_descriptor(report_len(iface, &s.descriptor))),
+                0x21 => Some(hid_descriptor(iface_report(iface).len() as u16)),
                 0x22 => Some(iface_report(iface).to_vec()),
                 _ => None,
             };
@@ -495,11 +526,7 @@ fn hid_descriptor(report_len: u16) -> Vec<u8> {
     d
 }
 
-fn report_len(iface: usize, _keyboard: &[u8]) -> u16 {
-    iface_report(iface).len() as u16
-}
-
-fn config_descriptor(_keyboard: &[u8]) -> Vec<u8> {
+fn config_descriptor() -> Vec<u8> {
     let mut body = Vec::new();
     for (iface, subclass, protocol, ep, report) in [
         (0u8, 0u8, 0u8, 0x81u8, MI00_REPORT.len() as u16),
@@ -592,9 +619,20 @@ fn read_urb(r: &mut impl Read) -> io::Result<Urb> {
 mod tests {
     use super::*;
 
+    /// Only the model whose descriptors the bridge has, by its Device ID
+    /// record (either vendor id source)
+    #[test]
+    fn serves_only_the_model_it_has_descriptors_of() {
+        assert!(serves(2, 0x05AC, 0x0322));
+        assert!(serves(1, 0x004C, 0x0322));
+        assert!(!serves(2, 0x05AC, 0x029C));
+        assert!(!serves(1, 0x05AC, 0x0322));
+        assert!(!serves(2, 0x046D, 0x0322));
+    }
+
     #[test]
     fn composite_keyboard_exposes_mi_01() {
-        let c = config_descriptor(MI01_REPORT);
+        let c = config_descriptor();
         assert_eq!(c[4], 3);
         assert!(c.windows(9).any(|w| w == [9, 4, 1, 0, 1, 3, 1, 1, 4]));
         let d = device_descriptor();

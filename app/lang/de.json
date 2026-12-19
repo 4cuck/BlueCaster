@@ -569,6 +569,8 @@
   "ui.dev.hid_section": "Bluetooth-Tastaturen und -Mäuse",
   "ui.dev.hid_toggle": "Bluetooth-Tastaturen und -Mäuse über BlueCaster verbinden",
   "ui.dev.hid_toggle_hint": "Gefährlich: Über BlueCaster verbundene Tastaturen und Mäuse funktionieren nicht mehr, wenn BlueCaster beendet wird.",
+  "ui.dev.hid_virtual_keyboard": "Magic Keyboard in Windows als USB-Tastatur anzeigen",
+  "ui.dev.hid_virtual_keyboard_hint": "Für Apps, die eine echte Apple-Tastatur brauchen, etwa Tools für die Globustaste. Erfordert usbip-win2.",
   "ui.dev.hid_toggle_hint_service": "Gefährlich: Über BlueCaster verbundene Tastaturen und Mäuse funktionieren nicht mehr, wenn der BlueCaster-Dienst beendet wird.",
   "ui.dev.hid_enable_title": "Gefährliche Funktion einschalten?",
   "ui.dev.hid_enable_lead": "Möglicherweise können Sie Ihren PC nicht mehr bedienen. Bluetooth-Tastaturen und -Mäuse funktionieren nur, solange BlueCaster ausgeführt wird.",

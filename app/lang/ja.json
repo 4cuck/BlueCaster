@@ -569,6 +569,8 @@
   "ui.dev.hid_section": "Bluetooth キーボードとマウス",
   "ui.dev.hid_toggle": "Bluetooth キーボードとマウスを BlueCaster で接続",
   "ui.dev.hid_toggle_hint": "危険：BlueCaster を閉じると、BlueCaster 経由で接続したキーボードとマウスは使えなくなります。",
+  "ui.dev.hid_virtual_keyboard": "Magic Keyboard を USB キーボードとして Windows に表示",
+  "ui.dev.hid_virtual_keyboard_hint": "地球儀キーのツールなど、本物の Apple キーボードが必要なアプリ向けです。usbip-win2 が必要です。",
   "ui.dev.hid_toggle_hint_service": "危険：BlueCaster サービスが停止すると、BlueCaster 経由で接続したキーボードとマウスは使えなくなります。",
   "ui.dev.hid_enable_title": "危険な機能をオンにしますか？",
   "ui.dev.hid_enable_lead": "PC を操作できなくなるおそれがあります。Bluetooth キーボードとマウスは、BlueCaster の実行中しか使えません。",

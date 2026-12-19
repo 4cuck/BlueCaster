@@ -437,6 +437,9 @@ impl Inner {
                 return;
             }
             bt_host::HidEvent::Ready(a, kind) => {
+                if kind.keyboard {
+                    self.hid_virtual_keyboard_check(a);
+                }
                 let mut changed = false;
                 for c in self.hid.checks.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().filter(|c| c.is(&a)) {
                     let first = !c.waiting();
@@ -487,6 +490,51 @@ impl Inner {
             tracing::info!("keyboards and mice: {} connected", c.len());
         }
         self.send_event(ServiceEvent::HidDevices);
+    }
+
+    /// Developer mode's virtual USB keyboard: the classic keyboard `addr`
+    /// shows in Windows as a USB keyboard when its Device ID record names
+    /// the one model the bridge serves (never decided by its name). Asked
+    /// in the background: the record is read over SDP.
+    fn hid_virtual_keyboard_check(&self, addr: [u8; 6]) {
+        if !self.settings.lock().unwrap_or_else(|e| e.into_inner()).virtual_keyboard() {
+            return;
+        }
+        if !addresses(&load(self.config_dir())).0.contains(&addr) {
+            return;
+        }
+        let Ok(Some(host)) = self.host.try_lock().map(|h| h.clone()) else { return };
+        let _ = std::thread::Builder::new().name("hid-usb-keyboard".into()).spawn(move || {
+            let id = host.device_services(addr).ok().and_then(|r| bt_host::device_id(&r));
+            if id.is_some_and(|i| hci_transport::usb_hid::serves(i.source, i.vendor, i.product)) {
+                tracing::info!("keyboards and mice: a Magic Keyboard shows in Windows as a USB keyboard");
+                host.hid_virtual_keyboard(Some(addr));
+            } else {
+                tracing::debug!(
+                    "keyboards and mice: a keyboard stays on SendInput (not a model the USB keyboard serves)"
+                );
+            }
+        });
+    }
+
+    /// Settings::virtual_keyboard turned on or off: off, Windows' USB
+    /// keyboard goes away (the keyboard returns to SendInput); on, the
+    /// keyboards connected now are checked
+    pub(crate) fn hid_virtual_keyboard_changed(&self, was_on: bool) {
+        let on = self.settings.lock().unwrap_or_else(|e| e.into_inner()).virtual_keyboard();
+        if on == was_on {
+            return;
+        }
+        if !on {
+            if let Ok(Some(host)) = self.host.try_lock().map(|h| h.clone()) {
+                host.hid_virtual_keyboard(None);
+            }
+            return;
+        }
+        let connected = self.hid.connected.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for a in connected {
+            self.hid_virtual_keyboard_check(a);
+        }
     }
 
     /// An LE device on the list with a private address told its identity

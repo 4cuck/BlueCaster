@@ -569,6 +569,8 @@
   "ui.dev.hid_section": "Claviers et souris Bluetooth",
   "ui.dev.hid_toggle": "Connecter les claviers et souris Bluetooth via BlueCaster",
   "ui.dev.hid_toggle_hint": "Dangereux : les claviers et souris connectés via BlueCaster cessent de fonctionner quand BlueCaster se ferme.",
+  "ui.dev.hid_virtual_keyboard": "Afficher un Magic Keyboard dans Windows comme clavier USB",
+  "ui.dev.hid_virtual_keyboard_hint": "Pour les applications qui exigent un vrai clavier Apple, comme celles de la touche globe. Nécessite usbip-win2.",
   "ui.dev.hid_toggle_hint_service": "Dangereux : les claviers et souris connectés via BlueCaster cessent de fonctionner quand le service BlueCaster s'arrête.",
   "ui.dev.hid_enable_title": "Activer une fonctionnalité dangereuse ?",
   "ui.dev.hid_enable_lead": "Vous pouvez perdre tout accès à votre PC. Les claviers et souris Bluetooth ne fonctionneront que pendant l'exécution de BlueCaster.",

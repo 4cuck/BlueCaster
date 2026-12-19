@@ -211,6 +211,21 @@ impl Render for HidSection {
                 cx,
             ))
             .child(self.service_row.clone())
+            .when(on, |d| {
+                let f = ui_model::view::developer::virtual_keyboard_switch();
+                d.child(ui::toggle(
+                    f.id,
+                    t(f.label),
+                    f.hint.map(|h| t(h).into()),
+                    (f.get)(&snap.settings),
+                    false,
+                    move |v, _, cx| {
+                        let v = *v;
+                        app::save_settings(move |s| (f.set)(s, v), cx);
+                    },
+                    cx,
+                ))
+            })
             .when_some(self.devices.clone(), |d, devices| d.child(devices))
             .into_any_element()
     }

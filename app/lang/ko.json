@@ -569,6 +569,8 @@
   "ui.dev.hid_section": "Bluetooth 키보드 및 마우스",
   "ui.dev.hid_toggle": "BlueCaster로 Bluetooth 키보드와 마우스 연결",
   "ui.dev.hid_toggle_hint": "위험: BlueCaster를 닫으면 BlueCaster를 통해 연결한 키보드와 마우스가 작동하지 않습니다.",
+  "ui.dev.hid_virtual_keyboard": "Magic Keyboard를 Windows에 USB 키보드로 표시",
+  "ui.dev.hid_virtual_keyboard_hint": "지구본 키 도구처럼 실제 Apple 키보드가 필요한 앱용입니다. usbip-win2가 필요합니다.",
   "ui.dev.hid_toggle_hint_service": "위험: BlueCaster 서비스가 중지되면 BlueCaster를 통해 연결한 키보드와 마우스가 작동하지 않습니다.",
   "ui.dev.hid_enable_title": "위험한 기능을 켜시겠습니까?",
   "ui.dev.hid_enable_lead": "PC를 사용할 수 없게 될 수 있습니다. Bluetooth 키보드와 마우스는 BlueCaster가 실행 중일 때만 작동합니다.",

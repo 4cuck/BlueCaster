@@ -24,8 +24,8 @@ use btstack_sys::{ControlRequest, HciBackend, Upstream, UpstreamTap, UsbDescript
 
 use crate::usb::{UsbSelector, UsbTransport};
 use broker::{Broker, Io};
+pub(crate) use usbip::{IMPORTERS, attach_bus, client_owner, may_import, usbip_exe};
 use usbip::{Radio, ToRadio};
-pub(crate) use usbip::{attach_bus, usbip_exe};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;

@@ -569,6 +569,8 @@
   "ui.dev.hid_section": "Bluetooth keyboards and mice",
   "ui.dev.hid_toggle": "Connect Bluetooth keyboards and mice through BlueCaster",
   "ui.dev.hid_toggle_hint": "Dangerous: keyboards and mice connected through BlueCaster stop working when BlueCaster closes.",
+  "ui.dev.hid_virtual_keyboard": "Show a Magic Keyboard in Windows as a USB keyboard",
+  "ui.dev.hid_virtual_keyboard_hint": "For apps that need a real Apple keyboard, such as globe key tools. Requires usbip-win2.",
   "ui.dev.hid_toggle_hint_service": "Dangerous: keyboards and mice connected through BlueCaster stop working when the BlueCaster service stops.",
   "ui.dev.hid_enable_title": "Turn on a dangerous feature?",
   "ui.dev.hid_enable_lead": "You can be locked out of your PC. Bluetooth keyboards and mice will work only while BlueCaster is running.",
