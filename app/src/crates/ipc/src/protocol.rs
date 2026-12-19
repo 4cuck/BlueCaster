@@ -1352,6 +1352,12 @@ pub struct AuracastMix {
     /// 2.1 broadcast: the subwoofer's low pass apart from the fronts' (Hz,
     /// 40 to 500; 0 or missing: at `crossover_hz`)
     pub sub_crossover_hz: f32,
+    /// The subwoofer's limiter: its ceiling (dBFS, below 0); 0 or missing:
+    /// off
+    pub sub_limit_db: f32,
+    /// 5.1: the rear's high pass (Hz, 40 to 500); 0 or missing: the
+    /// fronts' (`crossover_hz`); below 0: the full range
+    pub rear_crossover_hz: f32,
     /// 2.1 broadcast: the fronts play the full range (no high pass)
     pub mains_full_range: bool,
     /// Auto without a subwoofer: per output, the LFE goes to it (missing:
@@ -1395,8 +1401,11 @@ pub enum AuracastSub {
     Stereo,
     /// 2.1: a mono subwoofer on the fourth output (the third unused)
     Mono,
-    /// 3.1: the centre on the third output, a mono subwoofer on the fourth
+    /// 3.1: the centre on the fifth output, a mono subwoofer on the sixth
     Center,
+    /// 5.1: the fronts, the rear, the centre on the fifth output, a mono
+    /// subwoofer on the sixth
+    Surround,
 }
 
 /// A named mixer setting
@@ -2460,6 +2469,11 @@ pub struct Settings {
     /// one everything else uses
     #[serde(default)]
     pub auracast_adapter_id: String,
+    /// The adapter a broadcast's assistants reach its receivers through
+    /// (developer mode), an AdapterInfo::instance_id: a process of its own
+    /// beside the broadcast; empty: the broadcast's own adapter
+    #[serde(default)]
+    pub auracast_assist_adapter_id: String,
     /// auto, off, or Wi-Fi channels such as "6,11"
     pub afh: String,
     pub remote_sink: String,

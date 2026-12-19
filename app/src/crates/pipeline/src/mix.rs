@@ -1,5 +1,6 @@
 //! The broadcast mixer (Auracast, developer mode), after MatrixMixer: the
-//! output lanes (front left / right, rear left / right) are a matrix of the
+//! output lanes (front left / right, rear left / right, centre, subwoofer)
+//! are a matrix of the
 //! input speakers, S' = M S, a column per input speaker and a row per
 //! output. "Auto" computes the matrix from the input's speakers and a few
 //! levels (centre, LFE, surround; optionally normalized so no row sums
@@ -16,9 +17,10 @@
 //! them and high passes the fronts at [`MixSettings::crossover_hz`], each
 //! side on its own (the subwoofer gets the low end of the left and of the
 //! right, and may mix them itself). With a mono subwoofer
-//! ([`Outputs::SubMono`], [`Outputs::Center`]) the fourth output is the low
-//! end of left and right together; 3.1 ([`Outputs::Center`]) has the
-//! centre on the third output, high passed as the fronts.
+//! ([`Outputs::SubMono`], [`Outputs::Center`], [`Outputs::Surround`]) the
+//! sixth output is the low end of all the speakers together; 3.1
+//! ([`Outputs::Center`]) and 5.1 ([`Outputs::Surround`]) have the centre on
+//! the fifth output, high passed as the fronts.
 //!
 //! The control side sets [`MixSettings`] on a [`MixHandle`]; the encode
 //! thread's [`Mixer`] takes them from its next block, without stopping the
@@ -34,7 +36,7 @@ use crate::eq::{EqHandle, EqProcessor, EqSettings};
 use le_audio::plan::ChannelSource;
 
 use crate::le::speaker::*;
-use crate::le::{LANES, MAX_INPUT, MINUS_3DB, speakers};
+use crate::le::{CENTER_LANE, LANES, MAX_INPUT, MINUS_3DB, SUB_LANE, speakers};
 
 /// The input columns: a speaker each
 pub const INPUTS: usize = 8;
@@ -44,7 +46,7 @@ pub const INPUT_SPEAKERS: [u32; INPUTS] =
 /// Column names, as the UI shows them
 pub const INPUT_NAMES: [&str; INPUTS] = ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"];
 /// Row names (the lanes)
-pub const OUTPUT_NAMES: [&str; LANES] = ["FL", "FR", "RL", "RR"];
+pub const OUTPUT_NAMES: [&str; LANES] = ["FL", "FR", "RL", "RR", "C", "SUB"];
 /// Longest delay of an output
 pub const MAX_DELAY_MS: f32 = 500.0;
 /// Highest gain of a cell, either sign (+12 dB)
@@ -58,7 +60,7 @@ pub const CENTER_DEFAULT_DB: f32 = -3.0;
 /// The LFE into both fronts (dB) unless set
 pub const LFE_DEFAULT_DB: f32 = -6.0;
 /// The outputs auto sends the LFE to unless set: the fronts
-pub const FULL_RANGE_DEFAULT: [bool; LANES] = [true, true, false, false];
+pub const FULL_RANGE_DEFAULT: [bool; LANES] = [true, true, false, false, false, false];
 /// The rear's and the centre's equalizers are the front's unless set apart
 pub const EQ_AS_FRONT_DEFAULT: [bool; 4] = [false, true, true, false];
 /// Stereo width: at most twice the difference between the sides
@@ -68,7 +70,7 @@ pub const WIDTH_SPLIT_MIN_HZ: f32 = 100.0;
 pub const WIDTH_SPLIT_MAX_HZ: f32 = 2000.0;
 pub const WIDTH_SPLIT_DEFAULT_HZ: f32 = 300.0;
 
-/// What the four outputs (lanes) of a broadcast feed
+/// What the six outputs (lanes) of a broadcast feed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outputs {
     /// Only the fronts are sent: the rest folded into them
@@ -78,12 +80,15 @@ pub enum Outputs {
     /// 2.1: the fronts, and the subwoofer's left and right on the third
     /// and fourth outputs
     Sub,
-    /// 2.1, a mono subwoofer: the fronts, the subwoofer on the fourth
-    /// output (the third unused)
+    /// 2.1, a mono subwoofer: the fronts, the subwoofer on the sixth
+    /// output
     SubMono,
-    /// 3.1: the fronts, the centre on the third output, a mono subwoofer
-    /// on the fourth
+    /// 3.1: the fronts, the centre on the fifth output, a mono subwoofer
+    /// on the sixth
     Center,
+    /// 5.1: the fronts, the rear, the centre on the fifth output, a mono
+    /// subwoofer on the sixth
+    Surround,
 }
 
 /// The equalizers of a broadcast's outputs: the fronts', the rear's, the
@@ -118,18 +123,24 @@ enum Band {
 impl Outputs {
     /// A subwoofer layout (the crossover runs)
     pub fn has_sub(self) -> bool {
-        matches!(self, Outputs::Sub | Outputs::SubMono | Outputs::Center)
+        matches!(self, Outputs::Sub | Outputs::SubMono | Outputs::Center | Outputs::Surround)
+    }
+
+    /// The rear outputs (RL RR) are rear speakers
+    pub fn has_rear(self) -> bool {
+        matches!(self, Outputs::Rear | Outputs::Surround)
     }
 
     /// Each lane's equalizer (None: the lane is unused)
     pub fn eq_groups(self) -> [Option<EqGroup>; LANES] {
         use EqGroup::*;
         match self {
-            Outputs::Front => [Some(Front), Some(Front), None, None],
-            Outputs::Rear => [Some(Front), Some(Front), Some(Rear), Some(Rear)],
-            Outputs::Sub => [Some(Front), Some(Front), Some(Sub), Some(Sub)],
-            Outputs::SubMono => [Some(Front), Some(Front), None, Some(Sub)],
-            Outputs::Center => [Some(Front), Some(Front), Some(Center), Some(Sub)],
+            Outputs::Front => [Some(Front), Some(Front), None, None, None, None],
+            Outputs::Rear => [Some(Front), Some(Front), Some(Rear), Some(Rear), None, None],
+            Outputs::Sub => [Some(Front), Some(Front), Some(Sub), Some(Sub), None, None],
+            Outputs::SubMono => [Some(Front), Some(Front), None, None, None, Some(Sub)],
+            Outputs::Center => [Some(Front), Some(Front), None, None, Some(Center), Some(Sub)],
+            Outputs::Surround => [Some(Front), Some(Front), Some(Rear), Some(Rear), Some(Center), Some(Sub)],
         }
     }
 
@@ -137,9 +148,10 @@ impl Outputs {
         use Band::*;
         match self {
             Outputs::Front | Outputs::Rear => [Full; LANES],
-            Outputs::Sub => [Main, Main, Low, Low],
-            Outputs::SubMono => [Main, Main, Full, Low],
-            Outputs::Center => [Main, Main, Main, Low],
+            Outputs::Sub => [Main, Main, Low, Low, Full, Full],
+            Outputs::SubMono => [Main, Main, Full, Full, Full, Low],
+            Outputs::Center => [Main, Main, Full, Full, Main, Low],
+            Outputs::Surround => [Main, Main, Main, Main, Main, Low],
         }
     }
 }
@@ -150,13 +162,19 @@ pub fn outputs_for(sources: impl Iterator<Item = ChannelSource>, speakers: bool)
     if !speakers {
         return Outputs::Front;
     }
-    let (mut center, mut mono_sub, mut sub) = (false, false, false);
+    let (mut center, mut mono_sub, mut sub, mut rear) = (false, false, false, false);
     for s in sources {
         center |= s == ChannelSource::Center;
         mono_sub |= s == ChannelSource::SubMono;
         sub |= s.is_sub();
+        rear |= s.is_rear();
     }
     match (center, mono_sub, sub) {
+        (true, _, _) if rear => Outputs::Surround,
+        // A half of 5.1 on two adapters: its front (no subwoofer), or its
+        // rear and subwoofer
+        (true, false, _) => Outputs::Surround,
+        (false, true, _) if rear => Outputs::Surround,
         (true, _, _) => Outputs::Center,
         (_, true, _) => Outputs::SubMono,
         (_, _, true) => Outputs::Sub,
@@ -194,6 +212,13 @@ pub struct MixSettings {
     /// 2.1: the subwoofer's low pass apart from the fronts' high pass (Hz);
     /// None: at `crossover_hz` (the two sum flat only there)
     pub sub_crossover_hz: Option<f32>,
+    /// The subwoofer's limiter: its ceiling (dBFS, [`SUB_LIMIT_MIN_DB`]
+    /// to below 0), after its crossover and EQ (before the broadcast's
+    /// volume), for a small speaker that rattles on peaks; None: off
+    pub sub_limit_db: Option<f32>,
+    /// 5.1: the rear's high pass apart from the fronts' (Hz; 0: the full
+    /// range); None: the fronts'
+    pub rear_crossover_hz: Option<f32>,
     /// 2.1: the fronts play the full range (no high pass), for speakers
     /// with a low end of their own
     pub mains_full_range: bool,
@@ -234,6 +259,8 @@ impl Default for MixSettings {
             invert: [false; LANES],
             crossover_hz: CROSSOVER_DEFAULT_HZ,
             sub_crossover_hz: None,
+            sub_limit_db: None,
+            rear_crossover_hz: None,
             mains_full_range: false,
             full_range: FULL_RANGE_DEFAULT,
             width: [1.0; 2],
@@ -271,6 +298,10 @@ impl MixSettings {
         self.crossover_hz = fin(self.crossover_hz, CROSSOVER_MIN_HZ, CROSSOVER_MAX_HZ, CROSSOVER_DEFAULT_HZ);
         self.sub_crossover_hz =
             self.sub_crossover_hz.map(|f| fin(f, CROSSOVER_MIN_HZ, CROSSOVER_MAX_HZ, self.crossover_hz));
+        self.rear_crossover_hz = self.rear_crossover_hz.map(|f| {
+            if f.is_finite() && f <= 0.0 { 0.0 } else { fin(f, CROSSOVER_MIN_HZ, CROSSOVER_MAX_HZ, self.crossover_hz) }
+        });
+        self.sub_limit_db = self.sub_limit_db.filter(|d| d.is_finite() && *d < 0.0).map(|d| d.max(SUB_LIMIT_MIN_DB));
         for w in self.width.iter_mut().chain(self.width_rear.iter_mut().flatten()) {
             *w = fin(*w, 0.0, WIDTH_MAX, 1.0);
         }
@@ -342,6 +373,47 @@ fn heard(solo: &[bool], mute: &[bool], i: usize) -> bool {
 /// mute) at 0
 pub fn heard_matrix(m: &Matrix, s: &MixSettings) -> Matrix {
     std::array::from_fn(|l| std::array::from_fn(|c| if s.output_heard(l) && s.input_heard(c) { m[l][c] } else { 0.0 }))
+}
+
+/// The lowest ceiling of the subwoofer's limiter (dBFS)
+pub const SUB_LIMIT_MIN_DB: f32 = -30.0;
+/// The limiter's attack and release
+const LIMIT_ATTACK_S: f32 = 0.002;
+const LIMIT_RELEASE_S: f32 = 0.25;
+
+/// A peak limiter over the subwoofer's outputs (one gain for all, so a
+/// stereo subwoofer keeps its balance): the peaks followed fast and let go
+/// slowly, the gain brought down so that they stay at the ceiling; what
+/// the attack lets through is clipped there
+#[derive(Clone, Copy, Debug, Default)]
+struct Limiter {
+    /// Linear; 0: off
+    ceiling: f32,
+    env: f32,
+    attack: f32,
+    release: f32,
+}
+
+impl Limiter {
+    fn set(&mut self, db: Option<f32>, rate: f32) {
+        self.ceiling = db.map_or(0.0, db_to_lin);
+        let coef = |s: f32| 1.0 - (-1.0 / (s * rate)).exp();
+        (self.attack, self.release) = (coef(LIMIT_ATTACK_S), coef(LIMIT_RELEASE_S));
+        if self.ceiling == 0.0 {
+            self.env = 0.0;
+        }
+    }
+
+    /// The gain for a frame whose loudest sample is `peak`
+    #[inline]
+    fn gain(&mut self, peak: f32) -> f32 {
+        if self.ceiling == 0.0 {
+            return 1.0;
+        }
+        let k = if peak > self.env { self.attack } else { self.release };
+        self.env += k * (peak - self.env);
+        if self.env > self.ceiling { self.ceiling / self.env } else { 1.0 }
+    }
 }
 
 fn db_to_lin(db: f32) -> f32 {
@@ -441,9 +513,8 @@ pub fn auto_matrix(present: &[bool; INPUTS], mono: bool, outputs: Outputs, s: &M
         // loud as on each)
         Outputs::SubMono => {
             let mut m = auto_matrix(present, mono, Outputs::Front, s);
-            m[2] = [0.0; INPUTS];
-            m[3] = half(&m[0], &m[1]);
-            lfe_to_sub(&mut m, &[3]);
+            m[SUB_LANE] = half(&m[0], &m[1]);
+            lfe_to_sub(&mut m, &[SUB_LANE]);
             return m;
         }
         // The centre speaker on its own output (not in the fronts), as
@@ -451,18 +522,24 @@ pub fn auto_matrix(present: &[bool; INPUTS], mono: bool, outputs: Outputs, s: &M
         // louder or quieter with that level; a source without one: half
         // of each front. The subwoofer gets everything the fronts and the
         // centre get.
-        Outputs::Center => {
+        // 5.1 as 3.1, with the rear on its own outputs (out of the fronts)
+        // and the subwoofer still getting everything
+        Outputs::Center | Outputs::Surround => {
             let mut m = auto_matrix(present, mono, Outputs::Front, s);
             let sub = half(&m[0], &m[1]);
+            if outputs == Outputs::Surround {
+                let rear = auto_matrix(present, mono, Outputs::Rear, s);
+                (m[0], m[1], m[2], m[3]) = (rear[0], rear[1], rear[2], rear[3]);
+            }
             if !mono && present[2] {
                 (m[0][2], m[1][2]) = (0.0, 0.0);
-                m[2] = [0.0; INPUTS];
-                m[2][2] = db_to_lin(s.center_db - CENTER_DEFAULT_DB).min(MAX_GAIN);
+                m[CENTER_LANE] = [0.0; INPUTS];
+                m[CENTER_LANE][2] = db_to_lin(s.center_db - CENTER_DEFAULT_DB).min(MAX_GAIN);
             } else {
-                m[2] = half(&m[0], &m[1]);
+                m[CENTER_LANE] = half(&m[0], &m[1]);
             }
-            m[3] = sub;
-            lfe_to_sub(&mut m, &[3]);
+            m[SUB_LANE] = sub;
+            lfe_to_sub(&mut m, &[SUB_LANE]);
             return m;
         }
         Outputs::Front | Outputs::Rear => {}
@@ -501,7 +578,7 @@ pub fn auto_matrix(present: &[bool; INPUTS], mono: bool, outputs: Outputs, s: &M
     // The LFE to the outputs marked full range (the rear ones only when
     // sent)
     for (l, row) in m.iter_mut().enumerate() {
-        row[3] = if s.full_range[l] && (l < 2 || rear_out) { lfe } else { 0.0 };
+        row[3] = if s.full_range[l] && (l < 2 || (rear_out && l < 4)) { lfe } else { 0.0 };
     }
     for row in &mut m {
         for (g, p) in row.iter_mut().zip(present) {
@@ -540,6 +617,9 @@ pub fn effective_matrix(channels: usize, mask: u32, outputs: Outputs, s: &MixSet
 struct Shared {
     version: AtomicU64,
     settings: Mutex<MixSettings>,
+    /// Feeds a broadcast of 5.1 on two adapters: 5.1's outputs, whatever
+    /// few of them it sends
+    half: std::sync::atomic::AtomicBool,
     /// For the log: "Auracast mixer", "TWS mixer"
     name: &'static str,
 }
@@ -564,7 +644,12 @@ impl std::fmt::Debug for MixHandle {
 impl MixHandle {
     /// Default settings, logged as `name`
     pub fn named(name: &'static str) -> MixHandle {
-        MixHandle(Arc::new(Shared { version: AtomicU64::new(0), settings: Mutex::new(MixSettings::default()), name }))
+        MixHandle(Arc::new(Shared {
+            version: AtomicU64::new(0),
+            settings: Mutex::new(MixSettings::default()),
+            half: std::sync::atomic::AtomicBool::new(false),
+            name,
+        }))
     }
 
     /// The name it is logged with
@@ -585,6 +670,18 @@ impl MixHandle {
 
     pub fn get(&self) -> MixSettings {
         *self.0.settings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the broadcast it feeds is a half of 5.1 on two adapters
+    /// (before the encode thread starts)
+    pub fn set_half(&self, half: bool) {
+        self.0.half.store(half, Ordering::Release);
+    }
+
+    /// The outputs of a mixer for `sources`: 5.1's for a half of 5.1, else
+    /// [`outputs_for`]
+    pub fn outputs(&self, sources: impl Iterator<Item = ChannelSource>, speakers: bool) -> Outputs {
+        if speakers && self.0.half.load(Ordering::Acquire) { Outputs::Surround } else { outputs_for(sources, speakers) }
     }
 
     fn version(&self) -> u64 {
@@ -624,6 +721,9 @@ pub struct Mixer {
     crossover: [Option<[Biquad; 2]>; LANES],
     /// Stereo width (see [`Width`])
     width: Width,
+    /// The subwoofer's limiter, and the lanes it acts on
+    limiter: Limiter,
+    limited: [bool; LANES],
     /// Per lane: its group, the equalizer the settings go to and its
     /// processor (one channel)
     eq: [Option<(EqGroup, EqHandle, EqProcessor)>; LANES],
@@ -673,7 +773,7 @@ impl Width {
         }
         let coef = |hz: f32| 1.0 - (-2.0 * std::f32::consts::PI * hz / rate).exp();
         self.a = [coef(s.width_split_hz), coef(s.rear_split_hz())];
-        self.pairs = if outputs == Outputs::Rear { 2 } else { 1 };
+        self.pairs = if outputs.has_rear() { 2 } else { 1 };
     }
 
     #[inline]
@@ -796,6 +896,8 @@ impl Mixer {
             cap,
             crossover: [None; LANES],
             width: Width { w: [[1.0; 2]; 2], gain: [1.0; 2], a: [0.0; 2], low: [0.0; 2], pairs: 1 },
+            limiter: Limiter::default(),
+            limited: if outputs.has_sub() { outputs.bands().map(|b| b == Band::Low) } else { [false; LANES] },
             eq: std::array::from_fn(|l| {
                 outputs.eq_groups()[l].map(|g| {
                     let h = EqHandle::default();
@@ -829,6 +931,7 @@ impl Mixer {
             self.sign[l] = if s.invert[l] { -1.0 } else { 1.0 };
         }
         self.set_crossover(&s);
+        self.limiter.set(s.sub_limit_db.filter(|_| self.outputs.has_sub()), self.rate);
         self.width.set(&s, self.rate, self.outputs);
         for (g, h, _) in self.eq.iter().flatten() {
             h.set(s.eq_of(*g));
@@ -864,6 +967,9 @@ impl Mixer {
                 format!(", crossover: the fronts from {} Hz, the subwoofer to {} Hz", s.crossover_hz, s.sub_cut_hz())
             } else {
                 format!(", crossover {} Hz", s.crossover_hz)
+            } + &match s.sub_limit_db.filter(|_| self.outputs.has_sub()) {
+                Some(db) => format!(", the subwoofer limited to {db} dBFS"),
+                None => String::new(),
             },
             if s.width_set() {
                 format!(
@@ -891,9 +997,17 @@ impl Mixer {
         let q = std::f64::consts::FRAC_1_SQRT_2;
         let low = Coeffs::low_pass(rate, f64::from(s.sub_cut_hz()), q);
         let high = Coeffs::high_pass(rate, f64::from(s.crossover_hz), q);
-        for (x, band) in self.crossover.iter_mut().zip(self.outputs.bands()) {
+        // 5.1's rear: its own high pass (or none) when set
+        let rear = match s.rear_crossover_hz {
+            Some(hz) if hz > 0.0 => Some(Some(Coeffs::high_pass(rate, f64::from(hz), q))),
+            Some(_) => Some(None),
+            None => None,
+        };
+        let surround = self.outputs == Outputs::Surround;
+        for (l, (x, band)) in self.crossover.iter_mut().zip(self.outputs.bands()).enumerate() {
             let c = match band {
                 Band::Full => None,
+                Band::Main if surround && (2..4).contains(&l) && rear.is_some() => rear.flatten(),
                 Band::Main if s.mains_full_range => None,
                 Band::Main => Some(high),
                 Band::Low => Some(low),
@@ -941,6 +1055,19 @@ impl Mixer {
             *x = out * self.sign[l];
         }
         self.pos = (pos + 1) % cap;
+    }
+
+    /// The subwoofer's limiter over a block of outputs, after the
+    /// broadcast's volume (the level its speaker gets)
+    pub fn limit(&mut self, s: &mut [f32; LANES]) {
+        if self.limiter.ceiling > 0.0 {
+            let peak = s.iter().zip(&self.limited).filter(|(_, on)| **on).fold(0.0f32, |p, (x, _)| p.max(x.abs()));
+            let g = self.limiter.gain(peak);
+            let c = self.limiter.ceiling;
+            for (x, _) in s.iter_mut().zip(&self.limited).filter(|(_, on)| **on) {
+                *x = (*x * g).clamp(-c, c);
+            }
+        }
     }
 
     /// What the outputs feed (two: a pair of headphones or earbuds)
@@ -1074,8 +1201,8 @@ mod tests {
         assert!(!Mixer::new(h.clone(), 6, 0x3f, Outputs::Front, 48_000).transparent());
         let changes = [
             MixSettings { width: [0.5, 1.0], ..MixSettings::default() },
-            MixSettings { invert: [false, true, false, false], ..MixSettings::default() },
-            MixSettings { delay_ms: [0.0, 1.0, 0.0, 0.0], ..MixSettings::default() },
+            MixSettings { invert: [false, true, false, false, false, false], ..MixSettings::default() },
+            MixSettings { delay_ms: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0], ..MixSettings::default() },
             MixSettings { mute_in: [false, true, false, false, false, false, false, false], ..MixSettings::default() },
         ];
         for s in changes {
@@ -1084,7 +1211,7 @@ mod tests {
             assert!(!m.transparent(), "{s:?}");
         }
         // Delayed audio from before the mixer was left out is not heard
-        h.set(MixSettings { delay_ms: [10.0, 0.0, 0.0, 0.0], ..MixSettings::default() });
+        h.set(MixSettings { delay_ms: [10.0, 0.0, 0.0, 0.0, 0.0, 0.0], ..MixSettings::default() });
         m.refresh();
         assert!(!m.transparent());
         for _ in 0..4800 {
@@ -1094,7 +1221,7 @@ mod tests {
         h.set(MixSettings::default());
         m.refresh();
         assert!(m.transparent());
-        h.set(MixSettings { delay_ms: [10.0, 0.0, 0.0, 0.0], ..MixSettings::default() });
+        h.set(MixSettings { delay_ms: [10.0, 0.0, 0.0, 0.0, 0.0, 0.0], ..MixSettings::default() });
         m.refresh();
         assert!(!m.transparent());
         let mut s = m.apply(&[0.0, 0.0]);
@@ -1146,20 +1273,20 @@ mod tests {
         let h = MixHandle::default();
         let mut p = StereoPost::new(h.clone(), 48_000, true);
         assert!(!p.eq_active());
-        let mut s = [0.5, 0.1, 0.0, 0.0];
+        let mut s = [0.5, 0.1, 0.0, 0.0, 0.0, 0.0];
         p.post(&mut s);
-        assert_eq!(s, [0.5, 0.1, 0.0, 0.0]);
+        assert_eq!(s, [0.5, 0.1, 0.0, 0.0, 0.0, 0.0]);
         h.set(MixSettings { width: [0.0, 0.0], ..MixSettings::default() });
         p.refresh();
         for _ in 0..4800 {
-            let mut s = [0.5, 0.1, 0.0, 0.0];
+            let mut s = [0.5, 0.1, 0.0, 0.0, 0.0, 0.0];
             p.post(&mut s);
             assert!(close(s[0], 0.3) && close(s[1], 0.3), "{s:?}");
         }
         let mut mono = StereoPost::new(h.clone(), 48_000, false);
-        let mut s = [0.5, 0.1, 0.0, 0.0];
+        let mut s = [0.5, 0.1, 0.0, 0.0, 0.0, 0.0];
         mono.post(&mut s);
-        assert_eq!(s, [0.5, 0.1, 0.0, 0.0]);
+        assert_eq!(s, [0.5, 0.1, 0.0, 0.0, 0.0, 0.0]);
         let mut eq = [EqSettings::OFF; 4];
         eq[EqGroup::Front.index()] = EqSettings::new(true, &[dsp::EqBand::peaking(1000.0, -6.0, 1.0)]);
         h.set(MixSettings { eq, ..MixSettings::default() });
@@ -1242,10 +1369,11 @@ mod tests {
         let out = lanes(&m, &f, &cols);
         assert!(close(out[0], dl) && close(out[1], dr), "{out:?} vs {dl} {dr}");
         assert_eq!((out[2], out[3]), (0.0, 0.0));
-        // 5.1 to four outputs: as speaker_matrix
+        // 5.1 to four outputs: as speaker_matrix (its centre and LFE lanes
+        // are not outputs of four)
         let m = effective_matrix(6, 0x3F, Outputs::Rear, &s);
         let (sm, _) = crate::le::speaker_matrix(6, 0x3F);
-        for l in 0..LANES {
+        for l in 0..4 {
             for i in 0..6 {
                 assert!(close(m[l][cols[i]], sm[l][i]), "lane {l} input {i}");
             }
@@ -1266,7 +1394,7 @@ mod tests {
         let lfe = db_to_lin(LFE_DEFAULT_DB);
         assert_eq!([m[0][3], m[1][3], m[2][3], m[3][3]], [lfe, lfe, 0.0, 0.0]);
         // The rears only
-        let s = MixSettings { full_range: [false, false, true, true], ..s };
+        let s = MixSettings { full_range: [false, false, true, true, false, false], ..s };
         let m = effective_matrix(6, 0x3F, Outputs::Rear, &s);
         assert_eq!([m[0][3], m[1][3], m[2][3], m[3][3]], [0.0, 0.0, lfe, lfe]);
         // Normalized: a rear row with the LFE sums to 1 at most
@@ -1301,7 +1429,7 @@ mod tests {
         }
         // A soloed output, a muted one wins over its solo
         let mut u = s;
-        u.solo_out = [true, true, false, false];
+        u.solo_out = [true, true, false, false, false, false];
         u.mute_out[1] = true;
         let h = heard_matrix(&m, &u);
         assert_eq!((h[0], h[1], h[2]), (m[0], [0.0; INPUTS], [0.0; INPUTS]));
@@ -1361,10 +1489,10 @@ mod tests {
         let mut s = MixSettings::default();
         s.matrix[0][0] = 100.0;
         s.matrix[1][1] = f32::NAN;
-        s.delay_ms = [-1.0, 1e6, f32::INFINITY, 2.5];
+        s.delay_ms = [-1.0, 1e6, f32::INFINITY, 2.5, 0.0, 0.0];
         let h = s.held();
         assert_eq!((h.matrix[0][0], h.matrix[1][1]), (MAX_GAIN, 0.0));
-        assert_eq!(h.delay_ms, [0.0, MAX_DELAY_MS, 0.0, 2.5]);
+        assert_eq!(h.delay_ms, [0.0, MAX_DELAY_MS, 0.0, 2.5, 0.0, 0.0]);
     }
 
     #[test]
@@ -1372,7 +1500,7 @@ mod tests {
         let handle = MixHandle::default();
         let mut mx = Mixer::new(handle.clone(), 4, 0x33, Outputs::Rear, 1000);
         // Quad, auto: the four speakers as they are
-        assert_eq!(mx.apply(&[0.1, 0.2, 0.3, 0.4]), [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(mx.apply(&[0.1, 0.2, 0.3, 0.4]), [0.1, 0.2, 0.3, 0.4, 0.0, 0.0]);
         // Swap left and right, delay the rear right 2.5 samples (2.5 ms at
         // 1 kHz), invert the front right
         let mut s = handle.get();
@@ -1383,7 +1511,7 @@ mod tests {
         s.invert[1] = true;
         handle.set(s);
         mx.refresh();
-        assert_eq!(mx.apply(&[0.1, 0.2, 0.3, 0.4]), [0.2, 0.1, 0.3, 0.4]);
+        assert_eq!(mx.apply(&[0.1, 0.2, 0.3, 0.4]), [0.2, 0.1, 0.3, 0.4, 0.0, 0.0]);
         // An impulse on every lane, then silence
         let mut out = Vec::new();
         for n in 0..6 {
@@ -1425,7 +1553,7 @@ mod tests {
         let handle = MixHandle::default();
         let mut mx = Mixer::new(handle.clone(), 2, 0x3, Outputs::Sub, rate);
         // Auto: the subwoofer gets the fronts
-        assert_eq!(mx.apply(&[0.1, 0.2]), [0.1, 0.2, 0.1, 0.2]);
+        assert_eq!(mx.apply(&[0.1, 0.2]), [0.1, 0.2, 0.1, 0.2, 0.0, 0.0]);
         // 80 Hz: a 30 Hz tone is the subwoofer's, 1 kHz the fronts'
         let low = tone_peaks(&mut mx, 30.0, rate);
         assert!(low[2] > 0.9 && low[3] > 0.9 && low[0] < 0.2, "{low:?}");
@@ -1444,30 +1572,40 @@ mod tests {
         mx.reset();
         let low = tone_peaks(&mut mx, 30.0, rate);
         assert!(low[0] > 0.99 && low[2] > 0.9, "{low:?}");
-        // A mono subwoofer: half of each front on the fourth output; 3.1:
-        // a stereo source's centre is half of each front, high passed
+        // A mono subwoofer: half of each front on the sixth output; 3.1:
+        // a stereo source's centre (the fifth) is half of each front, high
+        // passed
         let mut mono = Mixer::new(MixHandle::default(), 2, 0x3, Outputs::SubMono, rate);
-        assert_eq!(mono.apply(&[0.2, 0.4]), [0.2, 0.4, 0.0, 0.3]);
+        assert_eq!(mono.apply(&[0.2, 0.4]), [0.2, 0.4, 0.0, 0.0, 0.0, 0.3]);
         let low = tone_peaks(&mut mono, 30.0, rate);
-        assert!(low[3] > 0.9 && low[0] < 0.2, "{low:?}");
+        assert!(low[5] > 0.9 && low[0] < 0.2, "{low:?}");
         let mut center = Mixer::new(MixHandle::default(), 2, 0x3, Outputs::Center, rate);
-        assert_eq!(center.apply(&[0.2, 0.4]), [0.2, 0.4, 0.3, 0.3]);
+        assert_eq!(center.apply(&[0.2, 0.4]), [0.2, 0.4, 0.0, 0.0, 0.3, 0.3]);
         let high = tone_peaks(&mut center, 1000.0, rate);
-        assert!(high[2] > 0.9 && high[3] < 0.01, "{high:?}");
-        // 5.1: the centre on its own output, not in the fronts
+        assert!(high[4] > 0.9 && high[5] < 0.01, "{high:?}");
+        // 5.1 source: the centre on its own output, not in the fronts
         let five = Mixer::new(MixHandle::default(), 6, 0x3f, Outputs::Center, rate);
         let lanes = five.apply(&[0.0, 0.0, 0.5, 0.0, 0.0, 0.0]);
-        assert_eq!(lanes[..3], [0.0, 0.0, 0.5]);
-        assert!(lanes[3] > 0.0);
+        assert_eq!((lanes[0], lanes[1], lanes[4]), (0.0, 0.0, 0.5));
+        assert!(lanes[5] > 0.0);
         // Its level follows the centre level: 6 dB down, half as loud
         let quiet = MixHandle::default();
         quiet.set(MixSettings { center_db: CENTER_DEFAULT_DB - 6.0, ..quiet.get() });
         let five = Mixer::new(quiet, 6, 0x3f, Outputs::Center, rate);
         let lanes = five.apply(&[0.0, 0.0, 0.5, 0.0, 0.0, 0.0]);
-        assert!(lanes[0] == 0.0 && (lanes[2] - 0.25).abs() < 0.001, "{lanes:?}");
+        assert!(lanes[0] == 0.0 && (lanes[4] - 0.25).abs() < 0.001, "{lanes:?}");
+        // 5.1 outputs: each speaker on its own, the subwoofer gets all
+        let mut full = Mixer::new(MixHandle::default(), 6, 0x3f, Outputs::Surround, rate);
+        let lanes = full.apply(&[0.1, 0.2, 0.3, 0.0, 0.4, 0.5]);
+        assert_eq!(lanes[..5], [0.1, 0.2, 0.4, 0.5, 0.3]);
+        assert!(lanes[5] > 0.0);
+        let high = tone_peaks(&mut full, 1000.0, rate);
+        assert!(high[..5].iter().all(|p| *p > 0.9) && high[5] < 0.01, "{high:?}");
         // The LFE is the subwoofer's alone, as loud as the source has it;
         // its level follows the LFE level
-        for (outputs, subs) in [(Outputs::Sub, &[2, 3][..]), (Outputs::SubMono, &[3]), (Outputs::Center, &[3])] {
+        for (outputs, subs) in
+            [(Outputs::Sub, &[2, 3][..]), (Outputs::SubMono, &[5]), (Outputs::Center, &[5]), (Outputs::Surround, &[5])]
+        {
             let mx = Mixer::new(MixHandle::default(), 6, 0x3f, outputs, rate);
             let lanes = mx.apply(&[0.0, 0.0, 0.0, 0.5, 0.0, 0.0]);
             for (l, x) in lanes.iter().enumerate() {
@@ -1476,11 +1614,92 @@ mod tests {
             let quiet = MixHandle::default();
             quiet.set(MixSettings { lfe_db: LFE_DEFAULT_DB - 6.0, ..quiet.get() });
             let lanes = Mixer::new(quiet, 6, 0x3f, outputs, rate).apply(&[0.0, 0.0, 0.0, 0.5, 0.0, 0.0]);
-            assert!((lanes[3] - 0.25).abs() < 0.001 && lanes[0] == 0.0, "{outputs:?} {lanes:?}");
+            assert!((lanes[subs[0]] - 0.25).abs() < 0.001 && lanes[0] == 0.0, "{outputs:?} {lanes:?}");
         }
         // Without a subwoofer no lane is filtered
         let mut rear = Mixer::new(MixHandle::default(), 4, 0x33, Outputs::Rear, rate);
         let low = tone_peaks(&mut rear, 30.0, rate);
         assert!(low.iter().all(|p| *p > 0.99), "{low:?}");
+    }
+
+    /// Each half of 5.1 on two adapters mixes the six outputs (it sends
+    /// its own three)
+    #[test]
+    fn a_half_of_surround_mixes_six_outputs() {
+        use ChannelSource::*;
+        let of = |s: &[ChannelSource]| outputs_for(s.iter().copied(), true);
+        assert_eq!(of(&[Left, Right, Center]), Outputs::Surround);
+        assert_eq!(of(&[SubMono, RearLeft, RearRight]), Outputs::Surround);
+        assert_eq!(of(&[SubMono, Left, Right, Center]), Outputs::Center);
+        assert_eq!(of(&[SubMono, Left, Right]), Outputs::SubMono);
+    }
+
+    /// The limiter holds the subwoofer at its ceiling and leaves the
+    /// other outputs alone
+    #[test]
+    fn the_subwoofer_limiter_holds_its_peaks() {
+        let rate = 48_000;
+        let run = |limit: Option<f32>| {
+            let h = MixHandle::default();
+            h.set(MixSettings { sub_limit_db: limit, ..MixSettings::default() });
+            let mut m = Mixer::new(h, 6, 0x3f, Outputs::Surround, rate);
+            let (mut sub, mut front) = (0.0f32, 0.0f32);
+            for i in 0..rate as usize {
+                // 50 Hz at full scale on the LFE and the front left
+                let x = (2.0 * std::f32::consts::PI * 50.0 * i as f32 / rate as f32).sin();
+                let mut out = m.apply(&[x, 0.0, 0.0, x, 0.0, 0.0]);
+                m.post(&mut out);
+                m.limit(&mut out);
+                if i > rate as usize / 2 {
+                    sub = sub.max(out[SUB_LANE].abs());
+                    front = front.max(out[0].abs());
+                }
+            }
+            (sub, front)
+        };
+        let ceiling = db_to_lin(-12.0);
+        let (sub, front) = run(Some(-12.0));
+        assert!(sub <= ceiling + 1e-6 && sub > 0.8 * ceiling, "{sub}");
+        let (free, free_front) = run(None);
+        assert!(free > 0.5, "{free}");
+        assert_eq!(front, free_front);
+        assert_eq!(MixSettings { sub_limit_db: Some(3.0), ..MixSettings::default() }.held().sub_limit_db, None);
+    }
+
+    /// A half of 5.1 on two adapters mixes 5.1's outputs, whatever few it
+    /// sends
+    #[test]
+    fn a_half_of_surround_on_its_handle_has_six_outputs() {
+        use ChannelSource::*;
+        let h = MixHandle::default();
+        assert_eq!(h.outputs([SubMono, Center].into_iter(), true), Outputs::Center);
+        h.set_half(true);
+        assert_eq!(h.outputs([SubMono, Center].into_iter(), true), Outputs::Surround);
+        assert_eq!(h.outputs([Left, Right, RearLeft, RearRight].into_iter(), true), Outputs::Surround);
+    }
+
+    /// 5.1's rear has a high pass of its own, or none
+    #[test]
+    fn the_rear_of_surround_has_its_own_crossover() {
+        let rate = 48_000;
+        // 60 Hz on the side channels: under the fronts' 80 Hz
+        let level = |rear: Option<f32>| {
+            let h = MixHandle::default();
+            h.set(MixSettings { crossover_hz: 80.0, rear_crossover_hz: rear, ..MixSettings::default() });
+            let mut m = Mixer::new(h, 6, 0x60f, Outputs::Surround, rate);
+            let mut peak = 0.0f32;
+            for i in 0..rate as usize {
+                let x = (2.0 * std::f32::consts::PI * 60.0 * i as f32 / rate as f32).sin();
+                let mut out = m.apply(&[0.0, 0.0, 0.0, 0.0, x, x]);
+                m.post(&mut out);
+                if i > rate as usize / 2 {
+                    peak = peak.max(out[2].abs());
+                }
+            }
+            peak
+        };
+        let (as_front, full, low) = (level(None), level(Some(0.0)), level(Some(40.0)));
+        assert!(full > 0.95, "{full}");
+        assert!(as_front < 0.6 && low > as_front, "{as_front} {low}");
     }
 }

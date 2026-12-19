@@ -72,6 +72,9 @@ pub struct Flyout {
     _poll: gpui_kit::Task<()>,
 }
 
+/// The receivers' list at most (logical px): six rows, then it scrolls
+const RX_LIST_MAX_HEIGHT: f32 = 580.;
+
 /// How often the receivers are read while a broadcast runs
 const RECEIVERS_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -496,7 +499,15 @@ impl Render for Flyout {
                         l.set(rows, true, cx);
                         l.set_allowed(&allowed, cx);
                     });
-                    body.push(self.rx_list.clone().into_any_element());
+                    // Up to 5.1's six receivers; more scroll
+                    body.push(
+                        div()
+                            .id("fly-rx")
+                            .max_h(px(RX_LIST_MAX_HEIGHT))
+                            .overflow_y_scrollbar()
+                            .child(self.rx_list.clone())
+                            .into_any_element(),
+                    );
                 }
             } else {
                 body.push(ui::muted(t("profile.empty"), cx).into_any_element());

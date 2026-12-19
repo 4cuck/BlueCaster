@@ -20,8 +20,9 @@ use ui_model::i18n::t;
 use ui_model::t;
 use ui_model::view::auracast::{
     Arrangement, Channels, Choices, DeviceNames, Latency, MAX_BIGS, PairMode, Quality, ReceiverPick, SOURCE_SETTLE_MS,
-    Session, SingleLayout, Source, SourceParams, arrangements, auracast_adapter_choices, followable, receiver_options,
-    settled_source, show_adapter, source_of_info, source_options, source_params,
+    Session, SingleLayout, Source, SourceParams, arrangements, auracast_adapter_choices,
+    auracast_assist_adapter_choices, followable, receiver_options, settled_source, show_adapter, source_of_info,
+    source_options, source_params,
 };
 
 use crate::app;
@@ -636,6 +637,30 @@ impl Render for Auracast {
             )
             .w(ui::CELL_COLUMN)
         });
+        // The adapter the receivers are reached through: a second one keeps
+        // the broadcast's air free and reaches receivers it cannot
+        let assist_chosen = snap.settings.auracast_assist_adapter_id.clone();
+        let assist_adapter = show_adapter(adapters, &assist_chosen).then(|| {
+            let (value, options) =
+                auracast_assist_adapter_choices(adapters, &assist_chosen, &snap.settings.adapter_labels);
+            ui::cell(
+                t("ui.dev.auracast_assist_adapter"),
+                Some(t("ui.dev.auracast_assist_adapter_hint").into()),
+                ui::select_wide(
+                    "auracast-assist-adapter",
+                    t("ui.dev.auracast_assist_adapter"),
+                    &value,
+                    options.into_iter().map(|(v, l)| Choice::new(v, l)).collect(),
+                    locked,
+                    |v: &String, _, cx| {
+                        let v = v.clone();
+                        app::save_settings(move |s| s.auracast_assist_adapter_id = v, cx);
+                    },
+                ),
+                cx,
+            )
+            .w(ui::CELL_COLUMN)
+        });
 
         let status = s.status(&st).map(|(text, bad)| {
             let summary =
@@ -673,6 +698,7 @@ impl Render for Auracast {
             .child(
                 ui::setting_cells(cx)
                     .children(adapter)
+                    .children(assist_adapter)
                     .child(
                         ui::cell(
                             t("ui.dev.auracast_name"),
@@ -716,6 +742,30 @@ impl Render for Auracast {
                         )
                         .w(ui::CELL_COLUMN),
                     )
+                    .when(c.two_halves(), |d| {
+                        let this = cx.entity().downgrade();
+                        d.child(
+                            ui::cell(
+                                t(c.single.second_quality_key()),
+                                None,
+                                ui::select_wide(
+                                    "auracast-rear-quality",
+                                    t(c.single.second_quality_key()),
+                                    &c.rear_quality,
+                                    quality_choices(),
+                                    quality_locked,
+                                    move |v: &Quality, _, cx| {
+                                        let v = *v;
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.change_quality(Box::new(move |c| c.rear_quality = v), cx)
+                                        });
+                                    },
+                                ),
+                                cx,
+                            )
+                            .w(ui::CELL_COLUMN),
+                        )
+                    })
                     .child(
                         ui::cell(
                             t("ui.dev.auracast_latency"),

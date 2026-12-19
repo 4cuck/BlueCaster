@@ -358,6 +358,11 @@ pub struct Settings {
     /// `adapter_id` for the next scan or connection; empty: the same as
     /// everything else
     pub auracast_adapter_id: String,
+    /// The adapter a broadcast's assistants connect to its receivers through
+    /// (developer mode), its instance ID: a process of its own
+    /// (assist_child) while the broadcast runs on the core's adapter; empty:
+    /// the broadcast's own adapter
+    pub auracast_assist_adapter_id: String,
     /// Adapters > "Hide devices that are not Bluetooth adapters" (on by
     /// default): the adapter list leaves out USB devices that only look
     /// like one (a dock's Billboard Device on WinUSB, a chip's debug
@@ -656,6 +661,7 @@ impl Default for Settings {
             realtek_custom_firmware: false,
             adapter_id: String::new(),
             auracast_adapter_id: String::new(),
+            auracast_assist_adapter_id: String::new(),
             afh: default_afh(),
             remote_sink: String::new(),
             last_profile: String::new(),

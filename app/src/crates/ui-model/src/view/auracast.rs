@@ -316,10 +316,21 @@ pub enum SingleLayout {
     SubMono,
     /// 3.1: a mono subwoofer BIS first, then FL FR and the centre
     Center,
+    /// 5.1: a mono subwoofer BIS first, then FL FR and the centre, then
+    /// the rear (six BIS)
+    Surround,
+    /// 5.1 as two broadcasts of three BIS: the rear and the subwoofer
+    /// ("Rear", on the assistant's adapter when one is set), then the
+    /// front and the centre ("Front")
+    SurroundPair,
+    /// 5.1 as two broadcasts the other way round: 1.1 (the subwoofer and
+    /// the centre, "Sub", on the assistant's adapter, first), then 4.0
+    /// (FL FR, RL RR, "Quad")
+    SurroundQuad,
 }
 
 impl SingleLayout {
-    pub const ALL: [SingleLayout; 7] = [
+    pub const ALL: [SingleLayout; 10] = [
         SingleLayout::RearMono,
         SingleLayout::Located,
         SingleLayout::Pairs,
@@ -327,6 +338,9 @@ impl SingleLayout {
         SingleLayout::Sub,
         SingleLayout::SubMono,
         SingleLayout::Center,
+        SingleLayout::Surround,
+        SingleLayout::SurroundPair,
+        SingleLayout::SurroundQuad,
     ];
 
     /// The layout's name as stream.start_broadcast takes it
@@ -339,6 +353,9 @@ impl SingleLayout {
             SingleLayout::Sub => "single_2_1",
             SingleLayout::SubMono => "single_2_1_mono",
             SingleLayout::Center => "single_3_1",
+            SingleLayout::Surround => "single_5_1",
+            SingleLayout::SurroundPair => "single_5_1_pair",
+            SingleLayout::SurroundQuad => "single_5_1_quad",
         }
     }
 
@@ -351,6 +368,22 @@ impl SingleLayout {
             SingleLayout::Sub => "ui.dev.auracast_single_sub",
             SingleLayout::SubMono => "ui.dev.auracast_single_sub_mono",
             SingleLayout::Center => "ui.dev.auracast_single_3_1",
+            SingleLayout::Surround => "ui.dev.auracast_single_5_1",
+            SingleLayout::SurroundPair => "ui.dev.auracast_single_5_1_pair",
+            SingleLayout::SurroundQuad => "ui.dev.auracast_single_5_1_quad",
+        }
+    }
+
+    /// 5.1 as two broadcasts, one per adapter
+    pub fn two_halves(self) -> bool {
+        matches!(self, SingleLayout::SurroundPair | SingleLayout::SurroundQuad)
+    }
+
+    /// The quality label of the second adapter's broadcast
+    pub fn second_quality_key(self) -> &'static str {
+        match self {
+            SingleLayout::SurroundQuad => "ui.dev.auracast_low_center_quality",
+            _ => "ui.dev.auracast_rear_quality",
         }
     }
 }
@@ -373,6 +406,8 @@ pub enum Arrangement {
     ThreeMono,
     /// 3.1: a stereo front and a centre receiver
     StereoCenter,
+    /// 5.1: six mono receivers, FL FR C RL RR and the subwoofer
+    SixMono,
 }
 
 impl Arrangement {
@@ -385,6 +420,7 @@ impl Arrangement {
             Arrangement::TwoStereo => "ui.dev.auracast_rx_two_stereo",
             Arrangement::ThreeMono => "ui.dev.auracast_rx_three_mono",
             Arrangement::StereoCenter => "ui.dev.auracast_rx_stereo_center",
+            Arrangement::SixMono => "ui.dev.auracast_rx_six_mono",
         }
     }
 }
@@ -401,6 +437,11 @@ pub fn arrangements(channels: Channels, single: SingleLayout) -> &'static [Arran
             &[Arrangement::LeftRight, Arrangement::One]
         }
         Channels::Single if single == SingleLayout::Center => &[Arrangement::ThreeMono, Arrangement::StereoCenter],
+        Channels::Single
+            if matches!(single, SingleLayout::Surround | SingleLayout::SurroundPair | SingleLayout::SurroundQuad) =>
+        {
+            &[Arrangement::SixMono]
+        }
         Channels::Matrix | Channels::Single => {
             &[Arrangement::FourMono, Arrangement::StereoTwoMono, Arrangement::TwoStereo]
         }
@@ -428,6 +469,7 @@ const FR: Slot = Slot { key: "FR", channels: &["FR"], label_key: "ui.dev.auracas
 const RL: Slot = Slot { key: "RL", channels: &["RL"], label_key: "ui.dev.auracast_slot_rl" };
 const RR: Slot = Slot { key: "RR", channels: &["RR"], label_key: "ui.dev.auracast_slot_rr" };
 const CENTER: Slot = Slot { key: "C", channels: &["C"], label_key: "ui.dev.auracast_slot_c" };
+const SUB: Slot = Slot { key: "SUB", channels: &["SUB"], label_key: "ui.dev.auracast_slot_sub" };
 
 /// A receiver chosen for a slot
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -457,6 +499,7 @@ pub fn channel_label(channel: &str) -> String {
         "RL" => "ui.dev.auracast_slot_rl",
         "RR" => "ui.dev.auracast_slot_rr",
         "C" => "ui.dev.auracast_slot_c",
+        "SUB" => "ui.dev.auracast_slot_sub",
         "M" => "ui.dev.auracast_slot_mono",
         other => return other.to_string(),
     };
@@ -617,12 +660,26 @@ impl Choices {
         self.channels == Channels::Matrix
     }
 
+    /// 5.1 as two broadcasts: the rear's (with the subwoofer) at a quality
+    /// of its own
+    pub fn two_halves(&self) -> bool {
+        self.channels == Channels::Single && self.single.two_halves()
+    }
+
     /// Chooses the channels. One BIG of four BIS goes from high quality to
     /// medium: at 48 kHz its four BIS lost most of their audio on the
     /// adapter tried (an ASUS BT600), at 32 kHz none. High stays choosable.
     pub fn set_channels(&mut self, channels: Channels) {
         if channels == Channels::Single && self.channels != Channels::Single && self.quality.sampling_khz() == 48 {
             self.quality = Quality::Mq;
+        }
+        // 5.1's rear as its front until chosen otherwise (the same rule)
+        if channels == Channels::Single && self.channels != Channels::Single && self.rear_quality.sampling_khz() == 48 {
+            self.rear_quality = Quality::Mq;
+        }
+        // 5.1's rear as its front until chosen otherwise (the same rule)
+        if channels == Channels::Single && self.channels != Channels::Single && self.rear_quality.sampling_khz() == 48 {
+            self.rear_quality = Quality::Mq;
         }
         self.channels = channels;
     }
@@ -658,6 +715,7 @@ impl Choices {
             SingleLayout::Sub => AuracastSub::Stereo,
             SingleLayout::SubMono => AuracastSub::Mono,
             SingleLayout::Center => AuracastSub::Center,
+            SingleLayout::Surround | SingleLayout::SurroundPair | SingleLayout::SurroundQuad => AuracastSub::Surround,
             _ => AuracastSub::None,
         }
     }
@@ -676,6 +734,7 @@ impl Choices {
             Arrangement::TwoStereo => &[FRONT, REAR],
             Arrangement::ThreeMono => &[FL, FR, CENTER],
             Arrangement::StereoCenter => &[FRONT, CENTER],
+            Arrangement::SixMono => &[FL, FR, CENTER, RL, RR, SUB],
         };
         let sent = |s: &Slot| {
             !self.matrix()
@@ -836,7 +895,7 @@ impl Choices {
             name: js_trim(&self.name).to_owned(),
             code: (!self.code.is_empty()).then(|| self.code.clone()),
             quality: if matrix { self.front_quality } else { self.quality }.as_str().to_owned(),
-            rear_quality: matrix.then(|| self.rear_quality.as_str().to_owned()),
+            rear_quality: (matrix || self.two_halves()).then(|| self.rear_quality.as_str().to_owned()),
             latency: (self.latency != Latency::Normal).then(|| self.latency.as_str().to_owned()),
             mono: Some(self.channels == Channels::Mono),
             split: None,
@@ -859,7 +918,7 @@ impl Choices {
         let matrix = self.matrix();
         Method::AuracastSetQuality {
             quality: if matrix { self.front_quality } else { self.quality }.as_str().to_owned(),
-            rear_quality: matrix.then(|| self.rear_quality.as_str().to_owned()),
+            rear_quality: (matrix || self.two_halves()).then(|| self.rear_quality.as_str().to_owned()),
             latency: (self.latency != Latency::Normal).then(|| self.latency.as_str().to_owned()),
         }
     }
@@ -973,9 +1032,29 @@ pub fn auracast_adapter_choices(
     chosen: &str,
     labels: &std::collections::BTreeMap<String, String>,
 ) -> (String, Vec<(String, String)>) {
+    adapter_choices(list, chosen, labels, t("ui.dev.auracast_adapter_current"))
+}
+
+/// The adapter the assistants reach the receivers through
+/// (Settings::auracast_assist_adapter_id): the broadcast's own first, then
+/// as [`auracast_adapter_choices`]
+pub fn auracast_assist_adapter_choices(
+    list: &[AdapterInfo],
+    chosen: &str,
+    labels: &std::collections::BTreeMap<String, String>,
+) -> (String, Vec<(String, String)>) {
+    adapter_choices(list, chosen, labels, t("ui.dev.auracast_assist_adapter_same"))
+}
+
+fn adapter_choices(
+    list: &[AdapterInfo],
+    chosen: &str,
+    labels: &std::collections::BTreeMap<String, String>,
+    first: String,
+) -> (String, Vec<(String, String)>) {
     let winusb: Vec<&AdapterInfo> = list.iter().filter(|a| a.driver == DriverKind::Winusb).collect();
     let id = js_trim(chosen);
-    let mut options = vec![(String::new(), t("ui.dev.auracast_adapter_current"))];
+    let mut options = vec![(String::new(), first)];
     options.extend(winusb.iter().map(|a| {
         let at = a.address.clone().unwrap_or_else(|| format!("{}:{}", hex4(a.vid), hex4(a.pid)));
         (a.instance_id.clone(), format!("{} · {at}", adapter_title_in(a, labels)))
@@ -996,14 +1075,21 @@ pub fn show_adapter(list: &[AdapterInfo], chosen: &str) -> bool {
 // ---- The matrix mixer ------------------------------------------------------
 
 pub const INPUT_NAMES: [&str; 8] = ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"];
-pub const OUTPUT_NAMES: [&str; 4] = ["FL", "FR", "RL", "RR"];
-/// The outputs' names for a broadcast's subwoofer
-pub fn output_names(sub: AuracastSub) -> [&'static str; 4] {
+/// The mixer's six outputs: the fronts, the rear (or a stereo
+/// subwoofer), the centre, a mono subwoofer
+pub const OUTPUTS: usize = 6;
+/// An output the layout does not send
+pub const UNUSED: &str = "—";
+pub const OUTPUT_NAMES: [&str; OUTPUTS] = ["FL", "FR", "RL", "RR", "C", "Sub"];
+/// The outputs' names for a broadcast's subwoofer ([`UNUSED`]: not sent)
+pub fn output_names(sub: AuracastSub) -> [&'static str; OUTPUTS] {
+    let u = UNUSED;
     match sub {
-        AuracastSub::None => OUTPUT_NAMES,
-        AuracastSub::Stereo => ["FL", "FR", "Sub L", "Sub R"],
-        AuracastSub::Mono => ["FL", "FR", "—", "Sub"],
-        AuracastSub::Center => ["FL", "FR", "C", "Sub"],
+        AuracastSub::None => ["FL", "FR", "RL", "RR", u, u],
+        AuracastSub::Stereo => ["FL", "FR", "Sub L", "Sub R", u, u],
+        AuracastSub::Mono => ["FL", "FR", u, u, u, "Sub"],
+        AuracastSub::Center => ["FL", "FR", u, u, "C", "Sub"],
+        AuracastSub::Surround => OUTPUT_NAMES,
     }
 }
 /// The crossover of a 2.1 broadcast (Hz): the choices, the default
@@ -1066,6 +1152,33 @@ pub fn rear_split_choice(mix: &ipc::AuracastMix) -> u32 {
 }
 
 /// The subwoofer's cut in force (Hz, as one of [`CROSSOVER_CHOICES`])
+/// 5.1's rear high pass as its select holds it: 0 the fronts', -1 the
+/// full range, else one of [`CROSSOVER_CHOICES`]
+pub fn rear_crossover_choice(mix: &ipc::AuracastMix) -> i32 {
+    match mix.rear_crossover_hz {
+        hz if hz > 0.0 => crossover_choice(hz) as i32,
+        hz if hz < 0.0 => -1,
+        _ => 0,
+    }
+}
+
+/// The subwoofer limiter's ceilings (dBFS) offered; 0: off
+pub const SUB_LIMIT_CHOICES: [i32; 9] = [0, -1, -3, -6, -9, -12, -15, -18, -24];
+
+/// The limiter a mixer setting holds, as one of [`SUB_LIMIT_CHOICES`] (the
+/// nearest; 0 or above: off)
+pub fn sub_limit_choice(mix: &ipc::AuracastMix) -> i32 {
+    let db = mix.sub_limit_db;
+    if !db.is_finite() || db >= 0.0 {
+        return 0;
+    }
+    SUB_LIMIT_CHOICES
+        .into_iter()
+        .filter(|c| *c < 0)
+        .min_by(|a, b| (*a as f32 - db).abs().total_cmp(&(*b as f32 - db).abs()))
+        .unwrap_or(0)
+}
+
 pub fn sub_cut_choice(mix: &ipc::AuracastMix) -> u32 {
     if mix.sub_crossover_hz > 0.0 { crossover_choice(mix.sub_crossover_hz) } else { crossover_choice(mix.crossover_hz) }
 }
@@ -1088,6 +1201,7 @@ impl MixEq {
             (true, AuracastSub::None) => vec![MixEq::Front, MixEq::Rear],
             (true, AuracastSub::Stereo | AuracastSub::Mono) => vec![MixEq::Front, MixEq::Sub],
             (true, AuracastSub::Center) => vec![MixEq::Front, MixEq::Center, MixEq::Sub],
+            (true, AuracastSub::Surround) => vec![MixEq::Front, MixEq::Rear, MixEq::Center, MixEq::Sub],
         }
     }
 
@@ -1804,6 +1918,8 @@ mod tests {
             adapter("USB\\B", None, DriverKind::Winusb),
             adapter("USB\\C", Some("11:22:33:44:55:66"), DriverKind::Bluetooth),
         ];
+        let (_, assist) = auracast_assist_adapter_choices(&list, "", &Default::default());
+        assert_eq!(assist[0].1, t("ui.dev.auracast_assist_adapter_same"));
         let (value, options) = auracast_adapter_choices(&list, "", &Default::default());
         assert_eq!(value, "");
         let labels: Vec<&str> = options.iter().map(|(_, l)| l.as_str()).collect();

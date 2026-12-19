@@ -2847,6 +2847,23 @@ fn parse_ad(r: &mut LeScanResult, data: &[u8]) {
             r.note = "audio appearance, LE Audio not advertised".into();
         }
     }
+    // Nothing of LE Audio advertised, but a name that tells the LE side of
+    // a dual-mode device (a Philips TAZ6000 advertises "Philips
+    // TAZ6000-LE" with its name and maker data only): a candidate as well,
+    // connecting tells
+    if !r.le_audio && r.connectable && le_side_name(&r.name) {
+        r.le_audio = true;
+        r.appearance_only = r.rsi.is_none();
+        if r.note.is_empty() {
+            r.note = "LE side by its name, LE Audio not advertised".into();
+        }
+    }
+}
+
+/// A name that ends in "-LE", " LE", "_LE" or "-LEA" (any case)
+fn le_side_name(name: &str) -> bool {
+    let n = name.trim().to_ascii_uppercase();
+    ["-LE", " LE", "_LE", "-LEA", " LEA", "_LEA"].iter().any(|s| n.len() > s.len() && n.ends_with(s))
 }
 
 // ============================================================================
@@ -3646,6 +3663,21 @@ mod tests {
         // ... until its other report advertises PACS
         parse_ad(&mut e, &[3, 0x03, 0x50, 0x18]);
         assert!(e.le_audio && !e.appearance_only);
+        // A name that tells an LE side, nothing else: a candidate too
+        let mut n = LeScanResult { connectable: true, ..LeScanResult::default() };
+        let mut ad = vec![2, 0x01, 0x06, 19, 0x09];
+        ad.extend_from_slice(b"Philips TAZ6000-LE");
+        parse_ad(&mut n, &ad);
+        assert!(n.le_audio && n.appearance_only);
+        assert_eq!(n.note, "LE side by its name, LE Audio not advertised");
+        // Not connectable, or an ordinary name: not listed
+        let mut n = LeScanResult::default();
+        parse_ad(&mut n, &ad);
+        assert!(!n.le_audio);
+        let mut n = LeScanResult { connectable: true, ..LeScanResult::default() };
+        parse_ad(&mut n, &[6, 0x09, b'T', b'A', b'B', b'L', b'E']);
+        assert!(!n.le_audio);
+        assert!(le_side_name("Buds LEA") && le_side_name("x_le") && !le_side_name("LE") && !le_side_name("APPLE"));
         // Fast Pair data and a bare CAS scan response, no name (issue #86):
         // not listed; with a name it is
         let mut c = LeScanResult { connectable: true, ..LeScanResult::default() };

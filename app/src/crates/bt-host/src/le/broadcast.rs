@@ -761,6 +761,35 @@ pub fn big_set_up_within(within: std::time::Duration) -> bool {
     BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < within)
 }
 
+/// How long ago the BIGs were last set up (None: never in this process),
+/// for an assistant in another process ([`big_set_up_within`] there)
+pub fn big_set_up_ago() -> Option<std::time::Duration> {
+    BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed())
+}
+
+/// When the BIG rounds last dipped well below the frame rate
+/// ([`note_big_slow`])
+static BIG_SLOW: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The BIG rounds dipped now: receivers may lose their BIS for a moment
+pub fn note_big_slow() {
+    *BIG_SLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+}
+
+/// How long ago the BIGs were last disturbed: set up, or their rounds
+/// dipped (None: never in this process). A receiver that leaves its BIS
+/// soon after most likely lost it so (it is told again), not muted by itself.
+pub fn big_disturbed_ago() -> Option<std::time::Duration> {
+    let set_up = *BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner());
+    let slow = *BIG_SLOW.lock().unwrap_or_else(|e| e.into_inner());
+    [set_up, slow].into_iter().flatten().map(|t| t.elapsed()).min()
+}
+
+/// The BIGs were disturbed within `within` ([`big_disturbed_ago`])
+pub fn big_disturbed_within(within: std::time::Duration) -> bool {
+    big_disturbed_ago().is_some_and(|d| d < within)
+}
+
 /// A broadcast is on air now
 pub fn broadcast_on_air() -> bool {
     ON_AIR.load(std::sync::atomic::Ordering::Acquire)
