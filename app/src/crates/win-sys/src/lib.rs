@@ -47,6 +47,7 @@ pub mod shell;
 pub mod shm;
 pub mod single_instance;
 pub mod speech;
+pub mod tcp_owner;
 pub mod tray_badge;
 pub mod usb_adapters;
 pub mod usb_control;

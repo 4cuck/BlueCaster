@@ -860,7 +860,7 @@ fn convert_round(
     // The mixer's stereo width, delays and polarity, after the EQ as on LE
     if let Some(m) = mixer {
         for out in buf.chunks_exact_mut(out_ch) {
-            let mut all = [out[0], out[out_ch - 1], 0.0, 0.0];
+            let mut all = [out[0], out[out_ch - 1], 0.0, 0.0, 0.0, 0.0];
             m.post(&mut all);
             if out_ch == 2 {
                 out.copy_from_slice(&all[..2]);

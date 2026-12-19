@@ -310,9 +310,9 @@ impl Group {
         let lanes = match (g, st.sub) {
             (MixEq::Front, _) => vec![lane(0), lane(1)],
             (MixEq::Rear, _) => vec![lane(2), lane(3)],
-            (MixEq::Center, _) => vec![lane(2)],
+            (MixEq::Center, _) => vec![lane(4)],
             (MixEq::Sub, AuracastSub::Stereo) => vec![lane(2), lane(3)],
-            (MixEq::Sub, _) => vec![lane(3)],
+            (MixEq::Sub, _) => vec![lane(5)],
         };
         let eq = Some(g.get(mix)).filter(|e| e.enabled && !e.bands.is_empty());
         let mut eq_db: Vec<f64> = match &eq {
@@ -324,9 +324,13 @@ impl Group {
         let has_sub = st.sub != AuracastSub::None;
         let cut = match g {
             MixEq::Sub => Some((f64::from(sub_cut_choice(mix)), false)),
-            MixEq::Front | MixEq::Center if has_sub && !mix.mains_full_range => {
-                Some((f64::from(mix.crossover_hz.max(1.0)), true))
+            // 5.1's rear: its own, or the fronts'
+            MixEq::Rear if st.sub == AuracastSub::Surround && mix.rear_crossover_hz != 0.0 => {
+                (mix.rear_crossover_hz > 0.0).then(|| (f64::from(mix.rear_crossover_hz), true))
             }
+            MixEq::Front | MixEq::Center | MixEq::Rear if has_sub && !mix.mains_full_range => (g != MixEq::Rear
+                || st.sub == AuracastSub::Surround)
+                .then(|| (f64::from(mix.crossover_hz.max(1.0)), true)),
             _ => None,
         };
         let width = match g {
@@ -454,7 +458,12 @@ pub fn auracast_chain(st: &AuracastMixState, mixer: WeakEntity<AuracastMixer>, p
         ));
         if st.sub != AuracastSub::None {
             cells.push(slot(
-                clickable(("chain-mix-crossover", id), crossover_block(gr, &p), &p, opens(&mixer, MixPart::Crossover)),
+                clickable(
+                    ("chain-mix-crossover", id),
+                    crossover_block(gr, &p),
+                    &p,
+                    opens(&mixer, MixPart::Crossover { rear: g == MixEq::Rear }),
+                ),
                 true,
                 1,
             ));

@@ -268,6 +268,8 @@ impl LeCtx<'_> {
         b.reconfigs += 1;
         b.started = Some((done, why));
         b.state = State::Recreating;
+        // Receivers lose their BIS from now: not their own pause
+        *BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         for (g, big) in b.groups.iter().zip(b.bigs.iter_mut()) {
             if matches!(big, Big::Up(_)) {
                 let status = self.stack.big_terminate(g.big_handle);
@@ -412,6 +414,8 @@ impl LeCtx<'_> {
         self.core.iso.stop(self.stack);
         let Some(b) = self.core.broadcast.as_mut() else { return };
         b.state = State::Recreating;
+        // Receivers lose their BIS from now: not their own pause
+        *BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         for (g, big) in b.groups.iter().zip(b.bigs.iter_mut()) {
             if matches!(big, Big::Up(_)) {
                 let status = self.stack.big_terminate(g.big_handle);
@@ -717,6 +721,12 @@ pub fn set_silenced_receivers(addrs: Vec<[u8; 6]>) {
     *SILENCED.lock().unwrap_or_else(|e| e.into_inner()) = addrs;
 }
 
+/// The receivers [`set_silenced_receivers`] listed (for an assistant in
+/// another process)
+pub fn silenced_receivers() -> Vec<[u8; 6]> {
+    SILENCED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// The last Play / Pause carried out on the player while a broadcast is on
 /// air, and the device it came from
 static LAST_COMMAND: std::sync::Mutex<Option<([u8; 6], u8, std::time::Instant)>> = std::sync::Mutex::new(None);
@@ -745,6 +755,22 @@ pub fn last_player_command() -> Option<([u8; 6], u8)> {
     LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner()).map(|(a, op, _)| (a, op))
 }
 
+/// Where a receiver's media commands go instead of this stack's player:
+/// the assistants' own process hands them to the core's
+type PlayerForward = std::sync::Arc<dyn Fn([u8; 6], u8) + Send + Sync>;
+static PLAYER_FORWARD: std::sync::Mutex<Option<PlayerForward>> = std::sync::Mutex::new(None);
+
+/// Media commands of the receivers connected here go to `forward` (with
+/// the receiver's identity address), not to this stack's player; None:
+/// to the player
+pub fn set_player_forward(forward: Option<PlayerForward>) {
+    *PLAYER_FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = forward;
+}
+
+pub(crate) fn player_forward() -> Option<PlayerForward> {
+    PLAYER_FORWARD.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// A media command from `addr` is ignored now ([`set_silenced_receivers`])
 pub fn receiver_silenced(addr: &[u8; 6]) -> bool {
     ON_AIR.load(std::sync::atomic::Ordering::Acquire)
@@ -759,6 +785,35 @@ static BIG_SET_UP: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mut
 /// most likely lost them so (it is told again), not muted by itself
 pub fn big_set_up_within(within: std::time::Duration) -> bool {
     BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < within)
+}
+
+/// How long ago the BIGs were last set up (None: never in this process),
+/// for an assistant in another process ([`big_set_up_within`] there)
+pub fn big_set_up_ago() -> Option<std::time::Duration> {
+    BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed())
+}
+
+/// When the BIG rounds last dipped well below the frame rate
+/// ([`note_big_slow`])
+static BIG_SLOW: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The BIG rounds dipped now: receivers may lose their BIS for a moment
+pub fn note_big_slow() {
+    *BIG_SLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+}
+
+/// How long ago the BIGs were last disturbed: set up, or their rounds
+/// dipped (None: never in this process). A receiver that leaves its BIS
+/// soon after most likely lost it so (it is told again), not muted by itself.
+pub fn big_disturbed_ago() -> Option<std::time::Duration> {
+    let set_up = *BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner());
+    let slow = *BIG_SLOW.lock().unwrap_or_else(|e| e.into_inner());
+    [set_up, slow].into_iter().flatten().map(|t| t.elapsed()).min()
+}
+
+/// The BIGs were disturbed within `within` ([`big_disturbed_ago`])
+pub fn big_disturbed_within(within: std::time::Duration) -> bool {
+    big_disturbed_ago().is_some_and(|d| d < within)
 }
 
 /// A broadcast is on air now

@@ -34,9 +34,24 @@ crossover_hz: number,
  */
 sub_crossover_hz: number, 
 /**
+ * The subwoofer's limiter: its ceiling (dBFS, below 0); 0 or missing:
+ * off
+ */
+sub_limit_db: number, 
+/**
+ * 5.1: the rear's high pass (Hz, 40 to 500); 0 or missing: the
+ * fronts' (`crossover_hz`); below 0: the full range
+ */
+rear_crossover_hz: number, 
+/**
  * 2.1 broadcast: the fronts play the full range (no high pass)
  */
 mains_full_range: boolean, 
+/**
+ * A broadcast with a subwoofer, auto: the subwoofer plays the source's
+ * LFE alone and the fronts the full range
+ */
+sub_lfe_only: boolean, 
 /**
  * Auto without a subwoofer: per output, the LFE goes to it (missing:
  * the fronts)

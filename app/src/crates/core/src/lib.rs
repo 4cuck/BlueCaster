@@ -9,6 +9,7 @@ pub mod adapter;
 pub mod adapter_health;
 pub mod asha;
 mod asha_stream;
+pub mod assist_child;
 pub mod auracast_assist;
 pub mod auracast_last;
 pub mod broadcast_volume;
@@ -46,6 +47,7 @@ pub mod settings;
 pub mod sink;
 pub mod sink_child;
 pub mod stream;
+pub mod surround_rear;
 pub mod vendor;
 mod voice;
 

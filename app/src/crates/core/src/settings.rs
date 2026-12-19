@@ -358,6 +358,11 @@ pub struct Settings {
     /// `adapter_id` for the next scan or connection; empty: the same as
     /// everything else
     pub auracast_adapter_id: String,
+    /// The adapter a broadcast's assistants connect to its receivers through
+    /// (developer mode), its instance ID: a process of its own
+    /// (assist_child) while the broadcast runs on the core's adapter; empty:
+    /// the broadcast's own adapter
+    pub auracast_assist_adapter_id: String,
     /// Adapters > "Hide devices that are not Bluetooth adapters" (on by
     /// default): the adapter list leaves out USB devices that only look
     /// like one (a dock's Billboard Device on WinUSB, a chip's debug
@@ -491,6 +496,11 @@ pub struct DevDebug {
     /// Auracast: each earbud of a set (one receiver each) has its own
     /// volume; off: the set's earbuds move together
     pub auracast_set_volume_apart: bool,
+    /// Auracast: the volume buttons of a receiver that may control the
+    /// player (auracast_control_receivers) move the broadcast's volume, its
+    /// own level put back (the balance kept); off: they set its own volume
+    #[serde(default)]
+    pub auracast_sync_master_volume: bool,
     /// LE Audio jitter buffer: frames buffered over the prefill base
     /// at the start (0..=7); None: the default (3)
     pub le_buffer_margin: Option<u8>,
@@ -656,6 +666,7 @@ impl Default for Settings {
             realtek_custom_firmware: false,
             adapter_id: String::new(),
             auracast_adapter_id: String::new(),
+            auracast_assist_adapter_id: String::new(),
             afh: default_afh(),
             remote_sink: String::new(),
             last_profile: String::new(),

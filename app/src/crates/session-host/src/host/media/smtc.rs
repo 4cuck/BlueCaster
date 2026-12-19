@@ -210,11 +210,57 @@ struct Worker {
     manager_logged: bool,
     /// AUMID -> display name
     names: HashMap<String, String>,
+    /// The last Play or Pause, and whether it went out as the Play/Pause
+    /// media key ([`route`])
+    last: Option<(u8, bool)>,
+}
+
+/// Where a Play or Pause goes
+#[derive(Debug, PartialEq)]
+enum Route {
+    /// Windows' media session
+    Session,
+    /// The Play/Pause media key
+    Key,
+    /// Nowhere: the same command already went out as the key
+    Done,
+}
+
+/// A Pause while Windows' media session does not play goes out as the
+/// Play/Pause media key (a player without a session, VLC 3, plays), and the
+/// Play after it as well. The key toggles, so a Pause or Play that repeats
+/// the last one sent as the key is not sent again (a receiver's own Pause
+/// and its assistant's for it, or both earbuds of a set).
+fn route(last: &mut Option<(u8, bool)>, op: u8, playing: bool) -> Route {
+    let route = match (op, *last) {
+        (OP_PAUSE, _) if playing => Route::Session,
+        (OP_PAUSE, Some((OP_PAUSE, _))) => Route::Done,
+        (OP_PAUSE, _) => Route::Key,
+        (OP_PLAY, Some((OP_PLAY, true))) => Route::Done,
+        (OP_PLAY, Some((OP_PAUSE, true))) if !playing => Route::Key,
+        (OP_PLAY, _) => Route::Session,
+        _ => {
+            *last = None;
+            return Route::Session;
+        }
+    };
+    if route != Route::Done {
+        *last = Some((op, route == Route::Key));
+    }
+    route
 }
 
 impl Worker {
     fn new(shared: Arc<Shared>, changed: ChangedFn) -> Worker {
-        Worker { shared, changed, manager: None, manager_tried: None, manager_logged: false, names: HashMap::new() }
+        Worker {
+            shared,
+            changed,
+            manager: None,
+            manager_tried: None,
+            manager_logged: false,
+            names: HashMap::new(),
+            last: None,
+        }
     }
 
     fn current(&self) -> MediaInfo {
@@ -376,10 +422,28 @@ impl Worker {
             }
             return RESULT_SUCCESS;
         };
+        match route(&mut self.last, op, cur.state == STATE_PLAYING) {
+            Route::Session => {}
+            Route::Done => {
+                tracing::info!("MCP: {} again: already sent as the media key", mcp_model::opcode_name(op));
+                return RESULT_SUCCESS;
+            }
+            Route::Key => {
+            let key = MediaKey::PlayPause;
+            tracing::info!(
+                "MCP: {} -> media key {key:?} (\"{}\" does not play: another player)",
+                mcp_model::opcode_name(op),
+                cur.player
+            );
+            if let Err(e) = win_sys::media_keys::send(key) {
+                tracing::warn!("MCP: media key {key:?}: {e}");
+            }
+            return RESULT_SUCCESS;
+            }
+        }
         let ok: Option<bool> = match op {
             OP_PLAY if cur.state == STATE_PLAYING => Some(true),
             OP_PLAY => wait_result!(s.TryPlayAsync()),
-            OP_PAUSE if cur.state == STATE_PAUSED => Some(true),
             OP_PAUSE => wait_result!(s.TryPauseAsync()),
             OP_STOP => {
                 // MCS: Stop = paused at the start of the track
@@ -537,6 +601,24 @@ fn filetime_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_pause_does_not_toggle_the_key_back() {
+        // Nothing plays in Windows' session: the key, once
+        let mut last = None;
+        assert_eq!(route(&mut last, OP_PAUSE, false), Route::Key);
+        assert_eq!(route(&mut last, OP_PAUSE, false), Route::Done);
+        assert_eq!(route(&mut last, OP_PLAY, false), Route::Key);
+        assert_eq!(route(&mut last, OP_PLAY, false), Route::Done);
+        // The session plays: it is paused; a second Pause finds it paused
+        let mut last = None;
+        assert_eq!(route(&mut last, OP_PAUSE, true), Route::Session);
+        assert_eq!(route(&mut last, OP_PAUSE, false), Route::Done);
+        assert_eq!(route(&mut last, OP_PLAY, false), Route::Session);
+        // Another command in between: the next Pause is judged afresh
+        assert_eq!(route(&mut last, OP_NEXT_TRACK, false), Route::Session);
+        assert_eq!(route(&mut last, OP_PAUSE, false), Route::Key);
+    }
 
     #[test]
     fn player_names_from_aumids() {

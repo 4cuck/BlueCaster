@@ -69,6 +69,8 @@ features = [
     "Win32_Devices_Properties",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Usb",
+    # tcp_owner.rs: who opened a loopback connection (shared radio's USB/IP)
+    "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_WiFi",
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",

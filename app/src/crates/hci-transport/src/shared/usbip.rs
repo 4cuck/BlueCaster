@@ -6,6 +6,11 @@
 //! interrupt IN 0x81, ACL on bulk OUT 0x02 / IN 0x82. The isochronous
 //! interface is there because BTHUSB selects one of its alternates even for
 //! LE; it carries nothing.
+//!
+//! Only usbip-win2's driver may import the device: it connects from kernel
+//! mode, so its socket belongs to System. A program of any user that
+//! connects to the port itself is refused, so it never becomes Windows'
+//! controller and never sees Windows' HCI traffic.
 
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
@@ -13,13 +18,14 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::VIRTUAL_CONTROLLER_USB_ID;
 use super::vhci::VirtualController;
+use win_sys::tcp_owner::{self, SYSTEM_PID};
 
 const BUSID: &str = "1-1";
 const VERSION: u16 = 0x0111;
@@ -379,16 +385,35 @@ pub(crate) enum ToRadio {
     Stop,
 }
 
-/// Accepts usbip.exe's connections until `stop`: the device list, and
+/// Who may import our devices: usbip-win2's driver, whose socket belongs
+/// to System. usbip.exe only asks the driver to attach; it never connects
+/// itself, so its PID is never the owner.
+pub(crate) const IMPORTERS: &[u32] = &[SYSTEM_PID];
+
+/// Whether a connection may import a device, by the process that owns its
+/// client end: one of `allowed`. An owner not found (None) is refused.
+pub(crate) fn may_import(owner: Option<u32>, allowed: &[u32]) -> bool {
+    owner.is_some_and(|pid| allowed.contains(&pid))
+}
+
+/// The process that owns the client end of a connection our loopback
+/// server accepted (None: unknown)
+pub(crate) fn client_owner(s: &TcpStream) -> Option<u32> {
+    tcp_owner::loopback_client_pid(s.local_addr().ok()?.port(), s.peer_addr().ok()?.port())
+}
+
+/// Accepts usbip-win2's connections until `stop`: the device list, and
 /// one import at a time, whose requests go to the radio thread
 pub(crate) fn serve(listener: TcpListener, radio: Sender<ToRadio>, stop: Arc<AtomicBool>) {
     let attached = Arc::new(AtomicBool::new(false));
+    let refused = Arc::new(AtomicU32::new(0));
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let (radio, attached) = (radio.clone(), attached.clone());
+                let (radio, attached, refused) = (radio.clone(), attached.clone(), refused.clone());
                 thread::spawn(move || {
-                    if let Err(e) = connection(stream, &radio, &attached) {
+                    let owner = client_owner(&stream);
+                    if let Err(e) = connection(stream, &radio, &attached, move || owner, &refused) {
                         tracing::debug!(target: "shared_radio", "USB/IP connection: {e}");
                     }
                 });
@@ -402,7 +427,15 @@ pub(crate) fn serve(listener: TcpListener, radio: Sender<ToRadio>, stop: Arc<Ato
     }
 }
 
-fn connection(mut s: TcpStream, radio: &Sender<ToRadio>, attached: &AtomicBool) -> io::Result<()> {
+/// One connection: `owner` finds the process that opened it (an import
+/// asks), `refused` counts the imports refused
+fn connection(
+    mut s: TcpStream,
+    radio: &Sender<ToRadio>,
+    attached: &AtomicBool,
+    owner: impl FnOnce() -> Option<u32>,
+    refused: &AtomicU32,
+) -> io::Result<()> {
     s.set_nonblocking(false)?;
     s.set_nodelay(true)?;
     let mut h = [0u8; 8];
@@ -429,6 +462,12 @@ fn connection(mut s: TcpStream, radio: &Sender<ToRadio>, attached: &AtomicBool) 
             let mut r = Vec::new();
             r.extend_from_slice(&VERSION.to_be_bytes());
             r.extend_from_slice(&3u16.to_be_bytes());
+            if &bus[..end] == BUSID.as_bytes() && !may_import(owner(), IMPORTERS) {
+                let n = refused.fetch_add(1, Ordering::Relaxed) + 1;
+                tracing::warn!(target: "shared_radio", "Refused an import of the virtual controller by another program ({n} so far)");
+                r.extend_from_slice(&1u32.to_be_bytes());
+                return s.write_all(&r);
+            }
             if &bus[..end] != BUSID.as_bytes() || attached.swap(true, Ordering::AcqRel) {
                 r.extend_from_slice(&1u32.to_be_bytes());
                 return s.write_all(&r);
@@ -667,6 +706,70 @@ mod tests {
         assert!(r.deliver(&[4, 0x0E, 4, 1, 0, 0, 0]).is_err());
         r.close();
         assert!(!r.attached());
+    }
+
+    #[test]
+    fn only_the_driver_may_import() {
+        assert!(may_import(Some(SYSTEM_PID), IMPORTERS));
+        assert!(!may_import(Some(std::process::id()), IMPORTERS));
+        assert!(!may_import(Some(0), IMPORTERS));
+        assert!(!may_import(None, IMPORTERS));
+        assert!(may_import(Some(7), &[SYSTEM_PID, 7]));
+        assert!(!may_import(Some(7), &[]));
+    }
+
+    /// An import of `bus` on a loopback connection of this process's own,
+    /// with the client's owner as `owner` says: the reply's status, and
+    /// what the radio thread was told first
+    fn import(bus: &str, owner: Option<u32>, refused: &AtomicU32) -> (u32, Option<ToRadio>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let attached = AtomicBool::new(false);
+        let status = thread::scope(|scope| {
+            let served = scope.spawn(|| connection(server, &tx, &attached, || owner, refused));
+            let mut request = Vec::new();
+            request.extend_from_slice(&VERSION.to_be_bytes());
+            request.extend_from_slice(&OP_REQ_IMPORT.to_be_bytes());
+            request.extend_from_slice(&0u32.to_be_bytes());
+            let mut b = [0u8; 32];
+            b[..bus.len()].copy_from_slice(bus.as_bytes());
+            request.extend_from_slice(&b);
+            client.write_all(&request).unwrap();
+            let mut reply = [0u8; 8];
+            client.read_exact(&mut reply).unwrap();
+            // The connection ends (an imported one: when Windows lets go)
+            drop(client);
+            let _ = served.join().unwrap();
+            be32(&reply, 4)
+        });
+        assert!(!attached.load(Ordering::Acquire));
+        (status, rx.try_recv().ok())
+    }
+
+    #[test]
+    fn imports_by_other_programs_are_refused() {
+        let refused = AtomicU32::new(0);
+        let (status, told) = import(BUSID, Some(std::process::id()), &refused);
+        assert_eq!(status, 1);
+        assert!(told.is_none());
+        let (status, told) = import(BUSID, None, &refused);
+        assert_eq!((status, told.is_none()), (1, true));
+        assert_eq!(refused.load(Ordering::Relaxed), 2);
+        // Another bus is no import of the controller: refused as before,
+        // not counted
+        let (status, _) = import("2-1", Some(std::process::id()), &refused);
+        assert_eq!((status, refused.load(Ordering::Relaxed)), (1, 2));
+    }
+
+    #[test]
+    fn the_driver_imports() {
+        let refused = AtomicU32::new(0);
+        let (status, told) = import(BUSID, Some(SYSTEM_PID), &refused);
+        assert_eq!(status, 0);
+        assert!(matches!(told, Some(ToRadio::Attached(_))));
+        assert_eq!(refused.load(Ordering::Relaxed), 0);
     }
 
     #[test]
